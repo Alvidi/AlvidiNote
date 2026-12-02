@@ -46,7 +46,79 @@ struct DbView: Codable, Hashable {
     var kind: String        // "table" | "board"
     var groupBy: String?
     var widths: [String: Double]?   // ancho de cada columna en la tabla
+    var budget: BudgetConfig?       // si es una tabla de gastos: qué columnas usar para el total
 }
+
+/// Tabla de gastos: precio × periodicidad, contando solo los activos.
+struct BudgetConfig: Codable, Hashable {
+    var price: String
+    var period: String
+    var active: String?
+}
+
+enum Budget {
+    /// Cuántas veces al año se paga según el texto del periodo.
+    static func timesPerYear(_ period: String) -> Double? {
+        let p = norm(period.trimmingCharacters(in: .whitespaces))
+        if p.isEmpty { return nil }
+        if p.hasPrefix("dia") || p.hasPrefix("diario") { return 365 }
+        if p.hasPrefix("semana") { return 52 }
+        if p.hasPrefix("mes") || p.hasPrefix("mensual") { return 12 }
+        if p.hasPrefix("trimes") { return 4 }
+        if p.hasPrefix("semest") { return 2 }
+        if p.hasPrefix("ano") || p.hasPrefix("anual") || p.hasPrefix("año") { return 1 }
+        if p.hasPrefix("una vez") || p.hasPrefix("unico") { return 1 }
+        return nil
+    }
+
+    static func price(_ row: PageMeta, _ cfg: BudgetConfig) -> Double? {
+        guard let v = row.props?[cfg.price] else { return nil }
+        if case .number(let n) = v { return n }
+        return Double(v.display.replacingOccurrences(of: ",", with: ".").filter { "0123456789.-".contains($0) })
+    }
+
+    static func isActive(_ row: PageMeta, _ cfg: BudgetConfig) -> Bool {
+        guard let key = cfg.active else { return true }
+        return row.props?[key]?.isTrue ?? false
+    }
+
+    /// Coste al año de una fila (sin mirar si está activa).
+    static func yearly(_ row: PageMeta, _ cfg: BudgetConfig) -> Double? {
+        guard let p = price(row, cfg), let t = timesPerYear(row.props?[cfg.period]?.display ?? "") else { return nil }
+        return p * t
+    }
+
+    static func total(_ rows: [PageMeta], _ cfg: BudgetConfig) -> (yearly: Double, activeCount: Int) {
+        var sum = 0.0, n = 0
+        for r in rows where !r.archived && isActive(r, cfg) {
+            if let y = yearly(r, cfg) { sum += y; n += 1 }
+        }
+        return (sum, n)
+    }
+
+    static func euros(_ v: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .currency
+        f.currencyCode = "EUR"
+        f.locale = Locale(identifier: "es_ES")
+        return f.string(from: NSNumber(value: v)) ?? String(format: "%.2f €", v)
+    }
+}
+
+func budgetSchema() -> [PropDef] {
+    [PropDef(id: "gasto", name: "Gasto", type: .title),
+     PropDef(id: "activo", name: "Estado", type: .checkbox),
+     PropDef(id: "precio", name: "Precio (€)", type: .number),
+     PropDef(id: "periodo", name: "Periodo", type: .select, options: [
+        SelectOption(name: "Mes", color: "blue"),
+        SelectOption(name: "Año", color: "purple"),
+        SelectOption(name: "Semana", color: "orange"),
+        SelectOption(name: "Trimestre", color: "pink")]),
+     PropDef(id: "categoria", name: "Categoría", type: .select, options: [])]
+}
+
+let budgetView = DbView(kind: "table", widths: ["gasto": 240, "activo": 80, "precio": 120, "periodo": 130, "categoria": 160],
+                        budget: BudgetConfig(price: "precio", period: "periodo", active: "activo"))
 
 enum PropValue: Codable, Hashable {
     case text(String), number(Double), bool(Bool), list([String])
@@ -356,13 +428,13 @@ final class Store {
 
     @discardableResult
     func create(title: String = "", parent: String? = nil, database: Bool = false, icon: String? = nil,
-                content: String = "", props: [String: PropValue]? = nil, schema: [PropDef]? = nil) throws -> Page {
+                content: String = "", props: [String: PropValue]? = nil, schema: [PropDef]? = nil, view: DbView? = nil) throws -> Page {
         if let parent, !exists(parent) { throw StoreError("No existe la página padre \(parent)") }
         let siblings = children(of: parent, includeArchived: true)
         let now = nowISO()
         var meta = PageMeta(id: newId(), title: title, icon: icon, parent: parent, type: database ? "database" : "page",
                             order: (siblings.map(\.order).max() ?? 0) + 1, archived: false, created: now, updated: now)
-        if database { meta.schema = schema ?? defaultSchema(); meta.view = DbView(kind: "table") }
+        if database { meta.schema = schema ?? defaultSchema(); meta.view = view ?? DbView(kind: "table") }
         if let props, !props.isEmpty { meta.props = props }
         let page = Page(meta: meta, content: content)
         try write(page)
@@ -389,6 +461,25 @@ final class Store {
         snapshot(prev)
         try write(next)
         return next
+    }
+
+    /// Borra para siempre una página, todo lo que tiene dentro y su historial. Solo se usa desde el Archivo, con confirmación.
+    func deleteForever(_ id: String) throws {
+        let all = list()
+        var doomed: [String] = [id]
+        var i = 0
+        while i < doomed.count {
+            let cur = doomed[i]
+            doomed.append(contentsOf: all.filter { $0.parent == cur }.map(\.id))
+            i += 1
+        }
+        for d in doomed {
+            let file = try fileURL(d)
+            if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
+            let hist = historyFolder(d)
+            if fm.fileExists(atPath: hist.path) { try? fm.removeItem(at: hist) }
+            cache[d] = nil
+        }
     }
 
     // MARK: Historial

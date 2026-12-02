@@ -25,7 +25,11 @@ AlvidiNote es una app de notas para organizarlo todo: páginas dentro de página
   - Las listas continúan solas al pulsar Intro, y las casillas `[ ]` se marcan con un clic.
   - Si pegas una imagen, se guarda y se ve dentro de la página.
 - **Bases de datos** con vista de **tabla** y de **tablero**. Los campos pueden ser texto, número, selección, etiquetas, fecha, casilla o enlace. Cada fila es también una página.
-- **Archivo**: lo que quitas de en medio se archiva, nunca se borra, y se puede restaurar.
+- **Tablas y bases de datos dentro de las páginas** (`/tabla`, `/base de datos`).
+- **Contabilidad**: una tabla de gastos con precio, periodo (mes, año…) y botón Activo / Inactivo. Abajo muestra el total al año y la media al mes, contando solo lo activo.
+- **Asa ⋮⋮ en cada línea y bloque**, como en Notion: arrástrala para mover, o púlsala para eliminar, duplicar o convertir. ⌘⇧↑ / ⌘⇧↓ mueven la línea.
+- **Navegación**: atrás y adelante (⌘[ ⌘]), y arrastrar páginas en la barra lateral para reordenarlas o meterlas dentro de otras.
+- **Archivo**: al eliminar algo va al Archivo, desde donde se puede restaurar o borrar para siempre (con confirmación).
 - **Historial** de cada página, para volver a cualquier versión anterior.
 - **Búsqueda** en todo el cuaderno con ⌘K.
 - **MCP**: un asistente de IA compatible (por ejemplo Claude o Codex) puede buscar, leer y escribir en tu cuaderno, con respuestas cortas en Markdown.

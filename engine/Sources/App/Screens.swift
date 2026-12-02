@@ -15,6 +15,7 @@ struct HomeScreen: View {
                     Button { model.createPage() } label: { Label("Nueva página", systemImage: "doc.badge.plus") }
                         .buttonStyle(.borderedProminent).tint(Theme.green)
                     Button { model.createPage(database: true) } label: { Label("Nueva base de datos", systemImage: "tablecells") }
+                    Button { model.createPage(budget: true) } label: { Label("Contabilidad", systemImage: "eurosign.circle") }
                 }
                 .controlSize(.large)
                 .padding(.vertical, 24)
@@ -53,12 +54,22 @@ struct HomeScreen: View {
 
 struct ArchiveScreen: View {
     @EnvironmentObject var model: AppModel
+    @State private var toDelete: PageMeta?
+    @State private var emptyAll = false
+
     var body: some View {
-        let items = model.pages.filter(\.archived).sorted { $0.updated > $1.updated }
+        let items = model.pages.filter { $0.archived && !model.isHidden($0.parent ?? "") }.sorted { $0.updated > $1.updated }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Archivo").font(.system(size: 34, weight: .bold)).padding(.top, 48)
-                Text("Aquí va lo que quitas de en medio. Nada se borra: ábrelo o devuélvelo a su sitio cuando quieras.")
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Archivo").font(.system(size: 34, weight: .bold))
+                    Spacer()
+                    if !items.isEmpty {
+                        Button("Vaciar archivo…", role: .destructive) { emptyAll = true }
+                    }
+                }
+                .padding(.top, 48)
+                Text("Aquí va lo que eliminas. Puedes devolverlo a su sitio o borrarlo para siempre.")
                     .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
                 if items.isEmpty { Text("El archivo está vacío.").foregroundStyle(.tertiary) }
                 ForEach(items) { p in
@@ -66,8 +77,12 @@ struct ArchiveScreen: View {
                         PageIcon(meta: p, size: 16)
                         Button(p.displayTitle) { model.route = .page(p.id) }.buttonStyle(.plain)
                         Spacer()
-                        Text("Archivada \(relativeDate(p.updated))").font(.caption).foregroundStyle(.tertiary)
+                        Text(relativeDate(p.updated)).font(.caption).foregroundStyle(.tertiary)
                         Button("Restaurar") { model.setArchived(p.id, false) }
+                        Button { toDelete = p } label: { Image(systemName: "trash") }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.red)
+                            .help("Eliminar para siempre")
                     }
                     .padding(.vertical, 8)
                     Divider()
@@ -78,6 +93,17 @@ struct ArchiveScreen: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Archivo")
+        .confirmationDialog("¿Eliminar «\(toDelete?.displayTitle ?? "")» para siempre?",
+                            isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }), titleVisibility: .visible) {
+            Button("Eliminar para siempre", role: .destructive) { if let p = toDelete { model.deleteForever(p.id) }; toDelete = nil }
+        } message: {
+            Text("Se borrará con todo lo que tenga dentro y su historial. No se puede deshacer.")
+        }
+        .confirmationDialog("¿Vaciar el archivo?", isPresented: $emptyAll, titleVisibility: .visible) {
+            Button("Eliminar todo para siempre", role: .destructive) { for p in items { model.deleteForever(p.id) } }
+        } message: {
+            Text("Se borrarán para siempre \(items.count) elementos con lo que tengan dentro. No se puede deshacer.")
+        }
     }
 }
 

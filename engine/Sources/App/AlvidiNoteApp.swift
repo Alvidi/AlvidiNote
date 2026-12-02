@@ -25,11 +25,22 @@ struct AlvidiNoteApp: App {
                 Button("Nueva base de datos") { model.createPage(database: true) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(model.needsSetup)
+                Button("Nueva contabilidad") { model.createPage(budget: true) }
+                    .disabled(model.needsSetup)
             }
             CommandGroup(after: .textEditing) {
                 Button("Buscar en el cuaderno…") { model.showSearch = true }
                     .keyboardShortcut("k")
                     .disabled(model.needsSetup)
+            }
+            CommandGroup(before: .sidebar) {
+                Button("Atrás") { model.goBack() }
+                    .keyboardShortcut("[")
+                    .disabled(!model.canGoBack)
+                Button("Adelante") { model.goForward() }
+                    .keyboardShortcut("]")
+                    .disabled(!model.canGoForward)
+                Divider()
             }
             CommandGroup(replacing: .help) {
                 Button("Abrir la carpeta de datos") {
@@ -58,11 +69,18 @@ struct RootView: View {
                     Sidebar()
                         .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 360)
                 } detail: {
-                    switch model.route ?? .home {
-                    case .home: HomeScreen()
-                    case .archive: ArchiveScreen()
-                    case .page(let id): PageScreen(id: id).id(id)
-                    }
+                    detail
+                        .animation(.easeOut(duration: 0.14), value: model.route)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .navigation) {
+                                Button { model.goBack() } label: { Image(systemName: "chevron.left") }
+                                    .disabled(!model.canGoBack)
+                                    .help("Atrás (⌘[)")
+                                Button { model.goForward() } label: { Image(systemName: "chevron.right") }
+                                    .disabled(!model.canGoForward)
+                                    .help("Adelante (⌘])")
+                            }
+                        }
                 }
                 .sheet(isPresented: $model.showSearch) { SearchSheet().environmentObject(model) }
             }
@@ -71,6 +89,17 @@ struct RootView: View {
             Button("Vale", role: .cancel) { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        ZStack {
+                    switch model.route ?? .home {
+                    case .home: HomeScreen()
+                    case .archive: ArchiveScreen()
+                    case .page(let id): PageScreen(id: id, store: model.store).id(id).transition(.opacity)
+                    }
         }
     }
 }

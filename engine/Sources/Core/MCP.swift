@@ -178,6 +178,10 @@ struct Tools {
             if !c.isEmpty { out.append(c) }
             let rows = store.children(of: id)
             out.append(rows.isEmpty ? "(sin filas)" : table(page.meta, rows, limit: limit))
+            if let cfg = page.meta.view?.budget {
+                let t = Budget.total(rows, cfg)
+                out.append("Total al año: \(Budget.euros(t.yearly)) · media al mes: \(Budget.euros(t.yearly / 12)) · \(t.activeCount) gastos activos")
+            }
             return out.joined(separator: "\n\n")
         }
         var c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)

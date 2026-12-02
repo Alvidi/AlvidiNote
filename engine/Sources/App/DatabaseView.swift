@@ -7,11 +7,20 @@ struct PropertyEditor: View {
     let def: PropDef
     let value: PropValue?
     var compact = false
+    /// En tablas de gastos, la casilla «Activo» se ve como un botón Activo / Inactivo.
+    var activeToggle = false
     let onChange: (PropValue?) -> Void
     @State private var showOptions = false
 
     var body: some View {
         switch def.type {
+        case .checkbox where activeToggle:
+            let on = value?.isTrue ?? false
+            Button { onChange(.bool(!on)) } label: {
+                OptionChip(name: on ? "Activo" : "Inactivo", color: on ? "green" : "gray")
+            }
+            .buttonStyle(.plain)
+            .help(on ? "Cuenta en el total. Pulsa para desactivarlo." : "No cuenta en el total. Pulsa para activarlo.")
         case .checkbox:
             Toggle("", isOn: Binding(get: { value?.isTrue ?? false }, set: { onChange(.bool($0)) }))
                 .toggleStyle(.checkbox)
@@ -274,7 +283,12 @@ struct DatabaseView: View {
             .padding(.bottom, 4)
             .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
 
-            if view.kind == "board" { board } else { table }
+            if view.kind == "board" {
+                board
+            } else {
+                table
+                if let cfg = view.budget { BudgetSummary(rows: visibleRows, cfg: cfg) }
+            }
         }
         .alert("Renombrar propiedad", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Nombre", text: $newName)
@@ -289,7 +303,10 @@ struct DatabaseView: View {
     }
 
     private func addRow(_ props: [String: PropValue]? = nil) {
-        _ = doc.addRow(props: props)
+        var p = props ?? [:]
+        // En una tabla de gastos, lo nuevo empieza activo para que cuente en el total.
+        if let active = view.budget?.active, p[active] == nil { p[active] = .bool(true) }
+        _ = doc.addRow(props: p.isEmpty ? nil : p)
     }
 
     private func tab(_ kind: String, _ title: String, _ icon: String) -> some View {
@@ -347,13 +364,24 @@ struct DatabaseView: View {
     // MARK: Tabla
 
     private var table: some View {
-        ScrollView(.horizontal) {
+        HScroll {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
                     ForEach(schema) { def in
                         header(def)
                             .frame(width: width(def), height: 34, alignment: .leading)
                             .overlay(alignment: .trailing) { resizer(def) }
+                    }
+                    if view.budget != nil {
+                        HStack(spacing: 5) {
+                            Image(systemName: "function").foregroundStyle(.tertiary)
+                            Text("Al año")
+                        }
+                        .font(.callout).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(width: 120, height: 34, alignment: .leading)
+                        .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
+                        .help("Precio × veces al año. Se calcula solo.")
                     }
                     Menu {
                         ForEach(PropType.allCases.filter { $0 != .title }) { t in
@@ -369,7 +397,7 @@ struct DatabaseView: View {
 
                 ForEach(visibleRows) { row in
                     DbTableRow(row: row, schema: schema, widths: Dictionary(uniqueKeysWithValues: schema.map { ($0.id, width($0)) }),
-                               doc: doc, onOpen: { model.route = .page(row.id) })
+                               budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
                 }
 
                 Button { addRow() } label: {
@@ -385,6 +413,7 @@ struct DatabaseView: View {
                 }
                 .font(.caption)
                 .padding(.horizontal, 8).padding(.top, 6)
+
 
                 if doc.rows.isEmpty {
                     Text("Cada fila es también una página: ábrela para escribir dentro.")
@@ -408,7 +437,7 @@ struct DatabaseView: View {
                     }
                 }
                 Divider()
-                Button("Quitar propiedad", role: .destructive) { doc.updateSchema(schema.filter { $0.id != def.id }) }
+                Button("Eliminar propiedad", role: .destructive) { doc.updateSchema(schema.filter { $0.id != def.id }) }
             }
         } label: {
             HStack(spacing: 5) {
@@ -447,7 +476,7 @@ struct DatabaseView: View {
     private var board: some View {
         if let g = groupDef {
             let columns: [BoardCol] = (g.options ?? []).map { BoardCol(key: $0.name, color: $0.color) } + [BoardCol(key: "", color: "gray")]
-            ScrollView(.horizontal) {
+            HScroll {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(columns, id: \.key) { col in
                         let items = visibleRows.filter { ($0.props?[g.id]?.display ?? "") == col.key }
@@ -457,7 +486,8 @@ struct DatabaseView: View {
                                         onDrop: { id in doc.setValue(row: id, def: g, value: col.key.isEmpty ? nil : .text(col.key)) },
                                         onAdd: {
                                             if let id = doc.addRow(props: col.key.isEmpty ? nil : [g.id: .text(col.key)]) { model.route = .page(id) }
-                                        })
+                                        },
+                                        onDelete: { doc.archiveRow($0) })
                         }
                     }
                 }
@@ -480,6 +510,7 @@ struct DbTableRow: View {
     let row: PageMeta
     let schema: [PropDef]
     let widths: [String: CGFloat]
+    var budget: BudgetConfig? = nil
     @ObservedObject var doc: PageDoc
     let onOpen: () -> Void
     @State private var hover = false
@@ -509,7 +540,7 @@ struct DbTableRow: View {
                             }
                         }
                     } else {
-                        PropertyEditor(def: def, value: row.props?[def.id], compact: true) { v in
+                        PropertyEditor(def: def, value: row.props?[def.id], compact: true, activeToggle: budget?.active == def.id) { v in
                             doc.setValue(row: row.id, def: def, value: v)
                         }
                     }
@@ -518,20 +549,65 @@ struct DbTableRow: View {
                 .frame(width: widths[def.id] ?? 180, height: 34, alignment: .leading)
                 .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
             }
-            Button { doc.archiveRow(row.id) } label: { Image(systemName: "archivebox") }
+            if let budget {
+                let y = Budget.yearly(row, budget)
+                Text(y.map(Budget.euros) ?? "—")
+                    .monospacedDigit()
+                    .foregroundStyle(Budget.isActive(row, budget) ? Color.primary : Color.secondary)
+                    .strikethrough(!Budget.isActive(row, budget))
+                    .padding(.horizontal, 8)
+                    .frame(width: 120, height: 34, alignment: .trailing)
+                    .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
+            }
+            Button { doc.archiveRow(row.id) } label: { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .frame(width: 44)
                 .opacity(hover ? 1 : 0)
-                .help("Archivar fila")
+                .help("Eliminar fila (va al Archivo)")
         }
         .background(hover ? Color.primary.opacity(0.035) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
         .onHover { hover = $0 }
         .contextMenu {
             Button("Abrir como página", action: onOpen)
-            Button("Archivar fila") { doc.archiveRow(row.id) }
+            Button("Eliminar fila", role: .destructive) { doc.archiveRow(row.id) }
         }
+    }
+}
+
+/// Total de una tabla de gastos: lo que pagas al año y la media al mes (solo gastos activos).
+struct BudgetSummary: View {
+    let rows: [PageMeta]
+    let cfg: BudgetConfig
+
+    var body: some View {
+        let t = Budget.total(rows, cfg)
+        let missing = rows.filter { !$0.archived && Budget.isActive($0, cfg) && Budget.yearly($0, cfg) == nil }.count
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 28) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Total al año").font(.caption).foregroundStyle(.secondary)
+                    Text(Budget.euros(t.yearly)).font(.system(size: 26, weight: .bold)).monospacedDigit().foregroundStyle(Theme.green)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Media al mes").font(.caption).foregroundStyle(.secondary)
+                    Text(Budget.euros(t.yearly / 12)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Gastos activos").font(.caption).foregroundStyle(.secondary)
+                    Text("\(t.activeCount)").font(.system(size: 20, weight: .semibold)).monospacedDigit()
+                }
+            }
+            if missing > 0 {
+                Text("\(missing) \(missing == 1 ? "gasto activo no cuenta" : "gastos activos no cuentan") porque les falta el precio o el periodo.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.green.opacity(0.08)))
+        .padding(.horizontal, 2).padding(.top, 12)
     }
 }
 
@@ -546,6 +622,7 @@ struct BoardColumn: View {
     let onOpen: (String) -> Void
     let onDrop: (String) -> Void
     let onAdd: () -> Void
+    var onDelete: ((String) -> Void)? = nil
     @State private var targeted = false
 
     var body: some View {
@@ -559,6 +636,10 @@ struct BoardColumn: View {
                 Button { onOpen(row.id) } label: { card(row) }
                     .buttonStyle(.plain)
                     .draggable(row.id)
+                    .contextMenu {
+                        Button("Abrir") { onOpen(row.id) }
+                        if let onDelete { Button("Eliminar", role: .destructive) { onDelete(row.id) } }
+                    }
             }
             Button(action: onAdd) { Label("Nueva", systemImage: "plus").font(.callout).foregroundStyle(.secondary) }
                 .buttonStyle(.borderless)

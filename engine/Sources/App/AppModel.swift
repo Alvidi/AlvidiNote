@@ -11,7 +11,21 @@ enum Route: Hashable {
 final class AppModel: ObservableObject {
     @Published private(set) var store: Store?
     @Published private(set) var pages: [PageMeta] = []
-    @Published var route: Route? = .home
+    @Published var route: Route? = .home {
+        didSet {
+            guard !walkingHistory, let r = route, r != oldValue else { return }
+            history = Array(history.prefix(historyIndex + 1)) + [r]
+            if history.count > 100 { history.removeFirst(history.count - 100) }
+            historyIndex = history.count - 1
+        }
+    }
+    // Historial de navegación (atrás / adelante)
+    @Published private(set) var history: [Route] = [.home]
+    @Published private(set) var historyIndex = 0
+    private var walkingHistory = false
+    // Arrastrar páginas en la barra lateral
+    @Published var dragging: String?
+    @Published var dropTarget: SidebarDrop?
     /// Sube cada vez que algo cambia en disco (por la app o desde fuera, p. ej. una IA por MCP).
     @Published private(set) var revision = 0
     @Published var showSearch = false
@@ -63,6 +77,28 @@ final class AppModel: ObservableObject {
         watcher = src
     }
 
+    // MARK: Atrás / adelante
+
+    var canGoBack: Bool { historyIndex > 0 }
+    var canGoForward: Bool { historyIndex < history.count - 1 }
+
+    func goBack() { walk(-1) }
+    func goForward() { walk(1) }
+
+    private func walk(_ delta: Int) {
+        var i = historyIndex + delta
+        // Salta páginas que ya no existen
+        while history.indices.contains(i) {
+            if case .page(let id) = history[i], byId[id] == nil { i += delta; continue }
+            break
+        }
+        guard history.indices.contains(i) else { return }
+        historyIndex = i
+        walkingHistory = true
+        route = history[i]
+        walkingHistory = false
+    }
+
     // MARK: Consultas
 
     var byId: [String: PageMeta] { Dictionary(pages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
@@ -108,10 +144,16 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func createPage(parent: String? = nil, database: Bool = false, navigate: Bool = true) -> String? {
+    func createPage(parent: String? = nil, database: Bool = false, budget: Bool = false, navigate: Bool = true) -> String? {
         guard let store else { return nil }
         var id: String?
-        perform { id = try store.create(parent: parent, database: database).meta.id }
+        perform {
+            if budget {
+                id = try store.create(title: "Contabilidad", parent: parent, database: true, icon: "💶", schema: budgetSchema(), view: budgetView).meta.id
+            } else {
+                id = try store.create(parent: parent, database: database).meta.id
+            }
+        }
         if let parent { setExpanded(parent, true) }
         if navigate, let id { route = .page(id) }
         return id
@@ -121,6 +163,12 @@ final class AppModel: ObservableObject {
         guard let store else { return }
         perform { try store.update(id) { $0.meta.archived = archived } }
         if archived, route == .page(id) { route = byId[id]?.parent.map { .page($0) } ?? .home }
+    }
+
+    func deleteForever(_ id: String) {
+        guard let store else { return }
+        perform { try store.deleteForever(id) }
+        if case .page(let current) = route, byId[current] == nil { route = .archive }
     }
 
     func move(_ id: String, into parent: String?) {
@@ -141,6 +189,40 @@ final class AppModel: ObservableObject {
             try store.update(a.id) { $0.meta.order = b.order }
             try store.update(b.id) { $0.meta.order = a.order == b.order ? a.order + Double(delta) * -0.5 : a.order }
         }
+    }
+
+    func isDescendant(_ id: String, of ancestor: String) -> Bool {
+        let map = byId
+        var cur: String? = id
+        var seen = Set<String>()
+        while let c = cur, !seen.contains(c) {
+            if c == ancestor { return true }
+            seen.insert(c)
+            cur = map[c]?.parent
+        }
+        return false
+    }
+
+    /// Coloca una página encima, dentro o debajo de otra (arrastrar en la barra lateral).
+    func place(_ id: String, relativeTo targetId: String, zone: DropZone) {
+        guard let store, id != targetId, !isDescendant(targetId, of: id), let target = byId[targetId] else { return }
+        if zone == .inside {
+            move(id, into: targetId)
+            return
+        }
+        let parent = target.parent.flatMap { byId[$0] != nil ? $0 : nil }
+        let siblings = sidebarChildren(of: parent).filter { $0.id != id }
+        guard let idx = siblings.firstIndex(where: { $0.id == targetId }) else { return }
+        let before: PageMeta? = zone == .before ? (idx > 0 ? siblings[idx - 1] : nil) : target
+        let after: PageMeta? = zone == .before ? target : (idx + 1 < siblings.count ? siblings[idx + 1] : nil)
+        let order: Double
+        switch (before, after) {
+        case let (b?, a?): order = (b.order + a.order) / 2
+        case let (b?, nil): order = b.order + 1
+        case let (nil, a?): order = a.order - 1
+        default: order = 1
+        }
+        perform { try store.update(id) { $0.meta.parent = parent; $0.meta.order = order } }
     }
 
     func setExpanded(_ id: String, _ value: Bool) {

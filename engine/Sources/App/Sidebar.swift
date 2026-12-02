@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Sidebar: View {
     @EnvironmentObject var model: AppModel
@@ -18,6 +19,7 @@ struct Sidebar: View {
             }
             .dropDestination(for: String.self) { ids, _ in
                 for id in ids { model.move(id, into: nil) }
+                model.dragging = nil; model.dropTarget = nil
                 return true
             }
 
@@ -31,6 +33,7 @@ struct Sidebar: View {
                 Menu {
                     Button("Nueva página") { model.createPage() }
                     Button("Nueva base de datos") { model.createPage(database: true) }
+                    Button("Nueva contabilidad") { model.createPage(budget: true) }
                 } label: { Label("Nueva", systemImage: "square.and.pencil") }
                 primaryAction: { model.createPage() }
                 .help("Nueva página")
@@ -54,30 +57,49 @@ struct TreeRow: View {
         }
     }
 
+    private var dropLine: some View {
+        Capsule().fill(Theme.green).frame(height: 2.5).padding(.leading, 18)
+    }
+
     private var row: some View {
         Label {
             Text(page.displayTitle).lineLimit(1)
         } icon: {
             PageIcon(meta: page)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        // Con arrastrar activado, la lista de macOS a veces necesita dos clics para seleccionar: así basta uno.
+        .onTapGesture { model.route = .page(page.id) }
         .tag(Route.page(page.id))
-        .draggable(page.id)
-        .dropDestination(for: String.self) { ids, _ in
-            guard !page.isDatabase else { return false }
-            for id in ids where id != page.id { model.move(id, into: page.id) }
-            return true
+        .background {
+            if model.dropTarget == SidebarDrop(id: page.id, zone: .inside) {
+                RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.green, lineWidth: 2).padding(-3)
+            }
         }
+        .overlay(alignment: .top) {
+            if model.dropTarget == SidebarDrop(id: page.id, zone: .before) { dropLine.offset(y: -4) }
+        }
+        .overlay(alignment: .bottom) {
+            if model.dropTarget == SidebarDrop(id: page.id, zone: .after) { dropLine.offset(y: 4) }
+        }
+        .onDrag {
+            model.dragging = page.id
+            return NSItemProvider(object: page.id as NSString)
+        }
+        .onDrop(of: [.plainText, .text], delegate: RowDropDelegate(page: page, model: model))
         .contextMenu {
             if !page.isDatabase {
                 Button("Nueva subpágina") { model.createPage(parent: page.id) }
                 Button("Nueva base de datos dentro") { model.createPage(parent: page.id, database: true) }
+                Button("Nueva contabilidad dentro") { model.createPage(parent: page.id, budget: true) }
                 Divider()
             }
             Button("Subir") { model.shift(page.id, by: -1) }
             Button("Bajar") { model.shift(page.id, by: 1) }
             if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
             Divider()
-            Button("Archivar") { model.setArchived(page.id, true) }
+            Button("Eliminar (va al Archivo)") { model.setArchived(page.id, true) }
         }
     }
 }

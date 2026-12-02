@@ -21,6 +21,12 @@ final class PageDoc: ObservableObject {
     private var contentWork: DispatchWorkItem?
     private var pending: Bool { titleWork != nil || contentWork != nil }
 
+    static func preloaded(_ store: Store?, _ id: String) -> PageDoc {
+        let d = PageDoc()
+        if let store { d.load(store, id) }
+        return d
+    }
+
     func load(_ store: Store, _ id: String, force: Bool = true) {
         self.store = store
         self.id = id
@@ -151,10 +157,16 @@ final class PageDoc: ObservableObject {
 struct PageScreen: View {
     let id: String
     @EnvironmentObject var model: AppModel
-    @StateObject private var doc = PageDoc()
+    @StateObject private var doc: PageDoc
     @State private var showHistory = false
     @State private var showIcons = false
     @FocusState private var titleFocused: Bool
+
+    /// La página se carga al crear la vista: al cambiar de página no hay pantallazo vacío.
+    init(id: String, store: Store?) {
+        self.id = id
+        _doc = StateObject(wrappedValue: PageDoc.preloaded(store, id))
+    }
 
     var body: some View {
         Group {
@@ -166,7 +178,7 @@ struct PageScreen: View {
                 Color.clear
             }
         }
-        .onAppear { if let s = model.store { doc.load(s, id) } }
+        .onAppear { if doc.page == nil, let s = model.store { doc.load(s, id) } }
         .onDisappear { doc.flush() }
         .onChange(of: model.revision) { doc.reloadFromDisk() }
         .sheet(isPresented: $showHistory) {
@@ -205,8 +217,6 @@ struct PageScreen: View {
                 } else {
                     PageBlocks(doc: doc)
                         .padding(.top, 14)
-
-                    if doc.parentDb == nil { SubpagesSection(doc: doc) }
                 }
             }
             .frame(maxWidth: isDb ? 1100 : 740, alignment: .leading)
@@ -227,6 +237,7 @@ struct PageScreen: View {
                     if !isDb {
                         Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
                         Button("Nueva base de datos dentro") { doc.flush(); model.createPage(parent: id, database: true) }
+                        Button("Nueva contabilidad dentro") { doc.flush(); model.createPage(parent: id, budget: true) }
                         if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
                             Button("Convertir en base de datos") {
                                 doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }
@@ -242,7 +253,7 @@ struct PageScreen: View {
                     if page.meta.archived {
                         Button("Restaurar del Archivo") { model.setArchived(id, false); doc.reloadFromDisk() }
                     } else {
-                        Button("Archivar") { doc.flush(); model.setArchived(id, true) }
+                        Button("Eliminar (va al Archivo)") { doc.flush(); model.setArchived(id, true) }
                     }
                 } label: { Label("Más", systemImage: "ellipsis.circle") }
             }
@@ -332,7 +343,7 @@ struct RowProperties: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 150, alignment: .leading)
                         .lineLimit(1)
-                    PropertyEditor(def: def, value: doc.page?.meta.props?[def.id]) { v in
+                    PropertyEditor(def: def, value: doc.page?.meta.props?[def.id], activeToggle: db.meta.view?.budget?.active == def.id) { v in
                         doc.setValue(row: doc.id, def: def, value: v, schemaOwner: nil)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

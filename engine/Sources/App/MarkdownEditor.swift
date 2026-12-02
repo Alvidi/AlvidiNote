@@ -67,6 +67,8 @@ final class MarkdownTextView: NSTextView {
     private let hider = GlyphHider()
 
     static let bodySize: CGFloat = 15
+    /// Margen izquierdo donde aparece el asa ⋮⋮ de cada línea.
+    static let gutter: CGFloat = 28
 
     static func make() -> MarkdownTextView {
         let storage = NSTextStorage()
@@ -85,7 +87,7 @@ final class MarkdownTextView: NSTextView {
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
         tv.drawsBackground = false
-        tv.textContainerInset = NSSize(width: 0, height: 6)
+        tv.textContainerInset = NSSize(width: MarkdownTextView.gutter, height: 6)
         tv.font = .systemFont(ofSize: bodySize)
         tv.textColor = .labelColor
         tv.insertionPointColor = Theme.greenNS
@@ -202,6 +204,14 @@ final class MarkdownTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        // Asa ⋮⋮ de la línea bajo el ratón y línea de destino al arrastrar
+        if let h = hoverLine, let r = handleRect(h) { drawHandle(r) }
+        if let b = dropBoundary {
+            let y: CGFloat
+            if let r = rectForLine(b) { y = r.minY } else if let r = rectForLine(lines.count - 1) { y = r.maxY } else { y = 0 }
+            Theme.greenNS.setFill()
+            NSBezierPath(roundedRect: NSRect(x: Self.gutter, y: y - 1.5, width: bounds.width - Self.gutter - 4, height: 3), xRadius: 1.5, yRadius: 1.5).fill()
+        }
         // Viñetas
         NSColor.labelColor.setFill()
         for r in decor.bullets {
@@ -254,10 +264,214 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
+    // MARK: Asa ⋮⋮ para mover, borrar y convertir líneas (como en Notion)
+
+    private var hoverLine: Int? { didSet { if hoverLine != oldValue { needsDisplay = true } } }
+    private var dropBoundary: Int? { didSet { if dropBoundary != oldValue { needsDisplay = true } } }
+
+    private var lines: [String] { string.components(separatedBy: "\n") }
+
+    private func lineStart(_ index: Int) -> Int {
+        var loc = 0
+        for (i, l) in lines.enumerated() { if i == index { return loc }; loc += (l as NSString).length + 1 }
+        return (string as NSString).length
+    }
+
+    private func lineIndex(at charIndex: Int) -> Int {
+        let ns = string as NSString
+        let upto = ns.substring(to: min(max(0, charIndex), ns.length))
+        return upto.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+    }
+
+    /// Rectángulo (en coordenadas de la vista) de la primera línea visual de una línea del texto.
+    private func rectForLine(_ index: Int) -> NSRect? {
+        guard let lm = layoutManager, index >= 0, index < lines.count else { return nil }
+        let start = lineStart(index)
+        if start >= (string as NSString).length {
+            var r = lm.extraLineFragmentRect
+            if r.height == 0 { return nil }
+            r.origin.x += textContainerInset.width; r.origin.y += textContainerInset.height
+            return r
+        }
+        let g = lm.glyphIndexForCharacter(at: start)
+        var r = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+        r.origin.x += textContainerInset.width; r.origin.y += textContainerInset.height
+        return r
+    }
+
+    private func lineIndex(atPoint p: NSPoint) -> Int? {
+        guard let lm = layoutManager, let tc = textContainer, !string.isEmpty else { return lines.isEmpty ? nil : 0 }
+        let local = NSPoint(x: max(0, p.x - textContainerInset.width) + 1, y: p.y - textContainerInset.height)
+        let idx = lm.characterIndex(for: local, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
+        return lineIndex(at: idx)
+    }
+
+    private func handleRect(_ index: Int) -> NSRect? {
+        guard let r = rectForLine(index) else { return nil }
+        let h = min(r.height, 24)
+        return NSRect(x: 4, y: r.minY + (min(r.height, 30) - h) / 2, width: 18, height: h)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for t in trackingAreas where t.owner === self && (t.userInfo?["asa"] as? Bool) == true { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: ["asa": true]))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let p = convert(event.locationInWindow, from: nil)
+        hoverLine = lineIndex(atPoint: p)
+        if p.x < Self.gutter { NSCursor.arrow.set() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if dropBoundary == nil { hoverLine = nil }
+    }
+
+    private func drawHandle(_ r: NSRect) {
+        NSColor.tertiaryLabelColor.setFill()
+        let d: CGFloat = 3
+        for row in 0..<3 {
+            for col in 0..<2 {
+                let x = r.midX - 3.5 + CGFloat(col) * 5
+                let y = r.midY - 6 + CGFloat(row) * 5
+                NSBezierPath(ovalIn: NSRect(x: x, y: y, width: d, height: d)).fill()
+            }
+        }
+    }
+
+    /// Clic en el asa: menú. Arrastrar el asa: mover la línea.
+    private func handleMouseDown(_ event: NSEvent, line: Int) {
+        let start = convert(event.locationInWindow, from: nil)
+        var dragging = false
+        while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let p = convert(ev.locationInWindow, from: nil)
+            if ev.type == .leftMouseUp { break }
+            if !dragging && hypot(p.x - start.x, p.y - start.y) > 3 { dragging = true; NSCursor.closedHand.set() }
+            if dragging {
+                if let i = lineIndex(atPoint: p), let r = rectForLine(i) {
+                    dropBoundary = p.y > r.midY ? i + 1 : i
+                }
+                autoscroll(with: ev)
+            }
+        }
+        NSCursor.arrow.set()
+        if dragging, let b = dropBoundary {
+            dropBoundary = nil
+            moveLine(line, toBoundary: b)
+        } else {
+            dropBoundary = nil
+            showLineMenu(line, at: start)
+        }
+    }
+
+    private func replaceAll(_ newLines: [String], caretLine: Int) {
+        let text = newLines.joined(separator: "\n")
+        let full = NSRange(location: 0, length: (string as NSString).length)
+        guard shouldChangeText(in: full, replacementString: text) else { return }
+        textStorage?.replaceCharacters(in: full, with: text)
+        didChangeText()
+        let loc = min(lineStart(caretLine), (string as NSString).length)
+        setSelectedRange(NSRange(location: loc, length: 0))
+    }
+
+    func moveLine(_ from: Int, toBoundary boundary: Int) {
+        var ls = lines
+        guard ls.indices.contains(from) else { return }
+        let dest = boundary > from ? boundary - 1 : boundary
+        guard dest != from, dest >= 0, dest <= ls.count - 1 || boundary == ls.count else { return }
+        let item = ls.remove(at: from)
+        ls.insert(item, at: min(dest, ls.count))
+        replaceAll(ls, caretLine: min(dest, ls.count - 1))
+    }
+
+    private var menuLine = 0
+
+    private func showLineMenu(_ line: Int, at p: NSPoint) {
+        menuLine = line
+        let menu = NSMenu()
+        func add(_ title: String, _ symbol: String, _ sel: Selector, tag: Int = 0, to m: NSMenu) {
+            let it = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            it.target = self; it.tag = tag
+            it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            m.addItem(it)
+        }
+        add("Eliminar", "trash", #selector(lineDelete(_:)), to: menu)
+        add("Duplicar", "plus.square.on.square", #selector(lineDuplicate(_:)), to: menu)
+        add("Subir", "arrow.up", #selector(lineUp(_:)), to: menu)
+        add("Bajar", "arrow.down", #selector(lineDown(_:)), to: menu)
+        menu.addItem(.separator())
+        let turn = NSMenuItem(title: "Convertir en", action: nil, keyEquivalent: "")
+        turn.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        let sub = NSMenu()
+        for (i, b) in Self.turnInto.enumerated() { add(b.0, b.1, #selector(lineTurn(_:)), tag: i, to: sub) }
+        turn.submenu = sub
+        menu.addItem(turn)
+        menu.popUp(positioning: nil, at: NSPoint(x: p.x, y: p.y + 6), in: self)
+    }
+
+    private static let turnInto: [(String, String, String)] = [
+        ("Texto", "text.alignleft", ""), ("Título grande", "textformat.size.larger", "# "),
+        ("Título mediano", "textformat.size", "## "), ("Título pequeño", "textformat.size.smaller", "### "),
+        ("Lista", "list.bullet", "- "), ("Lista numerada", "list.number", "1. "),
+        ("Tareas", "checklist", "- [ ] "), ("Cita", "text.quote", "> "),
+    ]
+    private static let blockPrefix = try! NSRegularExpression(pattern: #"^(\s*)(#{1,6} |[-*+] \[[ xX]\] |[-*+] |\d+\. |> )?"#)
+
+    @objc private func lineDelete(_ s: Any?) {
+        var ls = lines
+        guard ls.indices.contains(menuLine) else { return }
+        ls.remove(at: menuLine)
+        if ls.isEmpty { ls = [""] }
+        replaceAll(ls, caretLine: max(0, min(menuLine, ls.count - 1)))
+    }
+    @objc private func lineDuplicate(_ s: Any?) {
+        var ls = lines
+        guard ls.indices.contains(menuLine) else { return }
+        ls.insert(ls[menuLine], at: menuLine + 1)
+        replaceAll(ls, caretLine: menuLine + 1)
+    }
+    @objc private func lineUp(_ s: Any?) { if menuLine > 0 { moveLine(menuLine, toBoundary: menuLine - 1) } }
+    @objc private func lineDown(_ s: Any?) { if menuLine < lines.count - 1 { moveLine(menuLine, toBoundary: menuLine + 2) } }
+    @objc private func lineTurn(_ s: NSMenuItem) {
+        var ls = lines
+        guard ls.indices.contains(menuLine) else { return }
+        let l = ls[menuLine] as NSString
+        let m = Self.blockPrefix.firstMatch(in: l as String, range: NSRange(location: 0, length: l.length))
+        let indent = m.map { l.substring(with: $0.range(at: 1)) } ?? ""
+        let rest = l.substring(from: m?.range.length ?? 0)
+        ls[menuLine] = indent + Self.turnInto[s.tag].2 + rest
+        replaceAll(ls, caretLine: menuLine)
+    }
+
+    // ⌘⇧↑ / ⌘⇧↓ (o ⌥⇧↑ / ⌥⇧↓) mueven la línea actual
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if (flags == [.command, .shift] || flags == [.option, .shift]) && (event.keyCode == 126 || event.keyCode == 125) {
+            let line = lineIndex(at: selectedRange().location)
+            if event.keyCode == 126, line > 0 { moveLine(line, toBoundary: line - 1) }
+            if event.keyCode == 125, line < lines.count - 1 { moveLine(line, toBoundary: line + 2) }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    // MARK: Scroll: el editor no se desplaza solo, lo hace la página
+    override func scrollWheel(with event: NSEvent) {
+        if let sv = enclosingScrollView { sv.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+    }
+
     // MARK: Ratón: casillas e imágenes
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if p.x < Self.gutter - 2, let line = lineIndex(atPoint: p) {
+            handleMouseDown(event, line: line)
+            return
+        }
         for (r, url) in imageRects() where r.contains(p) {
             if event.clickCount >= 1 { NSWorkspace.shared.open(url) }
             return
@@ -398,7 +612,7 @@ final class MarkdownTextView: NSTextView {
         }
         menu.addItem(.separator())
         if onInsertBlock != nil {
-            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2")].enumerated() {
+            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2"), ("Contabilidad", "eurosign.circle")].enumerated() {
                 let item = NSMenuItem(title: e.0, action: #selector(pickEmbed(_:)), keyEquivalent: "")
                 item.tag = i
                 item.target = self
@@ -441,7 +655,7 @@ final class MarkdownTextView: NSTextView {
             textStorage?.replaceCharacters(in: r, with: "")
             didChangeText()
         }
-        let kind: EmbedKind = sender.tag == 0 ? .table : .database
+        let kind: EmbedKind = sender.tag == 0 ? .table : sender.tag == 1 ? .database : .budget
         let location = slashLocation
         DispatchQueue.main.async { [weak self] in self?.onInsertBlock?(kind, location) }
     }

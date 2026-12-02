@@ -4,7 +4,7 @@ import AppKit
 // El contenido de una página se guarda como un único Markdown, pero en pantalla se trocea en bloques:
 // texto (editor), tablas simples (tablas Markdown) y bases de datos insertadas (<!-- base:ID -->).
 
-enum EmbedKind { case table, database }
+enum EmbedKind { case table, database, budget }
 
 enum Segment: Identifiable, Equatable {
     case text(id: UUID, String)
@@ -140,13 +140,19 @@ struct PageBlocks: View {
                         saveImage: { [weak store = model.store] data, name in try? store?.saveAttachment(data: data, name: name) },
                         onInsertBlock: { kind, location in insert(kind, in: id, at: location) }
                     )
+                    .padding(.leading, -MarkdownTextView.gutter)
                     .id(id)
                 case .table(let id, let rows):
-                    SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
-                        .padding(.vertical, 6)
+                    BlockChrome(deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
+                        SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
+                    }
+                    .padding(.vertical, 6)
                 case .database(let id, let dbId):
-                    InlineDatabase(dbId: dbId, onRemove: { remove(id) })
-                        .padding(.vertical, 8)
+                    BlockChrome(deleteTitle: "Eliminar base de datos (va al Archivo)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                                onDelete: { remove(id); model.setArchived(dbId, true) }) {
+                        InlineDatabase(dbId: dbId, onRemove: { remove(id) })
+                    }
+                    .padding(.vertical, 8)
                 }
             }
         }
@@ -176,6 +182,33 @@ struct PageBlocks: View {
         commit()
     }
 
+    /// Sube o baja un bloque (tabla o base de datos) una línea de texto, como en Notion.
+    private func shift(_ id: UUID, _ delta: Int) {
+        guard let i = segments.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + delta
+        guard segments.indices.contains(j), case .text(let tid, let t) = segments[j] else { return }
+        var ls = t.components(separatedBy: "\n")
+        while ls.count > 1, (delta < 0 ? ls.last : ls.first)?.trimmingCharacters(in: .whitespaces).isEmpty == true {
+            if delta < 0 { ls.removeLast() } else { ls.removeFirst() }
+        }
+        guard !(ls.count == 1 && ls[0].trimmingCharacters(in: .whitespaces).isEmpty) else {
+            // No hay texto que saltar: se cruza con el bloque siguiente
+            if segments.indices.contains(j + delta) { segments.swapAt(i, j + delta); segments = Segments.normalized(segments); commit() }
+            return
+        }
+        let moved = delta < 0 ? ls.removeLast() : ls.removeFirst()
+        segments[j] = .text(id: tid, ls.joined(separator: "\n"))
+        // la línea saltada va al otro lado del bloque
+        let other = i - delta
+        if segments.indices.contains(other), case .text(let oid, let ot) = segments[other] {
+            segments[other] = .text(id: oid, delta < 0 ? moved + "\n" + ot : ot + "\n" + moved)
+        } else {
+            segments.insert(.text(id: UUID(), moved), at: delta < 0 ? i + 1 : i)
+        }
+        segments = Segments.normalized(segments)
+        commit()
+    }
+
     private func insert(_ kind: EmbedKind, in textId: UUID, at location: Int) {
         guard let i = segments.firstIndex(where: { $0.id == textId }), case .text(_, let t) = segments[i] else { return }
         let ns = t as NSString
@@ -190,11 +223,47 @@ struct PageBlocks: View {
             guard let store = model.store,
                   let db = try? store.create(title: "Base de datos", parent: doc.id, database: true) else { return }
             block = .database(id: UUID(), db.meta.id)
+        case .budget:
+            guard let store = model.store,
+                  let db = try? store.create(title: "Contabilidad", parent: doc.id, database: true, icon: "💶", schema: budgetSchema(), view: budgetView) else { return }
+            block = .database(id: UUID(), db.meta.id)
         }
         segments.replaceSubrange(i...i, with: [.text(id: UUID(), before), block, .text(id: UUID(), after)])
         segments = Segments.normalized(segments)
         commit()
         model.refresh()
+    }
+}
+
+// MARK: - Asa ⋮⋮ de los bloques (tablas y bases de datos)
+
+struct BlockChrome<Content: View>: View {
+    let deleteTitle: String
+    let onUp: () -> Void
+    let onDown: () -> Void
+    let onDelete: () -> Void
+    @ViewBuilder var content: () -> Content
+    @State private var hover = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 4) {
+            Menu {
+                Button { onUp() } label: { Label("Subir", systemImage: "arrow.up") }
+                Button { onDown() } label: { Label("Bajar", systemImage: "arrow.down") }
+                Divider()
+                Button(role: .destructive) { onDelete() } label: { Label(deleteTitle, systemImage: "trash") }
+            } label: {
+                Image(systemName: "circle.grid.2x3.fill").font(.system(size: 9)).foregroundStyle(.tertiary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 20, height: 24)
+            .opacity(hover ? 1 : 0)
+            .help("Mover o eliminar")
+            content()
+        }
+        .padding(.leading, -24)
+        .onHover { hover = $0 }
     }
 }
 
@@ -213,7 +282,7 @@ struct SimpleTable: View {
         let cols = rows.first?.count ?? 0
         HStack(alignment: .top, spacing: 4) {
             VStack(alignment: .leading, spacing: 0) {
-                ScrollView(.horizontal) {
+                HScroll {
                     VStack(spacing: 0) {
                         ForEach(rows.indices, id: \.self) { r in
                             HStack(spacing: 0) {
@@ -268,9 +337,9 @@ struct SimpleTable: View {
         .padding(.horizontal, 8)
         .contextMenu {
             Button("Insertar fila debajo") { var c2 = rows; c2.insert(Array(repeating: "", count: rows[0].count), at: r + 1); onChange(c2) }
-            if r > 0 { Button("Quitar esta fila") { var c2 = rows; c2.remove(at: r); onChange(c2) } }
+            if r > 0 { Button("Eliminar esta fila") { var c2 = rows; c2.remove(at: r); onChange(c2) } }
             Button("Insertar columna a la derecha") { onChange(rows.map { var x = $0; x.insert("", at: c + 1); return x }) }
-            if rows[0].count > 1 { Button("Quitar esta columna") { onChange(rows.map { var x = $0; x.remove(at: c); return x }) } }
+            if rows[0].count > 1 { Button("Eliminar esta columna") { onChange(rows.map { var x = $0; x.remove(at: c); return x }) } }
         }
     }
 
