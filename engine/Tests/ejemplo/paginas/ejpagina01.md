@@ -13,6 +13,8 @@
 
 Página de ejemplo para probar el editor.
 
+<!-- base:ejbase0001 -->
+
 ## Reglas pendientes
 
 - [x] Revisar la moral
@@ -23,7 +25,5 @@ Página de ejemplo para probar el editor.
 | --- | --- | --- |
 | Orcos | 1500 | Agresivos |
 | Elfos | 1200 | Rápidos |
-
-<!-- base:ejbase0001 -->
 
 > Las bases de datos se pueden insertar dentro de una página.

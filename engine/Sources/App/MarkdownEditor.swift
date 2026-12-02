@@ -60,7 +60,11 @@ final class MarkdownTextView: NSTextView {
     private var imageCache: [String: NSImage] = [:]
     private var images: [(range: NSRange, url: URL, size: CGSize)] = []
     private var checkboxes: [(range: NSRange, checked: Bool)] = []
+    private var decor = MarkdownStyler.Decorations()
     private var lastWidth: CGFloat = 0
+    private var activeLine: NSRange?
+    private var focused = false
+    private let hider = GlyphHider()
 
     static let bodySize: CGFloat = 15
 
@@ -73,6 +77,7 @@ final class MarkdownTextView: NSTextView {
         container.lineFragmentPadding = 0
         layout.addTextContainer(container)
         let tv = MarkdownTextView(frame: NSRect(x: 0, y: 0, width: 680, height: 200), textContainer: container)
+        layout.delegate = tv.hider
         tv.isRichText = false
         tv.importsGraphics = false
         tv.allowsUndo = true
@@ -104,14 +109,39 @@ final class MarkdownTextView: NSTextView {
         invalidateIntrinsicContentSize()
     }
 
+    /// Vuelve a dar formato. La línea donde está el cursor muestra el Markdown tal cual; el resto se ve limpio, como en Notion.
     func restyle() {
         guard let storage = textStorage else { return }
         let width = max(200, (textContainer?.size.width ?? 680))
-        let result = MarkdownStyler.apply(storage, maxImageWidth: min(width, 620), loadImage: { [weak self] path in self?.image(for: path) })
+        let ns = string as NSString
+        activeLine = focused ? ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0)) : nil
+        let result = MarkdownStyler.apply(storage, maxImageWidth: min(width, 620), activeLine: activeLine,
+                                          loadImage: { [weak self] path in self?.image(for: path) })
         images = result.images
         checkboxes = result.checkboxes
+        decor = result.decor
         typingAttributes = MarkdownStyler.base
         needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { focused = true; DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { focused = false; DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        return ok
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        guard focused, !stillSelecting else { return }
+        let ns = string as NSString
+        let line = ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0))
+        if line != activeLine { DispatchQueue.main.async { [weak self] in self?.restyle() } }
     }
 
     private func image(for path: String) -> (NSImage, URL)? {
@@ -132,7 +162,7 @@ final class MarkdownTextView: NSTextView {
         }
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
-        return max(120, ceil(used + textContainerInset.height * 2 + 40))
+        return max(30, ceil(used + textContainerInset.height * 2 + 4))
     }
 
     override var intrinsicContentSize: NSSize {
@@ -152,8 +182,65 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
+    private func rect(forChars r: NSRange) -> NSRect? {
+        guard let lm = layoutManager, let tc = textContainer, r.length > 0, NSMaxRange(r) <= (string as NSString).length else { return nil }
+        let g = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+        var box = lm.boundingRect(forGlyphRange: g, in: tc)
+        box.origin.x += textContainerInset.width
+        box.origin.y += textContainerInset.height
+        return box
+    }
+
+    private func lineRect(forChars r: NSRange) -> NSRect? {
+        guard let lm = layoutManager, r.location < (string as NSString).length else { return nil }
+        let g = lm.glyphIndexForCharacter(at: r.location)
+        var line = lm.lineFragmentUsedRect(forGlyphAt: g, effectiveRange: nil)
+        line.origin.x += textContainerInset.width
+        line.origin.y += textContainerInset.height
+        return line
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        // Viñetas
+        NSColor.labelColor.setFill()
+        for r in decor.bullets {
+            guard let b = rect(forChars: r) else { continue }
+            let d: CGFloat = 5.5
+            NSBezierPath(ovalIn: NSRect(x: b.midX - d / 2, y: b.midY - d / 2 + 0.5, width: d, height: d)).fill()
+        }
+        // Casillas de tareas
+        for (r, checked) in decor.boxes {
+            guard let b = rect(forChars: r) else { continue }
+            let side: CGFloat = 15
+            let box = NSRect(x: b.minX + 1, y: b.midY - side / 2, width: side, height: side)
+            let path = NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5)
+            if checked {
+                Theme.greenNS.setFill(); path.fill()
+                let tick = NSBezierPath()
+                tick.move(to: NSPoint(x: box.minX + 3.5, y: box.midY))
+                tick.line(to: NSPoint(x: box.minX + 6.5, y: box.maxY - 4))
+                tick.line(to: NSPoint(x: box.maxX - 3.5, y: box.minY + 4))
+                tick.lineWidth = 2; tick.lineCapStyle = .round; tick.lineJoinStyle = .round
+                NSColor.white.setStroke(); tick.stroke()
+            } else {
+                NSColor.secondaryLabelColor.setStroke()
+                path.lineWidth = 1.5
+                path.stroke()
+            }
+        }
+        // Citas: barra a la izquierda
+        Theme.yellowNS.setFill()
+        for r in decor.quotes {
+            guard let l = lineRect(forChars: r) else { continue }
+            NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.minY + 1, width: 3, height: l.height - 2)).fill()
+        }
+        // Separadores
+        NSColor.separatorColor.setFill()
+        for r in decor.dividers {
+            guard let l = lineRect(forChars: r) else { continue }
+            NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.midY, width: bounds.width - textContainerInset.width * 2, height: 1)).fill()
+        }
         for (r, url) in imageRects() where r.intersects(rect) {
             guard let img = imageCache[url.path] else { continue }
             NSGraphicsContext.saveGraphicsState()
@@ -415,12 +502,20 @@ enum MarkdownStyler {
     static let link = rx(#"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)"#)
     static let strike = rx(#"~~(?=\S)(.+?)(?<=\S)~~"#)
 
+    struct Decorations {
+        var bullets: [NSRange] = []
+        var boxes: [(NSRange, Bool)] = []
+        var quotes: [NSRange] = []
+        var dividers: [NSRange] = []
+    }
+
     struct Result {
         var images: [(range: NSRange, url: URL, size: CGSize)] = []
         var checkboxes: [(range: NSRange, checked: Bool)] = []
+        var decor = Decorations()
     }
 
-    static func apply(_ storage: NSTextStorage, maxImageWidth: CGFloat, loadImage: (String) -> (NSImage, URL)?) -> Result {
+    static func apply(_ storage: NSTextStorage, maxImageWidth: CGFloat, activeLine: NSRange?, loadImage: (String) -> (NSImage, URL)?) -> Result {
         var result = Result()
         let ns = storage.string as NSString
         let full = NSRange(location: 0, length: ns.length)
@@ -441,6 +536,10 @@ enum MarkdownStyler {
             let line = ns.substring(with: content)
             let local = NSRange(location: 0, length: (line as NSString).length)
             func abs(_ r: NSRange) -> NSRange { NSRange(location: content.location + r.location, length: r.length) }
+            // La línea con el cursor enseña su Markdown; las demás lo esconden.
+            let raw = activeLine.map { NSIntersectionRange($0, lineRange).length > 0 || $0.location == lineRange.location } ?? false
+            func hide(_ r: NSRange) { if !raw && r.length > 0 { storage.addAttribute(.mdHide, value: true, range: abs(r)) } }
+            func clear(_ r: NSRange) { if !raw && r.length > 0 { storage.addAttribute(.foregroundColor, value: NSColor.clear, range: abs(r)) } }
 
             // Bloques de código ```
             if line.hasPrefix("```") {
@@ -461,6 +560,7 @@ enum MarkdownStyler {
                 let sizes: [CGFloat] = [26, 21, 18, 16, 15, 15]
                 storage.addAttribute(.font, value: NSFont.systemFont(ofSize: sizes[level - 1], weight: level == 1 ? .bold : .semibold), range: lineRange)
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(m.range(at: 1)))
+                hide(NSRange(location: 0, length: m.range.length))
                 para.paragraphSpacingBefore = level == 1 ? 14 : 10
                 para.paragraphSpacing = 4
             } else if let m = task.firstMatch(in: line, range: local) {
@@ -474,17 +574,31 @@ enum MarkdownStyler {
                     let rest = NSRange(location: m.range.length, length: local.length - m.range.length)
                     storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.secondaryLabelColor], range: abs(rest))
                 }
+                if !raw {
+                    hide(NSRange(location: m.range(at: 1).length, length: boxRange.location - m.range(at: 1).length))
+                    clear(boxRange)
+                    result.decor.boxes.append((abs(boxRange), checked))
+                }
                 indent(para, line, m.range.length)
             } else if let m = bullet.firstMatch(in: line, range: local) ?? number.firstMatch(in: line, range: local) {
                 storage.addAttributes([.foregroundColor: Theme.greenNS, .font: NSFont.systemFont(ofSize: MarkdownTextView.bodySize, weight: .bold)], range: abs(m.range(at: 2)))
+                let marker2 = (line as NSString).substring(with: m.range(at: 2))
+                if !raw && ["-", "*", "+"].contains(marker2) {
+                    clear(m.range(at: 2))
+                    result.decor.bullets.append(abs(m.range(at: 2)))
+                }
                 indent(para, line, m.range.length)
             } else if let m = quote.firstMatch(in: line, range: local) {
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: lineRange)
                 storage.addAttribute(.foregroundColor, value: Theme.yellowNS, range: abs(m.range(at: 1)))
+                if !raw { clear(m.range(at: 1)); result.decor.quotes.append(lineRange) }
+                para.firstLineHeadIndent = 4
+                para.headIndent = 14
                 let italicFont = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
                 storage.addAttribute(.font, value: italicFont, range: abs(NSRange(location: m.range.length, length: local.length - m.range.length)))
             } else if divider.firstMatch(in: line, range: local) != nil {
                 storage.addAttribute(.foregroundColor, value: marker, range: lineRange)
+                if !raw { clear(local); result.decor.dividers.append(lineRange) }
             } else if let m = image.firstMatch(in: line, range: local) {
                 let path = (line as NSString).substring(with: m.range(at: 2))
                 storage.addAttributes([.foregroundColor: marker, .font: NSFont.systemFont(ofSize: 11)], range: lineRange)
@@ -494,6 +608,7 @@ enum MarkdownStyler {
                     let h = min(w * img.size.height / img.size.width, 460)
                     let size = CGSize(width: h < w * img.size.height / img.size.width ? h * img.size.width / img.size.height : w, height: h)
                     result.images.append((abs(local), url, size))
+                    hide(local)
                     para.paragraphSpacing = size.height + 16
                 }
             } else if line.hasPrefix("|") {
@@ -506,6 +621,8 @@ enum MarkdownStyler {
                 storage.addAttributes([.font: mono, .backgroundColor: codeBG], range: abs(m.range))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: m.range.location, length: 1)))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: NSMaxRange(m.range) - 1, length: 1)))
+                hide(NSRange(location: m.range.location, length: 1))
+                hide(NSRange(location: NSMaxRange(m.range) - 1, length: 1))
             }
             for m in bold.matches(in: line, range: local) {
                 let r = abs(m.range)
@@ -515,6 +632,8 @@ enum MarkdownStyler {
                 let ml = m.range(at: 1).length
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: m.range.location, length: ml)))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: NSMaxRange(m.range) - ml, length: ml)))
+                hide(NSRange(location: m.range.location, length: ml))
+                hide(NSRange(location: NSMaxRange(m.range) - ml, length: ml))
             }
             for m in italic.matches(in: line, range: local) {
                 let r = abs(m.range)
@@ -523,9 +642,13 @@ enum MarkdownStyler {
                 }
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: m.range.location, length: 1)))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: NSMaxRange(m.range) - 1, length: 1)))
+                hide(NSRange(location: m.range.location, length: 1))
+                hide(NSRange(location: NSMaxRange(m.range) - 1, length: 1))
             }
             for m in strike.matches(in: line, range: local) {
                 storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.secondaryLabelColor], range: abs(m.range))
+                hide(NSRange(location: m.range.location, length: 2))
+                hide(NSRange(location: NSMaxRange(m.range) - 2, length: 2))
             }
             for m in link.matches(in: line, range: local) {
                 let target = (line as NSString).substring(with: m.range(at: 2))
@@ -535,6 +658,8 @@ enum MarkdownStyler {
                 } else {
                     storage.addAttribute(.foregroundColor, value: Theme.greenNS, range: abs(m.range(at: 1)))
                 }
+                hide(NSRange(location: m.range.location, length: 1))
+                hide(NSRange(location: NSMaxRange(m.range(at: 1)), length: NSMaxRange(m.range) - NSMaxRange(m.range(at: 1))))
             }
         }
         storage.endEditing()
@@ -546,5 +671,36 @@ enum MarkdownStyler {
         let width = (prefix as NSString).size(withAttributes: [.font: bodyFont]).width
         para.headIndent = width
         para.paragraphSpacing = 2
+    }
+}
+
+
+extension NSAttributedString.Key {
+    /// Caracteres de Markdown que no se dibujan (fuera de la línea que se está editando).
+    static let mdHide = NSAttributedString.Key("alvidinote.mdHide")
+}
+
+/// Esconde los caracteres marcados con .mdHide sin quitarlos del texto: el archivo sigue siendo Markdown.
+final class GlyphHider: NSObject, NSLayoutManagerDelegate {
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+                       properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes charIndexes: UnsafePointer<Int>,
+                       font aFont: NSFont, forGlyphRange glyphRange: NSRange) -> Int {
+        guard let storage = layoutManager.textStorage else { return 0 }
+        let count = glyphRange.length
+        var newProps: [NSLayoutManager.GlyphProperty] = []
+        newProps.reserveCapacity(count)
+        var changed = false
+        for i in 0..<count {
+            var p = props[i]
+            let ci = charIndexes[i]
+            if ci < storage.length, storage.attribute(.mdHide, at: ci, effectiveRange: nil) != nil {
+                p = .null
+                changed = true
+            }
+            newProps.append(p)
+        }
+        guard changed else { return 0 }
+        layoutManager.setGlyphs(glyphs, properties: newProps, characterIndexes: charIndexes, font: aFont, forGlyphRange: glyphRange)
+        return count
     }
 }

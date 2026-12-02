@@ -93,27 +93,49 @@ struct CommitField: View {
 struct DateCell: View {
     let value: PropValue?
     let onChange: (PropValue?) -> Void
+    @State private var open = false
+    @State private var picked = Date()
     private static let fmt: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")
         return f
     }()
+    private static let pretty: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d MMM yyyy"
+        return f
+    }()
 
     var body: some View {
-        if let s = value?.display, let d = Self.fmt.date(from: s) {
-            HStack(spacing: 2) {
-                DatePicker("", selection: Binding(get: { d }, set: { onChange(.text(Self.fmt.string(from: $0))) }), displayedComponents: .date)
-                    .labelsHidden()
-                    .datePickerStyle(.field)
-                Button { onChange(nil) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
-                    .buttonStyle(.borderless)
-                    .help("Quitar fecha")
+        let date = value.flatMap { Self.fmt.date(from: $0.display) }
+        Button {
+            picked = date ?? Date()
+            open = true
+        } label: {
+            Group {
+                if let date { Text(Self.pretty.string(from: date)) } else { Text("Vacío").foregroundStyle(.tertiary) }
             }
-        } else {
-            Button("Añadir fecha") { onChange(.text(Self.fmt.string(from: Date()))) }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                DatePicker("", selection: $picked, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                HStack {
+                    Button("Hoy") { picked = Date() }
+                    Spacer()
+                    if date != nil { Button("Quitar", role: .destructive) { onChange(nil); open = false } }
+                    Button("Listo") { onChange(.text(Self.fmt.string(from: picked))); open = false }
+                        .buttonStyle(.borderedProminent).tint(Theme.green)
+                }
+            }
+            .padding(12)
+            .frame(width: 260)
         }
     }
 }
