@@ -182,7 +182,7 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
-    private func rect(forChars r: NSRange) -> NSRect? {
+    private func charRect(_ r: NSRange) -> NSRect? {
         guard let lm = layoutManager, let tc = textContainer, r.length > 0, NSMaxRange(r) <= (string as NSString).length else { return nil }
         let g = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
         var box = lm.boundingRect(forGlyphRange: g, in: tc)
@@ -205,13 +205,13 @@ final class MarkdownTextView: NSTextView {
         // Viñetas
         NSColor.labelColor.setFill()
         for r in decor.bullets {
-            guard let b = rect(forChars: r) else { continue }
+            guard let b = charRect(r) else { continue }
             let d: CGFloat = 5.5
             NSBezierPath(ovalIn: NSRect(x: b.midX - d / 2, y: b.midY - d / 2 + 0.5, width: d, height: d)).fill()
         }
         // Casillas de tareas
         for (r, checked) in decor.boxes {
-            guard let b = rect(forChars: r) else { continue }
+            guard let b = charRect(r) else { continue }
             let side: CGFloat = 15
             let box = NSRect(x: b.minX + 1, y: b.midY - side / 2, width: side, height: side)
             let path = NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5)
