@@ -1,0 +1,330 @@
+// Servidor MCP de AlvidiNote (stdio). Se arranca con: AlvidiNote mcp
+// Herramientas compactas: respuestas cortas en Markdown para que una IA gaste pocos tokens.
+import Foundation
+
+enum MCPServer {
+    static let version = "0.2.0"
+
+    static func run() -> Never {
+        guard let dir = AppSettings.dataDir else {
+            FileHandle.standardError.write(Data("AlvidiNote todavía no tiene carpeta de datos. Abre la app una vez y elige dónde guardarlos.\n".utf8))
+            exit(1)
+        }
+        let store: Store
+        do { store = try Store(root: dir) } catch {
+            FileHandle.standardError.write(Data("No se puede abrir \(dir.path): \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+        let tools = Tools(store: store)
+        while let line = readLine(strippingNewline: true) {
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty,
+                  let data = line.data(using: .utf8),
+                  let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            let id = msg["id"]
+            let method = msg["method"] as? String ?? ""
+            let params = msg["params"] as? [String: Any] ?? [:]
+            guard let id, !(id is NSNull) else { continue } // notificaciones: no se responden
+            switch method {
+            case "initialize":
+                send(id: id, result: [
+                    "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
+                    "capabilities": ["tools": ["listChanged": false]],
+                    "serverInfo": ["name": "alvidinote", "version": version],
+                    "instructions": "AlvidiNote es el cuaderno personal del usuario (tipo Notion). Las páginas usan Markdown. Empieza con `outline` o `search` para encontrar ids; `read_page` devuelve el contenido y, si es base de datos, sus filas. Nunca se borra nada: usa `archive_page` para quitar algo de la vista. En bases de datos usa los nombres de propiedad tal como aparecen.",
+                ])
+            case "ping":
+                send(id: id, result: [:])
+            case "tools/list":
+                send(id: id, result: ["tools": Tools.definitions])
+            case "tools/call":
+                let name = params["name"] as? String ?? ""
+                let args = params["arguments"] as? [String: Any] ?? [:]
+                do {
+                    let text = try tools.call(name, args)
+                    send(id: id, result: ["content": [["type": "text", "text": text]]])
+                } catch {
+                    send(id: id, result: ["content": [["type": "text", "text": error.localizedDescription]], "isError": true])
+                }
+            default:
+                send(id: id, error: ["code": -32601, "message": "Método desconocido: \(method)"])
+            }
+        }
+        exit(0)
+    }
+
+    private static func send(id: Any, result: [String: Any]? = nil, error: [String: Any]? = nil) {
+        var obj: [String: Any] = ["jsonrpc": "2.0", "id": id]
+        if let result { obj["result"] = result }
+        if let error { obj["error"] = error }
+        guard var data = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return }
+        data.append(0x0A)
+        FileHandle.standardOutput.write(data)
+    }
+}
+
+/// Herramientas del MCP. También se usan desde la app para mostrar ejemplos.
+struct Tools {
+    let store: Store
+
+    // MARK: Definiciones (JSON Schema)
+
+    static let definitions: [[String: Any]] = {
+        func tool(_ name: String, _ title: String, _ desc: String, _ props: [String: Any], required: [String] = [], readOnly: Bool = false) -> [String: Any] {
+            var t: [String: Any] = ["name": name, "title": title, "description": desc,
+                                    "inputSchema": ["type": "object", "properties": props, "required": required] as [String: Any]]
+            if readOnly { t["annotations"] = ["readOnlyHint": true] }
+            return t
+        }
+        let str: [String: Any] = ["type": "string"]
+        func s(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
+        func n(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
+        let types = PropType.allCases.map(\.rawValue)
+        return [
+            tool("outline", "Índice de páginas", "Árbol de páginas con sus ids. Sin `from` empieza desde la raíz.",
+                 ["from": s("id de la página desde la que listar"), "depth": n("niveles (por defecto 3)")], readOnly: true),
+            tool("search", "Buscar", "Busca en títulos, contenido y propiedades. Devuelve id, ruta y un fragmento.",
+                 ["query": str, "limit": n("máximo de resultados (10)")], required: ["query"], readOnly: true),
+            tool("read_page", "Leer página", "Contenido Markdown de una página. Si es una base de datos devuelve sus propiedades y filas como tabla.",
+                 ["id": str, "limit": n("máximo de filas si es base de datos (50)")], required: ["id"], readOnly: true),
+            tool("create_page", "Crear página", "Crea una página con contenido Markdown. Sin `parent` va a la raíz.",
+                 ["title": str, "parent": s("id de la página padre"), "content": s("Markdown"), "icon": s("un emoji")], required: ["title"]),
+            tool("update_page", "Editar página", "Cambia título, icono o contenido. mode=append añade el Markdown al final (por defecto); mode=replace sustituye todo.",
+                 ["id": str, "title": str, "icon": str, "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
+            tool("move_page", "Mover página", "Mueve una página dentro de otra. Sin `parent` va a la raíz.",
+                 ["id": str, "parent": s("id del nuevo padre (vacío = raíz)")], required: ["id"]),
+            tool("archive_page", "Archivar página", "Archiva (oculta sin borrar) una página y lo que contiene. restore=true la devuelve.",
+                 ["id": str, "restore": ["type": "boolean"]], required: ["id"]),
+            tool("create_database", "Crear base de datos",
+                 "Crea una base de datos. La propiedad de tipo title es el nombre de cada fila (se crea «Nombre» si falta). Tipos: \(types.joined(separator: ", ")).",
+                 ["title": str, "parent": str, "icon": str,
+                  "properties": ["type": "array", "items": ["type": "object", "properties": [
+                    "name": str, "type": ["type": "string", "enum": types] as [String: Any], "options": ["type": "array", "items": str] as [String: Any]] as [String: Any],
+                    "required": ["name", "type"]] as [String: Any]] as [String: Any]],
+                 required: ["title"]),
+            tool("query_database", "Consultar base de datos",
+                 "Filas de una base de datos como tabla. `where` filtra por propiedades {\"Nombre de propiedad\": \"valor\"} (coincidencia parcial). `text` busca en todo.",
+                 ["id": str, "where": ["type": "object", "additionalProperties": str] as [String: Any], "text": str,
+                  "limit": n("máximo de filas (50)"), "include_content": ["type": "boolean", "description": "añade el texto de cada fila"] as [String: Any]],
+                 required: ["id"], readOnly: true),
+            tool("upsert_row", "Crear o editar fila",
+                 "Crea una fila (sin `row_id`) o edita una existente. `values` usa nombres de propiedad: {\"Nombre\": \"…\", \"Estado\": \"Hecho\", \"Etiquetas\": [\"a\",\"b\"]}. Las opciones nuevas se crean solas.",
+                 ["database": s("id de la base de datos"), "row_id": str, "values": ["type": "object"], "content": s("Markdown del cuerpo de la fila (sustituye)")],
+                 required: ["database", "values"]),
+        ]
+    }()
+
+    // MARK: Formato
+
+    func label(_ p: PageMeta) -> String { (p.icon.map { $0 + " " } ?? "") + p.displayTitle }
+
+    func cell(_ s: String) -> String { s.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ") }
+
+    func schemaLine(_ db: PageMeta) -> String {
+        (db.schema ?? []).map { p in
+            let opts = (p.options ?? []).isEmpty ? "" : ": " + (p.options ?? []).map(\.name).joined(separator: "/")
+            return "\(p.name) (\(p.type.rawValue)\(opts))"
+        }.joined(separator: ", ")
+    }
+
+    func table(_ db: PageMeta, _ rows: [PageMeta], limit: Int) -> String {
+        let schema = db.schema ?? []
+        let cols = schema.filter { $0.type != .title }
+        let head = ["id", schema.first { $0.type == .title }?.name ?? "Nombre"] + cols.map(\.name)
+        var lines = ["| " + head.joined(separator: " | ") + " |", "|" + head.map { _ in "---" }.joined(separator: "|") + "|"]
+        for r in rows.prefix(limit) {
+            lines.append("| " + ([r.id, cell(r.displayTitle)] + cols.map { cell(r.props?[$0.id]?.display ?? "") }).joined(separator: " | ") + " |")
+        }
+        if rows.count > limit { lines.append("\n…y \(rows.count - limit) filas más (usa query_database con filtros o un límite mayor).") }
+        return lines.joined(separator: "\n")
+    }
+
+    func findProp(_ schema: [PropDef], _ key: String) -> PropDef? {
+        schema.first { norm($0.name) == norm(key) || $0.id == key }
+    }
+
+    func outline(from: String?, depth: Int) -> String {
+        let all = store.list().filter { !$0.archived }
+        let byParent = Dictionary(grouping: all, by: { $0.parent ?? "" })
+        var lines: [String] = []
+        func walk(_ id: String?, _ level: Int) {
+            guard level < depth else { return }
+            for p in byParent[id ?? ""] ?? [] {
+                let kids = byParent[p.id]?.count ?? 0
+                let extra = p.isDatabase ? " (base de datos, \(kids) filas)" : ""
+                lines.append(String(repeating: "  ", count: level) + "- \(label(p)) [\(p.id)]\(extra)")
+                if !p.isDatabase { walk(p.id, level + 1) }
+            }
+        }
+        walk(from, 0)
+        return lines.isEmpty ? "(vacío)" : lines.joined(separator: "\n")
+    }
+
+    func readPage(_ id: String, limit: Int) throws -> String {
+        let page = try store.get(id)
+        var out = ["# " + label(page.meta)]
+        var meta = ["id: \(id)"]
+        let path = store.ancestors(id)
+        if !path.isEmpty { meta.append("ruta: " + path.map(\.displayTitle).joined(separator: " › ")) }
+        if page.meta.archived { meta.append("ARCHIVADA") }
+        meta.append("editada: " + String(page.meta.updated.prefix(16)).replacingOccurrences(of: "T", with: " "))
+        out.append(meta.joined(separator: " · "))
+        if let pid = page.meta.parent, let parent = try? store.get(pid), parent.meta.isDatabase {
+            let props = (parent.meta.schema ?? []).filter { $0.type != .title }.map { "- \($0.name): \(page.meta.props?[$0.id]?.display ?? "—")" }
+            if !props.isEmpty { out.append(props.joined(separator: "\n")) }
+        }
+        if page.meta.isDatabase {
+            out.append("Propiedades: " + schemaLine(page.meta))
+            let c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !c.isEmpty { out.append(c) }
+            let rows = store.children(of: id)
+            out.append(rows.isEmpty ? "(sin filas)" : table(page.meta, rows, limit: limit))
+            return out.joined(separator: "\n\n")
+        }
+        let c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        out.append(c.isEmpty ? "(página vacía)" : c)
+        let kids = store.children(of: id)
+        if !kids.isEmpty {
+            out.append("Subpáginas:\n" + kids.map { "- \(label($0)) [\($0.id)]\($0.isDatabase ? " (base de datos)" : "")" }.joined(separator: "\n"))
+        }
+        return out.joined(separator: "\n\n")
+    }
+
+    // MARK: Llamadas
+
+    func call(_ name: String, _ a: [String: Any]) throws -> String {
+        func str(_ k: String) -> String? { (a[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        func int(_ k: String, _ d: Int) -> Int { (a[k] as? NSNumber)?.intValue ?? Int(a[k] as? String ?? "") ?? d }
+        func need(_ k: String) throws -> String {
+            guard let v = str(k) else { throw StoreError("Falta el parámetro «\(k)».") }
+            return v
+        }
+
+        switch name {
+        case "outline":
+            return outline(from: str("from"), depth: max(1, min(8, int("depth", 3))))
+
+        case "search":
+            let hits = store.search(try need("query"), limit: max(1, min(50, int("limit", 10))))
+            if hits.isEmpty { return "Sin resultados." }
+            return hits.map { h in
+                let path = store.ancestors(h.meta.id).map(\.displayTitle).joined(separator: " › ")
+                return "- \(label(h.meta)) [\(h.meta.id)]" + (path.isEmpty ? "" : " — \(path)") + (h.meta.archived ? " (archivada)" : "")
+                    + (h.snippet.isEmpty ? "" : "\n  \(h.snippet)")
+            }.joined(separator: "\n")
+
+        case "read_page":
+            return try readPage(try need("id"), limit: max(1, min(500, int("limit", 50))))
+
+        case "create_page":
+            if let parent = str("parent"), (try store.get(parent)).meta.isDatabase {
+                throw StoreError("Para añadir a una base de datos usa upsert_row.")
+            }
+            let p = try store.create(title: a["title"] as? String ?? "", parent: str("parent"), icon: str("icon"), content: a["content"] as? String ?? "")
+            return "Creada: \(label(p.meta)) [\(p.meta.id)]"
+
+        case "update_page":
+            let id = try need("id")
+            let p = try store.update(id) { page in
+                if let t = a["title"] as? String { page.meta.title = t }
+                if let i = a["icon"] as? String { page.meta.icon = i.isEmpty ? nil : i }
+                if let c = a["content"] as? String {
+                    if (a["mode"] as? String) == "replace" { page.content = c }
+                    else { page.content = (page.content.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + c).trimmingCharacters(in: .whitespacesAndNewlines) }
+                }
+            }
+            return "Guardada: \(label(p.meta)) [\(id)]"
+
+        case "move_page":
+            let id = try need("id")
+            let parent = str("parent")
+            let siblings = store.children(of: parent, includeArchived: true)
+            let p = try store.update(id) { $0.meta.parent = parent; $0.meta.order = (siblings.map(\.order).max() ?? 0) + 1 }
+            return "Movida: \(label(p.meta)) → " + (parent.flatMap { try? store.get($0) }.map { label($0.meta) } ?? "raíz")
+
+        case "archive_page":
+            let restore = a["restore"] as? Bool ?? false
+            let p = try store.update(try need("id")) { $0.meta.archived = !restore }
+            return "\(restore ? "Restaurada" : "Archivada"): \(label(p.meta))"
+
+        case "create_database":
+            var schema: [PropDef] = []
+            let given = a["properties"] as? [[String: Any]] ?? []
+            let props: [[String: Any]] = given.isEmpty
+                ? [["name": "Nombre", "type": "title"], ["name": "Estado", "type": "select", "options": ["Pendiente", "En curso", "Hecho"]]]
+                : given
+            if !props.contains(where: { $0["type"] as? String == "title" }) { schema.append(PropDef(id: "nombre", name: "Nombre", type: .title)) }
+            for p in props {
+                let pname = p["name"] as? String ?? "Campo"
+                guard let type = PropType(rawValue: p["type"] as? String ?? "") else { throw StoreError("Tipo no válido en «\(pname)».") }
+                var def = PropDef(id: uniquePropId(schema, pname), name: pname, type: type)
+                if let opts = p["options"] as? [String], !opts.isEmpty {
+                    let palette = ["blue", "green", "orange", "purple", "pink", "red", "yellow", "brown", "gray"]
+                    def.options = opts.enumerated().map { SelectOption(name: $1, color: palette[$0 % palette.count]) }
+                } else if type == .select || type == .multiSelect { def.options = [] }
+                schema.append(def)
+            }
+            let db = try store.create(title: a["title"] as? String ?? "", parent: str("parent"), database: true, icon: str("icon"), schema: schema)
+            return "Creada base de datos: \(label(db.meta)) [\(db.meta.id)]\nPropiedades: \(schemaLine(db.meta))"
+
+        case "query_database":
+            let id = try need("id")
+            let db = try store.get(id)
+            guard db.meta.isDatabase else { throw StoreError("Esa página no es una base de datos.") }
+            let schema = db.meta.schema ?? []
+            var rows = store.children(of: id)
+            for (key, val) in a["where"] as? [String: Any] ?? [:] {
+                guard let def = findProp(schema, key) else { throw StoreError("No existe la propiedad «\(key)». Propiedades: \(schemaLine(db.meta))") }
+                let q = norm("\(val)")
+                rows = rows.filter { norm(def.type == .title ? $0.title : $0.props?[def.id]?.display ?? "").contains(q) }
+            }
+            if let text = str("text") {
+                let q = norm(text)
+                rows = rows.filter { r in
+                    let body = (try? store.get(r.id).content) ?? ""
+                    return norm(r.title + " " + (r.props?.values.map(\.display).joined(separator: " ") ?? "") + " " + body).contains(q)
+                }
+            }
+            let lim = max(1, min(500, int("limit", 50)))
+            var out = "\(label(db.meta)) [\(id)] · \(rows.count) filas\n\n" + (rows.isEmpty ? "(sin filas)" : table(db.meta, rows, limit: lim))
+            if a["include_content"] as? Bool == true {
+                for r in rows.prefix(lim) {
+                    let c = ((try? store.get(r.id).content) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !c.isEmpty { out += "\n\n## \(r.displayTitle) [\(r.id)]\n\(c)" }
+                }
+            }
+            return out
+
+        case "upsert_row":
+            let dbId = try need("database")
+            let db = try store.get(dbId)
+            guard db.meta.isDatabase else { throw StoreError("Esa página no es una base de datos.") }
+            var schema = db.meta.schema ?? []
+            let row = try str("row_id").map { try store.get($0) }
+            if let row, row.meta.parent != dbId { throw StoreError("Esa fila no pertenece a esa base de datos.") }
+            var props = row?.meta.props ?? [:]
+            var title = row?.meta.title ?? ""
+            var unknown: [String] = []
+            for (key, raw) in a["values"] as? [String: Any] ?? [:] {
+                guard let def = findProp(schema, key) else { unknown.append(key); continue }
+                if def.type == .title { title = (raw as? String) ?? "\(raw)"; continue }
+                props[def.id] = coerce(def, raw)
+            }
+            if !unknown.isEmpty { throw StoreError("Propiedades desconocidas: \(unknown.joined(separator: ", ")). Existen: \(schemaLine(db.meta))") }
+            if ensureOptions(&schema, props) { try store.update(dbId) { $0.meta.schema = schema } }
+            let content = a["content"] as? String
+            let saved: Page
+            if let row {
+                saved = try store.update(row.meta.id) { p in
+                    p.meta.title = title; p.meta.props = props
+                    if let content { p.content = content }
+                }
+            } else {
+                saved = try store.create(title: title, parent: dbId, content: content ?? "", props: props)
+            }
+            return "\(row == nil ? "Fila creada" : "Fila actualizada"): \(saved.meta.displayTitle) [\(saved.meta.id)]"
+
+        default:
+            throw StoreError("Herramienta desconocida: \(name)")
+        }
+    }
+}

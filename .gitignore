@@ -1,0 +1,10 @@
+# Sistema
+.DS_Store
+
+# La app compilada y los restos de compilación
+AlvidiNote.app/
+engine/build/
+
+# Tus datos son tuyos: la carpeta data se sube vacía
+data/*
+!data/.gitkeep

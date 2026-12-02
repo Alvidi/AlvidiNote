@@ -1,0 +1,489 @@
+// Almacén de AlvidiNote: cada página es un archivo Markdown con una cabecera JSON.
+// Nada se borra: archivar solo marca la página, y cada cambio deja copia en historial/.
+import Foundation
+
+// MARK: - Modelo
+
+enum PropType: String, Codable, CaseIterable, Identifiable {
+    case title, text, number, select, multiSelect = "multi_select", date, checkbox, url
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .title: return "Título"
+        case .text: return "Texto"
+        case .number: return "Número"
+        case .select: return "Selección"
+        case .multiSelect: return "Etiquetas"
+        case .date: return "Fecha"
+        case .checkbox: return "Casilla"
+        case .url: return "Enlace"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .title: return "textformat"
+        case .text: return "text.alignleft"
+        case .number: return "number"
+        case .select: return "chevron.down.circle"
+        case .multiSelect: return "tag"
+        case .date: return "calendar"
+        case .checkbox: return "checkmark.square"
+        case .url: return "link"
+        }
+    }
+}
+
+struct SelectOption: Codable, Hashable { var name: String; var color: String }
+
+struct PropDef: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var type: PropType
+    var options: [SelectOption]?
+}
+
+struct DbView: Codable, Hashable {
+    var kind: String        // "table" | "board"
+    var groupBy: String?
+}
+
+enum PropValue: Codable, Hashable {
+    case text(String), number(Double), bool(Bool), list([String])
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let n = try? c.decode(Double.self) { self = .number(n) }
+        else if let s = try? c.decode(String.self) { self = .text(s) }
+        else if let l = try? c.decode([String].self) { self = .list(l) }
+        else { self = .text("") }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .text(let s): try c.encode(s)
+        case .number(let n): try c.encode(n)
+        case .bool(let b): try c.encode(b)
+        case .list(let l): try c.encode(l)
+        }
+    }
+    var strings: [String] {
+        switch self {
+        case .text(let s): return s.isEmpty ? [] : [s]
+        case .list(let l): return l
+        case .number(let n): return [PropValue.format(n)]
+        case .bool(let b): return b ? ["✓"] : []
+        }
+    }
+    var display: String {
+        switch self {
+        case .bool(let b): return b ? "✓" : ""
+        default: return strings.joined(separator: ", ")
+        }
+    }
+    var isTrue: Bool { if case .bool(let b) = self { return b }; return false }
+    static func format(_ n: Double) -> String {
+        n.rounded() == n && abs(n) < 1e15 ? String(Int64(n)) : String(n)
+    }
+}
+
+struct PageMeta: Codable, Hashable, Identifiable {
+    var id: String
+    var title: String = ""
+    var icon: String?
+    var parent: String?
+    var type: String = "page"          // "page" | "database"
+    var order: Double = 0
+    var archived: Bool = false
+    var created: String
+    var updated: String
+    var schema: [PropDef]?
+    var view: DbView?
+    var props: [String: PropValue]?
+
+    var isDatabase: Bool { type == "database" }
+    var displayTitle: String { title.trimmingCharacters(in: .whitespaces).isEmpty ? "Sin título" : title }
+}
+
+struct Page: Hashable {
+    var meta: PageMeta
+    var content: String
+}
+
+struct StoreError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+    init(_ m: String) { message = m }
+}
+
+let optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]
+
+func nowISO() -> String {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f.string(from: Date())
+}
+
+func parseISO(_ s: String) -> Date? {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f.date(from: s) { return d }
+    f.formatOptions = [.withInternetDateTime]
+    return f.date(from: s)
+}
+
+func newId(_ length: Int = 10) -> String {
+    let alphabet = Array("abcdefghijkmnopqrstuvwxyz23456789")
+    return String((0..<length).map { _ in alphabet.randomElement()! })
+}
+
+func norm(_ s: String) -> String {
+    s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+}
+
+func slugify(_ name: String) -> String {
+    let base = norm(name).unicodeScalars.map { CharacterSet.alphanumerics.contains($0) && $0.isASCII ? String($0) : "_" }.joined()
+    let collapsed = base.split(separator: "_").joined(separator: "_")
+    return collapsed.isEmpty ? "campo" : String(collapsed.prefix(30))
+}
+
+func uniquePropId(_ schema: [PropDef], _ name: String) -> String {
+    let base = slugify(name)
+    var id = base, i = 2
+    while schema.contains(where: { $0.id == id }) { id = "\(base)_\(i)"; i += 1 }
+    return id
+}
+
+func nextColor(_ used: [String]) -> String {
+    optionColors.first { $0 != "gray" && !used.contains($0) } ?? optionColors[(used.count + 1) % optionColors.count]
+}
+
+func defaultSchema() -> [PropDef] {
+    [PropDef(id: "nombre", name: "Nombre", type: .title),
+     PropDef(id: "estado", name: "Estado", type: .select, options: [
+        SelectOption(name: "Pendiente", color: "gray"),
+        SelectOption(name: "En curso", color: "blue"),
+        SelectOption(name: "Hecho", color: "green")])]
+}
+
+/// Convierte un valor escrito por una persona o una IA al tipo de la propiedad. nil = vacío.
+func coerce(_ def: PropDef, _ value: Any?) -> PropValue? {
+    guard let value, !(value is NSNull) else { return nil }
+    let s: String = {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        if let l = value as? [Any] { return l.map { "\($0)" }.joined(separator: ",") }
+        return "\(value)"
+    }()
+    switch def.type {
+    case .number:
+        if let n = value as? NSNumber, !(value is Bool) { return .number(n.doubleValue) }
+        guard let n = Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) else { return nil }
+        return .number(n)
+    case .checkbox:
+        if let b = value as? Bool { return .bool(b) }
+        let t = norm(s.trimmingCharacters(in: .whitespaces))
+        return .bool(["true", "si", "yes", "1", "x", "✓", "hecho"].contains(t))
+    case .multiSelect:
+        let items: [String] = (value as? [Any])?.map { "\($0)" } ?? s.split(separator: ",").map(String.init)
+        let clean = items.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        return clean.isEmpty ? nil : .list(clean)
+    case .date:
+        let t = s.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? nil : .text(String(t.prefix(10)))
+    default:
+        return s.isEmpty ? nil : .text(s)
+    }
+}
+
+/// Añade al esquema las opciones nuevas que aparezcan en los valores. Devuelve true si cambió.
+@discardableResult
+func ensureOptions(_ schema: inout [PropDef], _ props: [String: PropValue]) -> Bool {
+    var changed = false
+    for i in schema.indices where schema[i].type == .select || schema[i].type == .multiSelect {
+        guard let v = props[schema[i].id] else { continue }
+        var opts = schema[i].options ?? []
+        for name in v.strings where !opts.contains(where: { $0.name == name }) {
+            opts.append(SelectOption(name: name, color: nextColor(opts.map(\.color))))
+            changed = true
+        }
+        schema[i].options = opts
+    }
+    return changed
+}
+
+// MARK: - Almacén
+
+final class Store {
+    let root: URL
+    let pagesDir: URL
+    let historyDir: URL
+    let filesDir: URL
+    private var cache: [String: (mtime: Date, meta: PageMeta)] = [:]
+    private let fm = FileManager.default
+
+    private static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return e
+    }()
+
+    init(root: URL) throws {
+        self.root = root
+        pagesDir = root.appendingPathComponent("paginas", isDirectory: true)
+        historyDir = root.appendingPathComponent("historial", isDirectory: true)
+        filesDir = root.appendingPathComponent("adjuntos", isDirectory: true)
+        for d in [root, pagesDir, historyDir, filesDir] {
+            try fm.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        // Git ignora esta carpeta entera, esté donde esté: tus datos nunca se suben a GitHub.
+        let gi = root.appendingPathComponent(".gitignore")
+        if !fm.fileExists(atPath: gi.path) {
+            try? "# Datos personales de AlvidiNote: Git no debe subir nada de aquí.\n*\n".write(to: gi, atomically: true, encoding: .utf8)
+        }
+        let readme = root.appendingPathComponent("LEEME.txt")
+        if !fm.fileExists(atPath: readme.path) {
+            try? """
+            Esta carpeta es tu cuaderno de AlvidiNote.
+
+            paginas/    una página por archivo (Markdown; se abre con cualquier editor)
+            historial/  versiones anteriores de cada página
+            adjuntos/   imágenes y archivos
+
+            AlvidiNote nunca borra nada: lo que archivas se queda aquí.
+            """.write(to: readme, atomically: true, encoding: .utf8)
+        }
+    }
+
+    static func isDataFolder(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.appendingPathComponent("paginas").path)
+    }
+
+    private func fileURL(_ id: String) throws -> URL {
+        guard id.range(of: "^[A-Za-z0-9_-]{4,64}$", options: .regularExpression) != nil else {
+            throw StoreError("Identificador de página no válido: \(id)")
+        }
+        return pagesDir.appendingPathComponent(id + ".md")
+    }
+
+    // MARK: Lectura y escritura
+
+    func parse(_ raw: String, id: String) -> Page {
+        var content = raw
+        var meta = PageMeta(id: id, created: "1970-01-01T00:00:00Z", updated: "1970-01-01T00:00:00Z")
+        if raw.hasPrefix("---\n"), let end = raw.range(of: "\n---\n", range: raw.index(raw.startIndex, offsetBy: 4)..<raw.endIndex) {
+            let header = String(raw[raw.index(raw.startIndex, offsetBy: 4)..<end.lowerBound])
+            if let data = header.data(using: .utf8), let m = try? JSONDecoder().decode(PageMeta.self, from: data) { meta = m }
+            content = String(raw[end.upperBound...])
+            if content.hasPrefix("\n") { content.removeFirst() }
+        }
+        meta.id = id
+        return Page(meta: meta, content: content)
+    }
+
+    func serialize(_ page: Page) -> String {
+        let data = (try? Store.encoder.encode(page.meta)) ?? Data("{}".utf8)
+        let header = String(decoding: data, as: UTF8.self)
+        let body = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "---\n\(header)\n---\n\n\(body)\n"
+    }
+
+    private func write(_ page: Page) throws {
+        let url = try fileURL(page.meta.id)
+        try serialize(page).write(to: url, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        cache[page.meta.id] = nil
+    }
+
+    func list() -> [PageMeta] {
+        var out: [PageMeta] = []
+        var seen = Set<String>()
+        let names = (try? fm.contentsOfDirectory(atPath: pagesDir.path)) ?? []
+        for name in names where name.hasSuffix(".md") {
+            let id = String(name.dropLast(3))
+            seen.insert(id)
+            let url = pagesDir.appendingPathComponent(name)
+            let mtime = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date.distantPast
+            if let hit = cache[id], hit.mtime == mtime { out.append(hit.meta); continue }
+            guard let raw = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let meta = parse(raw, id: id).meta
+            cache[id] = (mtime, meta)
+            out.append(meta)
+        }
+        for id in cache.keys where !seen.contains(id) { cache[id] = nil }
+        return out.sorted { $0.order != $1.order ? $0.order < $1.order : $0.created < $1.created }
+    }
+
+    func exists(_ id: String) -> Bool {
+        guard let url = try? fileURL(id) else { return false }
+        return fm.fileExists(atPath: url.path)
+    }
+
+    func get(_ id: String) throws -> Page {
+        let url = try fileURL(id)
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { throw StoreError("No existe la página \(id)") }
+        return parse(raw, id: id)
+    }
+
+    func children(of id: String?, includeArchived: Bool = false) -> [PageMeta] {
+        list().filter { $0.parent == id && (includeArchived || !$0.archived) }
+    }
+
+    func ancestors(_ id: String) -> [PageMeta] {
+        let all = Dictionary(list().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var path: [PageMeta] = []
+        var cur = all[id]?.parent
+        var guardSet = Set<String>()
+        while let c = cur, !guardSet.contains(c), let p = all[c] {
+            guardSet.insert(c); path.insert(p, at: 0); cur = p.parent
+        }
+        return path
+    }
+
+    func isHidden(_ id: String) -> Bool {
+        let all = Dictionary(list().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var cur: String? = id
+        var guardSet = Set<String>()
+        while let c = cur, !guardSet.contains(c) {
+            guardSet.insert(c)
+            guard let p = all[c] else { return false }
+            if p.archived { return true }
+            cur = p.parent
+        }
+        return false
+    }
+
+    @discardableResult
+    func create(title: String = "", parent: String? = nil, database: Bool = false, icon: String? = nil,
+                content: String = "", props: [String: PropValue]? = nil, schema: [PropDef]? = nil) throws -> Page {
+        if let parent, !exists(parent) { throw StoreError("No existe la página padre \(parent)") }
+        let siblings = children(of: parent, includeArchived: true)
+        let now = nowISO()
+        var meta = PageMeta(id: newId(), title: title, icon: icon, parent: parent, type: database ? "database" : "page",
+                            order: (siblings.map(\.order).max() ?? 0) + 1, archived: false, created: now, updated: now)
+        if database { meta.schema = schema ?? defaultSchema(); meta.view = DbView(kind: "table") }
+        if let props, !props.isEmpty { meta.props = props }
+        let page = Page(meta: meta, content: content)
+        try write(page)
+        return page
+    }
+
+    /// Aplica un cambio, guarda copia de la versión anterior y escribe.
+    @discardableResult
+    func update(_ id: String, _ change: (inout Page) throws -> Void) throws -> Page {
+        let prev = try get(id)
+        var next = prev
+        try change(&next)
+        next.meta.id = id
+        next.meta.created = prev.meta.created
+        if let p = next.meta.parent, p != prev.meta.parent {
+            if p == id || ancestors(p).contains(where: { $0.id == id }) { throw StoreError("No se puede mover una página dentro de sí misma") }
+            if !exists(p) { throw StoreError("No existe la página destino") }
+        }
+        if next.meta.props?.isEmpty == true { next.meta.props = nil }
+        var a = prev, b = next
+        a.meta.updated = ""; b.meta.updated = ""
+        if serialize(a) == serialize(b) { return prev }
+        next.meta.updated = nowISO()
+        snapshot(prev)
+        try write(next)
+        return next
+    }
+
+    // MARK: Historial
+
+    private func historyFolder(_ id: String) -> URL { historyDir.appendingPathComponent(id, isDirectory: true) }
+
+    /// Guarda la versión anterior si la última copia tiene más de 5 minutos.
+    private func snapshot(_ prev: Page, force: Bool = false) {
+        let dir = historyFolder(prev.meta.id)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !force, let last = history(prev.meta.id).first, Date().timeIntervalSince(last.date) < 300 { return }
+        let stamp = nowISO().replacingOccurrences(of: ":", with: "-")
+        try? serialize(prev).write(to: dir.appendingPathComponent(stamp + ".md"), atomically: true, encoding: .utf8)
+    }
+
+    struct Version: Identifiable, Hashable { let id: String; let date: Date }
+
+    func history(_ id: String) -> [Version] {
+        let names = (try? fm.contentsOfDirectory(atPath: historyFolder(id).path)) ?? []
+        return names.filter { $0.hasSuffix(".md") }.compactMap { name -> Version? in
+            let v = String(name.dropLast(3))
+            let iso = v.replacingOccurrences(of: #"T(\d\d)-(\d\d)-(\d\d)"#, with: "T$1:$2:$3", options: .regularExpression)
+            guard let d = parseISO(iso) else { return nil }
+            return Version(id: v, date: d)
+        }.sorted { $0.date > $1.date }
+    }
+
+    func version(_ id: String, _ v: String) throws -> Page {
+        let url = historyFolder(id).appendingPathComponent(v + ".md")
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { throw StoreError("No existe esa versión") }
+        return parse(raw, id: id)
+    }
+
+    @discardableResult
+    func restore(_ id: String, version v: String) throws -> Page {
+        let old = try version(id, v)
+        snapshot(try get(id), force: true)
+        return try update(id) { p in
+            let keep = p.meta
+            p = old
+            p.meta.archived = false
+            p.meta.parent = keep.parent
+            p.meta.order = keep.order
+        }
+    }
+
+    // MARK: Búsqueda
+
+    struct Hit: Identifiable { let meta: PageMeta; let snippet: String; var id: String { meta.id } }
+
+    static func plainText(_ md: String) -> String {
+        var s = md.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?m)^\s*(#{1,6}|[*+-]|\d+\.|>)\s+(\[[ xX]\]\s+)?"#, with: "", options: .regularExpression)
+        return s.replacingOccurrences(of: #"[*_`~]"#, with: "", options: .regularExpression)
+    }
+
+    func search(_ query: String, limit: Int = 20) -> [Hit] {
+        let q = norm(query.trimmingCharacters(in: .whitespaces))
+        guard !q.isEmpty else { return [] }
+        var hits: [(Hit, Double)] = []
+        for meta in list() {
+            let title = norm(meta.title)
+            var score: Double = title.contains(q) ? (title.hasPrefix(q) ? 3 : 2) : 0
+            var snippet = ""
+            if let page = try? get(meta.id) {
+                let body = Store.plainText(page.content) + " " + (meta.props?.values.map(\.display).joined(separator: " ") ?? "")
+                let flat = body.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                if let r = norm(flat).range(of: q) {
+                    score += 1
+                    let n = norm(flat)
+                    let pos = n.distance(from: n.startIndex, to: r.lowerBound)
+                    let chars = Array(flat)
+                    let start = max(0, pos - 50), end = min(chars.count, pos + q.count + 70)
+                    if start < end { snippet = (start > 0 ? "…" : "") + String(chars[start..<end]).trimmingCharacters(in: .whitespaces) + "…" }
+                }
+            }
+            if score > 0 { hits.append((Hit(meta: meta, snippet: snippet), score - (meta.archived ? 2.5 : 0))) }
+        }
+        return hits.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.meta.updated > $1.0.meta.updated }.prefix(limit).map(\.0)
+    }
+
+    // MARK: Adjuntos
+
+    /// Copia un archivo a adjuntos/ y devuelve la ruta para usar en Markdown desde una página (../adjuntos/x.png).
+    func saveAttachment(data: Data, name: String) throws -> String {
+        let ext = (name as NSString).pathExtension.lowercased().filter { $0.isLetter || $0.isNumber }
+        let base = slugify((name as NSString).deletingPathExtension).replacingOccurrences(of: "_", with: "-")
+        let fileName = "\(newId(6))-\(base)\(ext.isEmpty ? "" : "." + ext)"
+        try data.write(to: filesDir.appendingPathComponent(fileName))
+        return "../adjuntos/\(fileName)"
+    }
+
+    func resolve(markdownPath: String) -> URL? {
+        if markdownPath.hasPrefix("http") { return URL(string: markdownPath) }
+        let clean = markdownPath.removingPercentEncoding ?? markdownPath
+        return pagesDir.appendingPathComponent(clean).standardizedFileURL
+    }
+}

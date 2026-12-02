@@ -1,0 +1,52 @@
+name: Compilar AlvidiNote
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compilar (Apple Silicon + Intel)
+        working-directory: engine
+        run: ./build.sh --universal
+
+      - name: Mostrar errores
+        if: failure()
+        run: cat engine/build/compilacion.log || true
+
+      - name: Empaquetar (carpeta AlvidiNote con la app dentro)
+        run: |
+          mkdir -p dist/AlvidiNote
+          cp -R engine/build/AlvidiNote.app dist/AlvidiNote/
+          ditto -c -k --keepParent dist/AlvidiNote AlvidiNote.zip
+
+      - name: Guardar como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlvidiNote
+          path: AlvidiNote.zip
+
+      - name: Publicar versión
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: AlvidiNote.zip
+          body: |
+            > ⚠️ Versión en desarrollo (WIP).
+
+            **Descargar:** `AlvidiNote.zip` → descomprímelo y pon la carpeta **AlvidiNote** donde quieras. Dentro está el icono para abrirla; tus datos se guardarán en esa misma carpeta, en `data/`.
+
+            **La primera vez** macOS dirá que no puede comprobar la app (no está firmada por Apple). Ábrela una vez y luego ve a
+            *Ajustes del Sistema → Privacidad y seguridad* → **Abrir igualmente**. Después se abre normal.
+
+            Al abrirla te pregunta dónde guardar tus datos. Nada sale de tu Mac.
