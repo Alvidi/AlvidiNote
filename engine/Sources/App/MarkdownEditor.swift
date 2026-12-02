@@ -9,6 +9,7 @@ struct MarkdownEditor: NSViewRepresentable {
     var reloadToken: Int
     var resolveImage: (String) -> URL?
     var saveImage: (Data, String) -> String?
+    var onInsertBlock: ((EmbedKind, Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -17,6 +18,7 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.delegate = context.coordinator
         tv.resolveImage = resolveImage
         tv.saveImage = saveImage
+        tv.onInsertBlock = onInsertBlock
         tv.setMarkdown(text)
         context.coordinator.lastToken = reloadToken
         return tv
@@ -26,6 +28,7 @@ struct MarkdownEditor: NSViewRepresentable {
         context.coordinator.parent = self
         tv.resolveImage = resolveImage
         tv.saveImage = saveImage
+        tv.onInsertBlock = onInsertBlock
         if context.coordinator.lastToken != reloadToken {
             context.coordinator.lastToken = reloadToken
             if tv.string != text { tv.setMarkdown(text) }
@@ -53,6 +56,7 @@ struct MarkdownEditor: NSViewRepresentable {
 final class MarkdownTextView: NSTextView {
     var resolveImage: ((String) -> URL?)?
     var saveImage: ((Data, String) -> String?)?
+    var onInsertBlock: ((EmbedKind, Int) -> Void)?
     private var imageCache: [String: NSImage] = [:]
     private var images: [(range: NSRange, url: URL, size: CGSize)] = []
     private var checkboxes: [(range: NSRange, checked: Bool)] = []
@@ -292,7 +296,6 @@ final class MarkdownTextView: NSTextView {
         Block(title: "Cita", symbol: "text.quote", snippet: "> "),
         Block(title: "Código", symbol: "chevron.left.forwardslash.chevron.right", snippet: "```\n\n```", cursorBack: 4),
         Block(title: "Separador", symbol: "minus", snippet: "---\n"),
-        Block(title: "Tabla", symbol: "tablecells", snippet: "| Columna 1 | Columna 2 |\n| --- | --- |\n|  |  |\n", cursorBack: 0),
     ]
     private var slashLocation = 0
 
@@ -307,6 +310,15 @@ final class MarkdownTextView: NSTextView {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        if onInsertBlock != nil {
+            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2")].enumerated() {
+                let item = NSMenuItem(title: e.0, action: #selector(pickEmbed(_:)), keyEquivalent: "")
+                item.tag = i
+                item.target = self
+                item.image = NSImage(systemSymbolName: e.1, accessibilityDescription: nil)
+                menu.addItem(item)
+            }
+        }
         let img = NSMenuItem(title: "Imagen…", action: #selector(pickImage(_:)), keyEquivalent: "")
         img.target = self
         img.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
@@ -332,6 +344,19 @@ final class MarkdownTextView: NSTextView {
     @objc private func pickBlock(_ sender: NSMenuItem) {
         let b = Self.blocks[sender.tag]
         replaceSlash(with: b.snippet, cursorBack: b.cursorBack)
+    }
+
+    /// Tabla o base de datos: se quita la «/» y la página parte el texto en ese punto para meter el bloque.
+    @objc private func pickEmbed(_ sender: NSMenuItem) {
+        let r = NSRange(location: slashLocation, length: 1)
+        guard r.upperBound <= (string as NSString).length, (string as NSString).substring(with: r) == "/" else { return }
+        if shouldChangeText(in: r, replacementString: "") {
+            textStorage?.replaceCharacters(in: r, with: "")
+            didChangeText()
+        }
+        let kind: EmbedKind = sender.tag == 0 ? .table : .database
+        let location = slashLocation
+        DispatchQueue.main.async { [weak self] in self?.onInsertBlock?(kind, location) }
     }
 
     @objc private func pickImage(_ sender: Any?) {

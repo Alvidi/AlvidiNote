@@ -203,13 +203,8 @@ struct PageScreen: View {
                     DatabaseView(doc: doc)
                         .padding(.top, 14)
                 } else {
-                    MarkdownEditor(
-                        text: Binding(get: { doc.content }, set: { doc.setContent($0) }),
-                        reloadToken: doc.reloadToken,
-                        resolveImage: { [weak store = model.store] path in store?.resolve(markdownPath: path) },
-                        saveImage: { [weak store = model.store] data, name in try? store?.saveAttachment(data: data, name: name) }
-                    )
-                    .padding(.top, 14)
+                    PageBlocks(doc: doc)
+                        .padding(.top, 14)
 
                     if doc.parentDb == nil { SubpagesSection(doc: doc) }
                 }

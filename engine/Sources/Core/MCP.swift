@@ -180,7 +180,9 @@ struct Tools {
             out.append(rows.isEmpty ? "(sin filas)" : table(page.meta, rows, limit: limit))
             return out.joined(separator: "\n\n")
         }
-        let c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        var c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Las bases de datos insertadas se muestran con su nombre e id para poder consultarlas.
+        c = c.replacingOccurrences(of: #"<!-- base:([A-Za-z0-9_-]+) -->"#, with: "[Base de datos insertada: $1 — usa query_database con ese id]", options: .regularExpression)
         out.append(c.isEmpty ? "(página vacía)" : c)
         let kids = store.children(of: id)
         if !kids.isEmpty {

@@ -24,6 +24,45 @@ jobs:
         if: failure()
         run: cat engine/build/compilacion.log || true
 
+      - name: Probar el MCP con datos de ejemplo
+        run: |
+          cp -R engine/Tests/ejemplo /tmp/ejemplo
+          APP=engine/build/AlvidiNote.app/Contents/MacOS/AlvidiNote
+          {
+            echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"outline","arguments":{}}}'
+            echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_page","arguments":{"id":"ejpagina01"}}}'
+            echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"query_database","arguments":{"id":"ejbase0001","where":{"Resultado":"vict"}}}}'
+          } | ALVIDINOTE_DATA=/tmp/ejemplo "$APP" mcp | tee mcp.txt
+          grep -q "Ideas de ZeroLore" mcp.txt
+          grep -q "Demo contra Juan" mcp.txt
+
+      - name: Capturas de pantalla
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          mkdir -p capturas
+          APP=engine/build/AlvidiNote.app/Contents/MacOS/AlvidiNote
+          for p in inicio:- pagina:ejpagina01 tabla:ejbase0001 tablero:ejtablero1 fila:ejfila0001; do
+            n=${p%%:*}; id=${p#*:}
+            if [ "$id" = "-" ]; then ALVIDINOTE_DATA=/tmp/ejemplo "$APP" & else ALVIDINOTE_DATA=/tmp/ejemplo "$APP" -abrir "$id" & fi
+            pid=$!
+            sleep 7
+            screencapture -x "capturas/$n.png" || true
+            kill $pid || true
+            sleep 1
+          done
+          ls -la capturas
+
+      - name: Guardar capturas
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas
+          path: capturas
+          if-no-files-found: ignore
+
       - name: Empaquetar (carpeta AlvidiNote con la app dentro)
         run: |
           mkdir -p dist/AlvidiNote

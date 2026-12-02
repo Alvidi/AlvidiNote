@@ -45,6 +45,7 @@ struct PropDef: Codable, Hashable, Identifiable {
 struct DbView: Codable, Hashable {
     var kind: String        // "table" | "board"
     var groupBy: String?
+    var widths: [String: Double]?   // ancho de cada columna en la tabla
 }
 
 enum PropValue: Codable, Hashable {

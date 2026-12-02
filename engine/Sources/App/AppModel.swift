@@ -23,6 +23,8 @@ final class AppModel: ObservableObject {
 
     init() {
         if let dir = AppSettings.dataDir { open(dir) }
+        // Para pruebas y capturas: «-abrir <id>» abre directamente esa página.
+        if let id = UserDefaults.standard.string(forKey: "abrir"), !id.isEmpty { route = .page(id) }
     }
 
     var needsSetup: Bool { store == nil }

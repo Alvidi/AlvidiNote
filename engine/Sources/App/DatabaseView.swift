@@ -186,7 +186,11 @@ struct OptionPicker: View {
 
 struct DatabaseView: View {
     @ObservedObject var doc: PageDoc
+    var compact = false
     @EnvironmentObject var model: AppModel
+    @State private var liveWidths: [String: CGFloat] = [:]
+    @State private var dragStart: [String: CGFloat] = [:]
+    private let gridLine = Color.primary.opacity(0.09)
     @State private var filter = ""
     @State private var sortBy: String?
     @State private var ascending = true
@@ -216,33 +220,37 @@ struct DatabaseView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Picker("", selection: Binding(get: { view.kind }, set: { var v = view; v.kind = $0; doc.setView(v) })) {
-                    Label("Tabla", systemImage: "tablecells").tag("table")
-                    Label("Tablero", systemImage: "rectangle.split.3x1").tag("board")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                tab("table", "Tabla", "tablecells")
+                tab("board", "Tablero", "rectangle.split.3x1")
                 if view.kind == "board" {
                     let selects = schema.filter { $0.type == .select }
                     if selects.count > 1 {
                         Picker("Agrupar por", selection: Binding(get: { groupDef?.id ?? "" }, set: { var v = view; v.groupBy = $0; doc.setView(v) })) {
                             ForEach(selects) { Text($0.name).tag($0.id) }
                         }
+                        .controlSize(.small)
                         .fixedSize()
+                        .padding(.leading, 8)
                     }
                 }
                 Spacer()
-                TextField("Filtrar", text: $filter)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 160)
-                Button { addRow() } label: { Label("Nueva", systemImage: "plus") }
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Buscar", text: $filter)
+                        .textFieldStyle(.plain)
+                        .frame(width: 130)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+                Button { addRow() } label: { Label("Nuevo", systemImage: "plus") }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.green)
+                    .controlSize(compact ? .small : .regular)
             }
+            .padding(.bottom, 4)
+            .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
 
             if view.kind == "board" { board } else { table }
         }
@@ -262,14 +270,56 @@ struct DatabaseView: View {
         _ = doc.addRow(props: props)
     }
 
+    private func tab(_ kind: String, _ title: String, _ icon: String) -> some View {
+        let active = view.kind == kind
+        return Button { var v = view; v.kind = kind; doc.setView(v) } label: {
+            Label(title, systemImage: icon)
+                .font(.callout.weight(active ? .semibold : .regular))
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .overlay(alignment: .bottom) { if active { Rectangle().fill(Color.primary).frame(height: 2).offset(y: 5) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? Color.primary : Color.secondary)
+    }
+
     private func width(_ def: PropDef) -> CGFloat {
+        if let w = liveWidths[def.id] { return w }
+        if let w = view.widths?[def.id] { return CGFloat(w) }
         switch def.type {
         case .title: return 260
-        case .checkbox: return 90
+        case .checkbox: return 100
         case .number: return 120
         case .date: return 170
         default: return 180
         }
+    }
+
+    /// Borde derecho de la cabecera: arrastrar cambia el ancho de la columna (como en Notion).
+    private func resizer(_ def: PropDef) -> some View {
+        Rectangle().fill(gridLine).frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .gesture(DragGesture(minimumDistance: 1)
+                        .onChanged { v in
+                            if dragStart[def.id] == nil { dragStart[def.id] = width(def) }
+                            liveWidths[def.id] = max(80, (dragStart[def.id] ?? 160) + v.translation.width)
+                        }
+                        .onEnded { _ in
+                            if let w = liveWidths[def.id] {
+                                var v = view
+                                var ws = v.widths ?? [:]
+                                ws[def.id] = Double(w.rounded())
+                                v.widths = ws
+                                doc.setView(v)
+                            }
+                            liveWidths[def.id] = nil
+                            dragStart[def.id] = nil
+                        })
+            }
     }
 
     // MARK: Tabla
@@ -280,60 +330,46 @@ struct DatabaseView: View {
                 HStack(spacing: 0) {
                     ForEach(schema) { def in
                         header(def)
-                            .frame(width: width(def), height: 32, alignment: .leading)
-                            .overlay(alignment: .trailing) { Divider() }
+                            .frame(width: width(def), height: 34, alignment: .leading)
+                            .overlay(alignment: .trailing) { resizer(def) }
                     }
                     Menu {
                         ForEach(PropType.allCases.filter { $0 != .title }) { t in
                             Button { addProperty(t) } label: { Label(t.label, systemImage: t.symbol) }
                         }
-                    } label: { Image(systemName: "plus") }
+                    } label: { Image(systemName: "plus").foregroundStyle(.secondary) }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
-                    .frame(width: 40)
+                    .frame(width: 44, height: 34)
                     .help("Añadir propiedad")
                 }
-                Divider()
+                .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
+
                 ForEach(visibleRows) { row in
-                    HStack(spacing: 0) {
-                        ForEach(schema) { def in
-                            Group {
-                                if def.type == .title {
-                                    HStack(spacing: 4) {
-                                        CommitField(initial: row.title, placeholder: "Sin título", bold: true) { t in
-                                            doc.setValue(row: row.id, def: def, value: .text(t))
-                                        }
-                                        Button { model.route = .page(row.id) } label: { Image(systemName: "arrow.up.forward.square") }
-                                            .buttonStyle(.borderless)
-                                            .foregroundStyle(.secondary)
-                                            .help("Abrir como página")
-                                    }
-                                } else {
-                                    PropertyEditor(def: def, value: row.props?[def.id], compact: true) { v in
-                                        doc.setValue(row: row.id, def: def, value: v)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .frame(width: width(def), height: 36, alignment: .leading)
-                            .overlay(alignment: .trailing) { Divider() }
-                        }
-                        Button { doc.archiveRow(row.id) } label: { Image(systemName: "archivebox") }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 40)
-                            .help("Archivar fila")
-                    }
-                    Divider()
+                    DbTableRow(row: row, schema: schema, widths: Dictionary(uniqueKeysWithValues: schema.map { ($0.id, width($0)) }),
+                               doc: doc, onOpen: { model.route = .page(row.id) })
                 }
-                Button { addRow() } label: { Label("Nueva fila", systemImage: "plus").foregroundStyle(.secondary) }
-                    .buttonStyle(.borderless)
-                    .padding(.vertical, 8).padding(.horizontal, 8)
+
+                Button { addRow() } label: {
+                    Label("Nuevo", systemImage: "plus").foregroundStyle(.secondary).padding(.horizontal, 8)
+                        .frame(height: 32)
+                }
+                .buttonStyle(.borderless)
+                .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
+
+                HStack(spacing: 4) {
+                    Text("Recuento").foregroundStyle(.tertiary)
+                    Text("\(visibleRows.count)").foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .padding(.horizontal, 8).padding(.top, 6)
+
                 if doc.rows.isEmpty {
                     Text("Cada fila es también una página: ábrela para escribir dentro.")
-                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.top, 4)
                 }
             }
+            .padding(.bottom, 6)
         }
     }
 
@@ -358,9 +394,11 @@ struct DatabaseView: View {
                 Text(def.name).lineLimit(1)
                 if sortBy == def.id { Image(systemName: ascending ? "arrow.down" : "arrow.up").foregroundStyle(Theme.green) }
             }
-            .font(.callout.weight(.medium))
+            .font(.callout)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -411,6 +449,66 @@ struct DatabaseView: View {
             .frame(maxWidth: .infinity)
             .padding(30)
             .background(RoundedRectangle(cornerRadius: 10).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(.quaternary))
+        }
+    }
+}
+
+/// Una fila de la tabla: resalta al pasar el ratón y muestra «Abrir», como en Notion.
+struct DbTableRow: View {
+    let row: PageMeta
+    let schema: [PropDef]
+    let widths: [String: CGFloat]
+    @ObservedObject var doc: PageDoc
+    let onOpen: () -> Void
+    @State private var hover = false
+    private let gridLine = Color.primary.opacity(0.09)
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(schema) { def in
+                Group {
+                    if def.type == .title {
+                        HStack(spacing: 6) {
+                            if let icon = row.icon, !icon.isEmpty { Text(icon) }
+                            CommitField(initial: row.title, placeholder: "Sin título", bold: true) { t in
+                                doc.setValue(row: row.id, def: def, value: .text(t))
+                            }
+                            if hover {
+                                Button(action: onOpen) {
+                                    Label("Abrir", systemImage: "arrow.up.left.and.arrow.down.right")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+                                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(gridLine))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("Abrir como página")
+                            }
+                        }
+                    } else {
+                        PropertyEditor(def: def, value: row.props?[def.id], compact: true) { v in
+                            doc.setValue(row: row.id, def: def, value: v)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(width: widths[def.id] ?? 180, height: 34, alignment: .leading)
+                .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
+            }
+            Button { doc.archiveRow(row.id) } label: { Image(systemName: "archivebox") }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.tertiary)
+                .frame(width: 44)
+                .opacity(hover ? 1 : 0)
+                .help("Archivar fila")
+        }
+        .background(hover ? Color.primary.opacity(0.035) : Color.clear)
+        .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
+        .onHover { hover = $0 }
+        .contextMenu {
+            Button("Abrir como página", action: onOpen)
+            Button("Archivar fila") { doc.archiveRow(row.id) }
         }
     }
 }
