@@ -54,6 +54,11 @@ jobs:
             sleep 1
           done
           ls -la capturas
+          # Copia reducida en el registro, para revisarlas sin descargar artefactos
+          for f in capturas/*.png; do
+            sips -Z 1300 -s format jpeg -s formatOptions 70 "$f" --out "/tmp/$(basename "$f" .png).jpg" >/dev/null
+            echo "CAPTURA-INICIO $(basename "$f")"; base64 -i "/tmp/$(basename "$f" .png).jpg" | tr -d '\n'; echo; echo "CAPTURA-FIN"
+          done
 
       - name: Guardar capturas
         if: github.event_name != 'pull_request'
