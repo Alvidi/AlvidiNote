@@ -32,7 +32,16 @@ AlvidiNote es una app de notas para organizarlo todo: páginas dentro de página
 - **Archivo**: al eliminar algo va al Archivo, desde donde se puede restaurar o borrar para siempre (con confirmación).
 - **Historial** de cada página, para volver a cualquier versión anterior.
 - **Búsqueda** en todo el cuaderno con ⌘K.
-- **MCP**: un asistente de IA compatible (por ejemplo Claude o Codex) puede buscar, leer y escribir en tu cuaderno, con respuestas cortas en Markdown.
+- **Inicio**: lo que tienes hoy, un mes en pequeño, tus enlaces, tus páginas como carpetas y lo último editado.
+- **Pestañas y ruta**, como en Notion: varias pestañas abiertas (⌘T) y la ruta de la página arriba para saltar a cualquiera de sus páginas padre.
+- **Subpáginas dentro de la página**: aparecen como una fila con su icono y su título (`/página` crea una).
+- **Calendario propio**, con vista de mes (se desliza de forma continua) y de semana.
+  - Etiquetas con color, eventos que se repiten (día, semana, mes, año) y avisos de macOS.
+  - Al cambiar o borrar uno que se repite, pregunta si es solo ese o toda la serie; también se puede quitar un único día.
+  - Botón derecho para copiar, pegar y eliminar.
+  - Los eventos se guardan en `data/calendario.json`. No se conecta a Google ni al calendario de Apple.
+- **Enlaces**: tus webs guardadas como si fueran apps, con su icono; se abren en tu navegador. Se guardan en `data/enlaces.json`. Para conseguir el icono, la app se lo pide a esa web: es la única vez que AlvidiNote sale a internet.
+- **MCP**: un asistente de IA compatible (por ejemplo Claude, ChatGPT para Mac o Codex) puede buscar, leer y escribir en tu cuaderno, con respuestas cortas en Markdown. Se conecta con un botón desde **Opciones**.
 
 ## Estructura del proyecto
 
@@ -54,7 +63,7 @@ Todo va junto: el icono para abrir el programa, la carpeta `data` con lo que esc
 
 ## Tus datos
 
-- Por defecto se guardan en **`data/`, al lado de `AlvidiNote.app`**. La primera vez la app te propone esa carpeta y puedes elegir otra. Luego se cambia en **Ajustes (⌘,) → Datos**.
+- Por defecto se guardan en **`data/`, al lado de `AlvidiNote.app`**. La primera vez la app te propone esa carpeta y puedes elegir otra. Luego se cambia en **Opciones** (en la barra lateral, o con ⌘,).
 - **En el repositorio, `data/` va vacía.** Tu contenido nunca se sube: el `.gitignore` lo excluye, y la propia app crea dentro de `data/` otro `.gitignore` que la ignora entera.
 - Cada página es un archivo Markdown en `data/paginas/` que se abre con cualquier editor. Las versiones anteriores van en `data/historial/` y las imágenes en `data/adjuntos/`.
 - Si mueves la carpeta entera a otro sitio o a otro Mac, la app encuentra sus datos sola.
@@ -93,7 +102,13 @@ El mismo programa hace de servidor MCP:
 AlvidiNote.app/Contents/MacOS/AlvidiNote mcp
 ```
 
-En **Ajustes → IA (MCP)** hay un botón para conectarlo con Claude para Mac y comandos listos para copiar para otros clientes.
+En **Opciones** se conecta sin escribir nada:
+
+- **Claude** y **ChatGPT** (las apps del Mac): botón «Conectar».
+- **Claude Code**: un comando listo para copiar.
+- **Codex**: usa la misma conexión que ChatGPT (`~/.codex/config.toml`).
+
+Está pensado para que a un agente le resulte fácil: una guía de cuatro líneas al conectarse, pocas herramientas, y donde se pide un id vale también el título exacto de la página. Los errores dicen cuál es el siguiente paso.
 
 | Herramienta | Qué hace |
 |---|---|
@@ -110,9 +125,11 @@ Lo que la IA lee viaja a ella como parte de la conversación. AlvidiNote no abre
 
 - [x] App nativa con páginas, editor, bases de datos, archivo e historial
 - [x] Servidor MCP
+- [x] Calendario propio con etiquetas, repeticiones y avisos
+- [x] Enlaces, pestañas y pantalla de Inicio
 - [ ] Pulido visual
 - [ ] Importar desde Notion
-- [ ] Más vistas de base de datos (lista, calendario)
+- [ ] Más vistas de base de datos (lista)
 - [ ] Leer desde el móvil
 - [ ] Versiones firmadas para descargar
 

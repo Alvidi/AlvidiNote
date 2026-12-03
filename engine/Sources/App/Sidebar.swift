@@ -7,6 +7,8 @@ struct Sidebar: View {
     var body: some View {
         List(selection: $model.route) {
             Label("Inicio", systemImage: "house").tag(Route.home)
+            Label("Calendario", systemImage: "calendar").tag(Route.calendar)
+            Label("Enlaces", systemImage: "link").tag(Route.links)
             Button { model.showSearch = true } label: { Label("Buscar", systemImage: "magnifyingglass") }
                 .buttonStyle(.plain)
 
@@ -14,17 +16,25 @@ struct Sidebar: View {
                 ForEach(model.sidebarChildren(of: nil)) { page in
                     TreeRow(page: page)
                 }
-                Button { model.createPage() } label: { Label("Nueva página", systemImage: "plus").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain)
-            }
-            .dropDestination(for: String.self) { ids, _ in
-                for id in ids { model.move(id, into: nil) }
-                model.dragging = nil; model.dropTarget = nil
-                return true
+                // Soltar una página aquí la saca a la raíz, al final. (Un destino para toda la sección
+                // tapaba el de cada fila y no dejaba reordenar las páginas de la raíz.)
+                Button { model.createPage() } label: {
+                    Label("Nueva página", systemImage: "plus").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .dropDestination(for: String.self) { ids, _ in
+                    for id in ids { model.move(id, into: nil) }
+                    model.dragging = nil; model.dropTarget = nil
+                    return true
+                }
             }
 
             Section {
+                Divider()
                 Label("Archivo", systemImage: "archivebox").tag(Route.archive)
+                Label("Opciones", systemImage: "gearshape").tag(Route.settings)
             }
         }
         .listStyle(.sidebar)

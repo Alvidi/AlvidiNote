@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum Route: Hashable {
-    case home, archive
+    case home, archive, calendar, links, settings
     case page(String)
 }
 
@@ -13,12 +13,52 @@ final class AppModel: ObservableObject {
     @Published private(set) var pages: [PageMeta] = []
     @Published var route: Route? = .home {
         didSet {
+            if let r = route, tabs.indices.contains(activeTab) { tabs[activeTab] = r }
             guard !walkingHistory, let r = route, r != oldValue else { return }
             history = Array(history.prefix(historyIndex + 1)) + [r]
             if history.count > 100 { history.removeFirst(history.count - 100) }
             historyIndex = history.count - 1
         }
     }
+    // Pestañas: cada una recuerda dónde está.
+    @Published private(set) var tabs: [Route] = [.home]
+    @Published private(set) var activeTab = 0
+
+    func newTab(_ route: Route = .home) {
+        tabs.append(route)
+        activeTab = tabs.count - 1
+        self.route = route
+    }
+
+    func selectTab(_ index: Int) {
+        guard tabs.indices.contains(index), index != activeTab else { return }
+        activeTab = index
+        route = tabs[index]
+    }
+
+    func closeTab(_ index: Int) {
+        guard tabs.count > 1, tabs.indices.contains(index) else { return }
+        tabs.remove(at: index)
+        if index < activeTab { activeTab -= 1 }
+        activeTab = min(activeTab, tabs.count - 1)
+        route = tabs[activeTab]
+    }
+
+    /// Icono y nombre de lo que enseña una pestaña.
+    func label(for route: Route) -> (symbol: String, emoji: String?, title: String) {
+        switch route {
+        case .home: return ("house", nil, "Inicio")
+        case .archive: return ("archivebox", nil, "Archivo")
+        case .calendar: return ("calendar", nil, "Calendario")
+        case .links: return ("link", nil, "Enlaces")
+        case .settings: return ("gearshape", nil, "Opciones")
+        case .page(let id):
+            guard let meta = byId[id] else { return ("doc.text", nil, "Página") }
+            let emoji = (meta.icon?.isEmpty == false) ? meta.icon : nil
+            return (meta.isDatabase ? "tablecells" : "doc.text", emoji, meta.displayTitle)
+        }
+    }
+
     // Historial de navegación (atrás / adelante)
     @Published private(set) var history: [Route] = [.home]
     @Published private(set) var historyIndex = 0

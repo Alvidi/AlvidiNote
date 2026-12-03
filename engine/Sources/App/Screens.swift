@@ -6,10 +6,14 @@ import AppKit
 struct HomeScreen: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
-        let recent = model.pages.filter { !model.isHidden($0.id) }.sorted { $0.updated > $1.updated }.prefix(14)
+        let recent = model.pages.filter { !model.isHidden($0.id) }.sorted { $0.updated > $1.updated }.prefix(8)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Tu cuaderno").font(.system(size: 34, weight: .bold)).padding(.top, 48)
+                HStack(spacing: 12) {
+                    Image(systemName: "house.fill").font(.system(size: 26)).foregroundStyle(Theme.green)
+                    Text("Inicio").font(.system(size: 34, weight: .bold))
+                }
+                .padding(.top, 48)
                 Text("Todo lo que escribes aquí se guarda solo en este Mac.").foregroundStyle(.secondary).padding(.top, 4)
                 HStack {
                     Button { model.createPage() } label: { Label("Nueva página", systemImage: "doc.badge.plus") }
@@ -19,34 +23,118 @@ struct HomeScreen: View {
                 }
                 .controlSize(.large)
                 .padding(.vertical, 24)
-                Text("Editado hace poco").font(.headline).foregroundStyle(.secondary).padding(.bottom, 6)
-                if recent.isEmpty {
-                    Text("Crea tu primera página para empezar.").foregroundStyle(.tertiary)
-                }
-                ForEach(Array(recent)) { p in
-                    Button { model.route = .page(p.id) } label: {
-                        HStack(spacing: 12) {
-                            PageIcon(meta: p, size: 16)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(p.displayTitle)
-                                let path = model.path(of: p.id).map(\.displayTitle).joined(separator: " › ")
-                                if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
+
+                // Cada apartado va en su propio bloque.
+                VStack(alignment: .leading, spacing: 16) {
+                    TodayEvents().homeBlock()
+                    HomeLinks()
+
+                    let roots = model.sidebarChildren(of: nil)
+                    if !roots.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Tus páginas").font(.headline).foregroundStyle(.secondary)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                                ForEach(roots) { FolderCard(page: $0) }
                             }
-                            Spacer()
-                            Text(relativeDate(p.updated)).font(.caption).foregroundStyle(.tertiary)
                         }
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
+                        .homeBlock()
                     }
-                    .buttonStyle(.plain)
-                    Divider()
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Editado hace poco").font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
+                        if recent.isEmpty {
+                            Text("Crea tu primera página para empezar.").foregroundStyle(.tertiary)
+                        }
+                        ForEach(Array(recent.enumerated()), id: \.element.id) { index, p in
+                            if index > 0 { Divider() }
+                            Button { model.route = .page(p.id) } label: {
+                                HStack(spacing: 12) {
+                                    PageIcon(meta: p, size: 16)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(p.displayTitle)
+                                        let path = model.path(of: p.id).map(\.displayTitle).joined(separator: " › ")
+                                        if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
+                                    }
+                                    Spacer()
+                                    Text(relativeDate(p.updated)).font(.caption).foregroundStyle(.tertiary)
+                                }
+                                .padding(.vertical, 7)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .homeBlock()
                 }
+                .padding(.bottom, 40)
             }
             .frame(maxWidth: 740, alignment: .leading)
             .padding(.horizontal, 48)
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Inicio")
+    }
+}
+
+extension View {
+    /// El marco de cada apartado de Inicio.
+    func homeBlock() -> some View {
+        self
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09)))
+    }
+}
+
+/// Una página de la raíz vista como una carpeta: su nombre y lo que tiene dentro.
+struct FolderCard: View {
+    let page: PageMeta
+    @EnvironmentObject var model: AppModel
+    @State private var hover = false
+
+    var body: some View {
+        let children = model.sidebarChildren(of: page.id)
+        let shown = children.prefix(5)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { model.route = .page(page.id) } label: {
+                HStack(spacing: 8) {
+                    PageIcon(meta: page, size: 17)
+                    Text(page.displayTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if !children.isEmpty { Text("\(children.count)").font(.caption).foregroundStyle(.tertiary) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !children.isEmpty {
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(shown)) { child in
+                        Button { model.route = .page(child.id) } label: {
+                            HStack(spacing: 7) {
+                                PageIcon(meta: child, size: 12)
+                                Text(child.displayTitle).font(.callout).lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if children.count > shown.count {
+                        Text("y \(children.count - shown.count) más").font(.caption).foregroundStyle(.tertiary)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(hover ? 0.07 : 0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.08)))
+        .onHover { hover = $0 }
     }
 }
 
@@ -118,14 +206,23 @@ struct SearchSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Busca en todas tus páginas", text: $query)
-                .textFieldStyle(.plain)
-                .font(.title3)
-                .padding(16)
-                .onChange(of: query) { run() }
-                .onSubmit { open(selected) }
-                .onKeyPress(.downArrow) { selected = min(selected + 1, max(0, results.count - 1)); return .handled }
-                .onKeyPress(.upArrow) { selected = max(selected - 1, 0); return .handled }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Busca en todas tus páginas", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.title3)
+                    .onChange(of: query) { run() }
+                    .onSubmit { open(selected) }
+                    .onKeyPress(.downArrow) { selected = min(selected + 1, max(0, results.count - 1)); return .handled }
+                    .onKeyPress(.upArrow) { selected = max(selected - 1, 0); return .handled }
+                    .onKeyPress(.escape) { dismiss(); return .handled }
+                // Cerrar: con este botón o con la tecla Esc.
+                Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Cerrar (Esc)")
+            }
+            .padding(16)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -156,6 +253,7 @@ struct SearchSheet: View {
             }
         }
         .frame(width: 600, height: 420)
+        .onExitCommand { dismiss() }
     }
 
     private var results: [Store.Hit] {
@@ -304,113 +402,4 @@ func pickFolder(prompt: String) -> URL? {
     panel.allowsMultipleSelection = false
     panel.prompt = prompt
     return panel.runModal() == .OK ? panel.url : nil
-}
-
-// MARK: - Ajustes (⌘,)
-
-struct SettingsScreen: View {
-    @EnvironmentObject var model: AppModel
-    var body: some View {
-        TabView {
-            DataSettings().tabItem { Label("Datos", systemImage: "folder") }
-            MCPSettings().tabItem { Label("IA (MCP)", systemImage: "sparkles") }
-        }
-        .frame(width: 600, height: 440)
-    }
-}
-
-struct DataSettings: View {
-    @EnvironmentObject var model: AppModel
-    @State private var message = ""
-    var body: some View {
-        Form {
-            Section("Dónde se guardan tus datos") {
-                Text(model.store?.root.path ?? "Sin elegir").textSelection(.enabled).font(.callout)
-                HStack {
-                    Button("Mostrar en el Finder") { if let r = model.store?.root { NSWorkspace.shared.activateFileViewerSelecting([r]) } }
-                    Button("Mover a otra carpeta…") {
-                        guard let parent = pickFolder(prompt: "Mover aquí") else { return }
-                        model.moveData(toParent: parent)
-                        message = model.errorMessage == nil ? "Movido a \(model.store?.root.path ?? "")" : ""
-                    }
-                    Button("Usar otra carpeta existente…") {
-                        guard let u = pickFolder(prompt: "Usar") else { return }
-                        model.open(AppSettings.dataFolder(for: u))
-                    }
-                }
-                Text("Cada página es un archivo Markdown dentro de «paginas». El historial y las imágenes están al lado. Git ignora esta carpeta, así que no se sube a GitHub aunque esté dentro de un proyecto.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !message.isEmpty { Text(message).font(.caption) }
-            }
-            Section("AlviNote antiguo") {
-                Button("Importar notas desde una carpeta «Guardados»…") {
-                    guard let u = pickFolder(prompt: "Importar"), let store = model.store else { return }
-                    guard OldAlviNoteImporter.looksLikeOldFolder(u) else { message = "Esa carpeta no parece del AlviNote antiguo."; return }
-                    var n = 0
-                    model.perform { n = try OldAlviNoteImporter.run(from: u, into: store) }
-                    message = "Importadas \(n) páginas."
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-struct MCPSettings: View {
-    @State private var message = ""
-    private var exe: String { Bundle.main.executablePath ?? "/Applications/AlvidiNote.app/Contents/MacOS/AlvidiNote" }
-
-    var body: some View {
-        Form {
-            Section {
-                Text("Con MCP, Claude o ChatGPT pueden buscar, leer y escribir en tu cuaderno con respuestas cortas en Markdown, gastando pocos tokens. Nunca borran nada: como mucho archivan. Lo que lean viaja a la IA como parte de la conversación.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Section("Claude para Mac") {
-                Button("Conectar con Claude automáticamente") { message = connectClaudeDesktop() }
-                    .buttonStyle(.borderedProminent).tint(Theme.green)
-                if !message.isEmpty { Text(message).font(.caption) }
-            }
-            Section("Claude Code, Codex u otros (Terminal)") {
-                copyRow("claude mcp add alvidinote -- \"\(exe)\" mcp")
-                copyRow("codex mcp add alvidinote -- \"\(exe)\" mcp")
-                Text("ChatGPT en la web solo se conecta a servidores públicos en internet. Por eso AlvidiNote no abre ninguno: tus datos no salen del Mac.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func copyRow(_ text: String) -> some View {
-        HStack {
-            Text(text).font(.system(.caption, design: .monospaced)).textSelection(.enabled).lineLimit(2)
-            Spacer()
-            Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless).help("Copiar")
-        }
-    }
-
-    /// Añade AlvidiNote a la configuración de Claude para Mac sin tocar el resto.
-    private func connectClaudeDesktop() -> String {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
-        var config: [String: Any] = [:]
-        if let data = try? Data(contentsOf: url) {
-            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return "No he podido leer la configuración de Claude (\(url.path)). No la he tocado."
-            }
-            config = obj
-            try? data.write(to: url.appendingPathExtension("copia"))
-        }
-        var servers = config["mcpServers"] as? [String: Any] ?? [:]
-        servers["alvidinote"] = ["command": exe, "args": ["mcp"]] as [String: Any]
-        config["mcpServers"] = servers
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            try data.write(to: url, options: .atomic)
-            return "Hecho. Cierra y vuelve a abrir Claude para Mac: verás «alvidinote» entre las herramientas."
-        } catch {
-            return "No se pudo guardar: \(error.localizedDescription)"
-        }
-    }
 }

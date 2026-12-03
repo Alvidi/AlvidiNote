@@ -8,13 +8,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct AlvidiNoteApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
+    @StateObject private var calendar = CalendarStore()
+    @StateObject private var links = LinkStore()
 
     var body: some Scene {
         Window("AlvidiNote", id: "main") {
             RootView()
                 .environmentObject(model)
+                .environmentObject(calendar)
+                .environmentObject(links)
                 .tint(Theme.green)
                 .frame(minWidth: 860, minHeight: 540)
+                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root) }
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -29,6 +34,7 @@ struct AlvidiNoteApp: App {
                     .disabled(model.needsSetup)
             }
             CommandGroup(after: .textEditing) {
+                Button("Nueva pestaña") { model.newTab() }.keyboardShortcut("t")
                 Button("Buscar en el cuaderno…") { model.showSearch = true }
                     .keyboardShortcut("k")
                     .disabled(model.needsSetup)
@@ -50,9 +56,12 @@ struct AlvidiNoteApp: App {
         }
 
         Settings {
-            SettingsScreen()
+            OptionsScreen()
                 .environmentObject(model)
+                .environmentObject(calendar)
+                .environmentObject(links)
                 .tint(Theme.green)
+                .frame(width: 640, height: 620)
         }
     }
 }
@@ -69,7 +78,11 @@ struct RootView: View {
                     Sidebar()
                         .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 360)
                 } detail: {
-                    detail
+                    VStack(spacing: 0) {
+                        TabBar()
+                        if case .page(let id)? = model.route { Breadcrumb(id: id) }
+                        detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                         .animation(.easeOut(duration: 0.14), value: model.route)
                         .toolbar {
                             ToolbarItemGroup(placement: .navigation) {
@@ -98,6 +111,9 @@ struct RootView: View {
                     switch model.route ?? .home {
                     case .home: HomeScreen()
                     case .archive: ArchiveScreen()
+                    case .calendar: CalendarScreen()
+                    case .links: LinksScreen()
+                    case .settings: OptionsScreen()
                     case .page(let id): PageScreen(id: id, store: model.store).id(id).transition(.opacity)
                     }
         }

@@ -2,18 +2,20 @@ import SwiftUI
 import AppKit
 
 // El contenido de una página se guarda como un único Markdown, pero en pantalla se trocea en bloques:
-// texto (editor), tablas simples (tablas Markdown) y bases de datos insertadas (<!-- base:ID -->).
+// texto (editor), tablas simples (tablas Markdown), bases de datos insertadas (<!-- base:ID -->)
+// y enlaces a subpáginas (<!-- pagina:ID -->), que se ven como una fila con su icono y su título.
 
-enum EmbedKind { case table, database, budget }
+enum EmbedKind { case table, database, budget, page }
 
 enum Segment: Identifiable, Equatable {
     case text(id: UUID, String)
     case table(id: UUID, [[String]])
     case database(id: UUID, String)
+    case pageLink(id: UUID, String)
 
     var id: UUID {
         switch self {
-        case .text(let id, _), .table(let id, _), .database(let id, _): return id
+        case .text(let id, _), .table(let id, _), .database(let id, _), .pageLink(let id, _): return id
         }
     }
     var isText: Bool { if case .text = self { return true }; return false }
@@ -21,6 +23,8 @@ enum Segment: Identifiable, Equatable {
 
 enum Segments {
     static let dbMarker = try! NSRegularExpression(pattern: #"^<!-- base:([A-Za-z0-9_-]+) -->\s*$"#)
+
+    static let pageMarker = try! NSRegularExpression(pattern: #"^<!-- pagina:([A-Za-z0-9_-]+) -->\s*$"#)
 
     static func isTableLine(_ l: String) -> Bool { l.trimmingCharacters(in: .whitespaces).hasPrefix("|") }
     static func isSeparator(_ l: String) -> Bool {
@@ -73,6 +77,11 @@ enum Segments {
                 out.append(.database(id: UUID(), ns.substring(with: m.range(at: 1))))
                 continue
             }
+            if !inFence, let m = pageMarker.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                flushText()
+                out.append(.pageLink(id: UUID(), ns.substring(with: m.range(at: 1))))
+                continue
+            }
             text.append(line)
         }
         flushTable()
@@ -114,6 +123,10 @@ enum Segments {
                 parts.append(lines.joined(separator: "\n"))
             case .database(_, let id):
                 parts.append("<!-- base:\(id) -->")
+            case .pageLink(_, let id):
+                // Varias subpáginas seguidas quedan juntas, sin línea en blanco entre ellas.
+                if let last = parts.last, last.hasPrefix("<!-- pagina:") { parts[parts.count - 1] = last + "\n<!-- pagina:\(id) -->" }
+                else { parts.append("<!-- pagina:\(id) -->") }
             }
         }
         return parts.joined(separator: "\n\n")
@@ -153,6 +166,11 @@ struct PageBlocks: View {
                         InlineDatabase(dbId: dbId, onRemove: { remove(id) })
                     }
                     .padding(.vertical, 8)
+                case .pageLink(let id, let pageId):
+                    BlockChrome(deleteTitle: "Quitar el enlace (la página no se borra)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                                onDelete: { remove(id) }) {
+                        PageLinkRow(pageId: pageId)
+                    }
                 }
             }
         }
@@ -227,6 +245,9 @@ struct PageBlocks: View {
             guard let store = model.store,
                   let db = try? store.create(title: "Contabilidad", parent: doc.id, database: true, icon: "💶", schema: budgetSchema(), view: budgetView) else { return }
             block = .database(id: UUID(), db.meta.id)
+        case .page:
+            guard let store = model.store, let page = try? store.create(parent: doc.id) else { return }
+            block = .pageLink(id: UUID(), page.meta.id)
         }
         segments.replaceSubrange(i...i, with: [.text(id: UUID(), before), block, .text(id: UUID(), after)])
         segments = Segments.normalized(segments)
@@ -264,6 +285,42 @@ struct BlockChrome<Content: View>: View {
         }
         .padding(.leading, -24)
         .onHover { hover = $0 }
+    }
+}
+
+// MARK: - Enlace a una subpágina (como en Notion)
+
+struct PageLinkRow: View {
+    let pageId: String
+    @EnvironmentObject var model: AppModel
+    @State private var hover = false
+
+    var body: some View {
+        let meta = model.byId[pageId]
+        Button {
+            if meta != nil { model.route = .page(pageId) }
+        } label: {
+            HStack(spacing: 8) {
+                if let meta {
+                    PageIcon(meta: meta, size: 15)
+                    Text(meta.displayTitle)
+                        .underline(true, color: Color.primary.opacity(0.25))
+                    if meta.archived { Text("archivada").font(.caption).foregroundStyle(.secondary) }
+                } else {
+                    Image(systemName: "doc.questionmark").foregroundStyle(.secondary)
+                    Text("Esta página ya no existe").foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: MarkdownTextView.bodySize, weight: .medium))
+            .padding(.vertical, 4).padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hover ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .padding(.leading, -6)
     }
 }
 

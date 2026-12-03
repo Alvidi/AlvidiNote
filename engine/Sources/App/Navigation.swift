@@ -47,7 +47,9 @@ struct HScroll<Content: View>: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView sv: PassScrollView, context: Context) -> CGSize? {
         let host = sv.documentView as? NSHostingView<AnyView>
-        let h = host?.fittingSize.height ?? 100
+        // Hueco para la barra de desplazamiento horizontal, para que no tape la última línea.
+        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: sv.scrollerStyle)
+        let h = (host?.fittingSize.height ?? 100) + max(scroller, 12)
         return CGSize(width: proposal.width ?? host?.fittingSize.width ?? 600, height: h)
     }
 }
@@ -70,8 +72,8 @@ struct RowDropDelegate: DropDelegate {
     private func zone(_ info: DropInfo) -> DropZone {
         let y = info.location.y
         if page.isDatabase { return y < rowHeight / 2 ? .before : .after }
-        if y < rowHeight * 0.28 { return .before }
-        if y > rowHeight * 0.72 { return .after }
+        if y < rowHeight * 0.34 { return .before }
+        if y > rowHeight * 0.66 { return .after }
         return .inside
     }
 
@@ -96,5 +98,88 @@ struct RowDropDelegate: DropDelegate {
         guard let dragging = model.dragging, validateDrop(info: info) else { return false }
         withAnimation(.easeOut(duration: 0.18)) { model.place(dragging, relativeTo: page.id, zone: zone(info)) }
         return true
+    }
+}
+
+// MARK: - Pestañas y ruta de la página (como en Notion)
+
+struct TabBar: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(model.tabs.enumerated()), id: \.offset) { index, route in
+                TabItem(index: index, route: route)
+            }
+            Button { model.newTab() } label: {
+                Image(systemName: "plus").frame(width: 34, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary).help("Nueva pestaña (⌘T)")
+            Spacer(minLength: 0)
+        }
+        .frame(height: 30)
+        .background(Color.black.opacity(0.18))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1) }
+    }
+}
+
+private struct TabItem: View {
+    let index: Int
+    let route: Route
+    @EnvironmentObject var model: AppModel
+    @State private var hover = false
+
+    var body: some View {
+        let label = model.label(for: route)
+        let active = index == model.activeTab
+        HStack(spacing: 6) {
+            if let emoji = label.emoji { Text(emoji).font(.system(size: 12)) }
+            else { Image(systemName: label.symbol).font(.system(size: 11)).foregroundStyle(.secondary) }
+            Text(label.title).font(.callout).lineLimit(1)
+            Spacer(minLength: 0)
+            if model.tabs.count > 1 {
+                Button { model.closeTab(index) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .opacity(hover || active ? 1 : 0)
+                    .help("Cerrar pestaña")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minWidth: 90, maxWidth: 200, maxHeight: .infinity)
+        .foregroundStyle(active ? Color.primary : Color.secondary)
+        .background(active ? Color.primary.opacity(0.09) : (hover ? Color.primary.opacity(0.04) : Color.clear))
+        .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture { model.selectTab(index) }
+        .onHover { hover = $0 }
+    }
+}
+
+/// La ruta hasta la página: cada tramo lleva a esa página.
+struct Breadcrumb: View {
+    let id: String
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let trail = model.path(of: id) + (model.byId[id].map { [$0] } ?? [])
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(trail.enumerated()), id: \.element.id) { i, page in
+                    if i > 0 { Text("/").foregroundStyle(.tertiary) }
+                    Button { model.route = .page(page.id) } label: {
+                        HStack(spacing: 5) {
+                            PageIcon(meta: page, size: 12)
+                            Text(page.displayTitle).lineLimit(1)
+                        }
+                        .padding(.horizontal, 4).padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(i == trail.count - 1 ? Color.primary : Color.secondary)
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+        }
     }
 }

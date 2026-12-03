@@ -41,6 +41,16 @@ enum AppSettings {
         }
     }
 
+    /// Si está activo, los agentes (MCP) solo pueden leer: no crean, editan ni archivan nada.
+    static var mcpReadOnly: Bool {
+        get { read()["mcpReadOnly"] as? Bool ?? false }
+        set {
+            var obj = read()
+            obj["mcpReadOnly"] = newValue
+            write(obj)
+        }
+    }
+
     /// Carpeta del programa: donde está AlvidiNote.app. Por defecto los datos van ahí, en «data».
     /// Si macOS ejecuta la app desde una ubicación temporal (recién descargada) o desde Aplicaciones, se propone la carpeta de inicio.
     static var defaultDataDir: URL {

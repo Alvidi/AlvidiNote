@@ -156,15 +156,35 @@ final class MarkdownTextView: NSTextView {
 
     // MARK: Tamaño
 
-    func height(forWidth width: CGFloat) -> CGFloat {
+    /// Ancho del texto para un ancho de vista dado (se descuentan los márgenes).
+    private func containerWidth(forViewWidth width: CGFloat) -> CGFloat {
+        max(120, width - textContainerInset.width * 2)
+    }
+
+    func height(forWidth proposed: CGFloat) -> CGFloat {
         guard let lm = layoutManager, let tc = textContainer else { return 200 }
-        if abs(tc.size.width - width) > 0.5 {
-            tc.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        // SwiftUI a veces pregunta con anchos diminutos para tantear: no se toman en serio,
+        // o el texto se quedaría en una columna de una letra.
+        let width = proposed >= 160 ? proposed : (bounds.width >= 160 ? bounds.width : 680)
+        let target = containerWidth(forViewWidth: width)
+        if abs(tc.size.width - target) > 0.5 {
+            tc.size = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
             if abs(lastWidth - width) > 40 { lastWidth = width; restyle() }
         }
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
         return max(30, ceil(used + textContainerInset.height * 2 + 4))
+    }
+
+    /// El texto siempre ocupa el ancho real de la vista, aunque antes se haya medido con otro.
+    override func layout() {
+        super.layout()
+        guard let tc = textContainer, bounds.width >= 160 else { return }
+        let target = containerWidth(forViewWidth: bounds.width)
+        if abs(tc.size.width - target) > 0.5 {
+            tc.size = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
+            needsDisplay = true
+        }
     }
 
     override var intrinsicContentSize: NSSize {
@@ -612,7 +632,7 @@ final class MarkdownTextView: NSTextView {
         }
         menu.addItem(.separator())
         if onInsertBlock != nil {
-            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2"), ("Contabilidad", "eurosign.circle")].enumerated() {
+            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2"), ("Contabilidad", "eurosign.circle"), ("Página", "doc")].enumerated() {
                 let item = NSMenuItem(title: e.0, action: #selector(pickEmbed(_:)), keyEquivalent: "")
                 item.tag = i
                 item.target = self
@@ -655,7 +675,7 @@ final class MarkdownTextView: NSTextView {
             textStorage?.replaceCharacters(in: r, with: "")
             didChangeText()
         }
-        let kind: EmbedKind = sender.tag == 0 ? .table : sender.tag == 1 ? .database : .budget
+        let kind: EmbedKind = [.table, .database, .budget, .page][min(max(sender.tag, 0), 3)]
         let location = slashLocation
         DispatchQueue.main.async { [weak self] in self?.onInsertBlock?(kind, location) }
     }

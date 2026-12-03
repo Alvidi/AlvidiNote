@@ -3,7 +3,16 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.2.0"
+    static let version = "0.3.0"
+
+    /// Lo primero que lee un agente al conectarse: corto y directo.
+    static let guide = """
+    AlvidiNote es el cuaderno personal del usuario (como Notion), guardado en su Mac. Las páginas son Markdown.
+    1. Para ver qué hay: `outline`. Para encontrar algo concreto: `search`.
+    2. Para leer: `read_page` (vale también para bases de datos: devuelve sus filas).
+    3. Para escribir: `create_page` y `update_page`. En bases de datos: `upsert_row`.
+    Donde se pide un id puedes dar el título exacto de la página. Nada se borra: `archive_page` solo oculta y se puede deshacer. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta.
+    """
 
     static func run() -> Never {
         guard let dir = AppSettings.dataDir else {
@@ -30,12 +39,13 @@ enum MCPServer {
                     "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
                     "capabilities": ["tools": ["listChanged": false]],
                     "serverInfo": ["name": "alvidinote", "version": version],
-                    "instructions": "AlvidiNote es el cuaderno personal del usuario (tipo Notion). Las páginas usan Markdown. Empieza con `outline` o `search` para encontrar ids; `read_page` devuelve el contenido y, si es base de datos, sus filas. Nunca se borra nada: usa `archive_page` para quitar algo de la vista. En bases de datos usa los nombres de propiedad tal como aparecen.",
+                    "instructions": MCPServer.guide,
                 ])
             case "ping":
                 send(id: id, result: [:])
             case "tools/list":
-                send(id: id, result: ["tools": Tools.definitions])
+                let all = Tools.definitions
+                send(id: id, result: ["tools": AppSettings.mcpReadOnly ? all.filter { Tools.readOnlyNames.contains($0["name"] as? String ?? "") } : all])
             case "tools/call":
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
@@ -79,21 +89,22 @@ struct Tools {
         func s(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
         func n(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
         let types = PropType.allCases.map(\.rawValue)
+        let pid = s("id de la página (o su título exacto)")
         return [
             tool("outline", "Índice de páginas", "Árbol de páginas con sus ids. Sin `from` empieza desde la raíz.",
-                 ["from": s("id de la página desde la que listar"), "depth": n("niveles (por defecto 3)")], readOnly: true),
+                 ["from": s("id o título de la página desde la que listar"), "depth": n("niveles (por defecto 3)")], readOnly: true),
             tool("search", "Buscar", "Busca en títulos, contenido y propiedades. Devuelve id, ruta y un fragmento.",
                  ["query": str, "limit": n("máximo de resultados (10)")], required: ["query"], readOnly: true),
             tool("read_page", "Leer página", "Contenido Markdown de una página. Si es una base de datos devuelve sus propiedades y filas como tabla.",
-                 ["id": str, "limit": n("máximo de filas si es base de datos (50)")], required: ["id"], readOnly: true),
+                 ["id": pid, "limit": n("máximo de filas si es base de datos (50)")], required: ["id"], readOnly: true),
             tool("create_page", "Crear página", "Crea una página con contenido Markdown. Sin `parent` va a la raíz.",
-                 ["title": str, "parent": s("id de la página padre"), "content": s("Markdown"), "icon": s("un emoji")], required: ["title"]),
+                 ["title": str, "parent": s("id o título de la página padre"), "content": s("Markdown"), "icon": s("un emoji")], required: ["title"]),
             tool("update_page", "Editar página", "Cambia título, icono o contenido. mode=append añade el Markdown al final (por defecto); mode=replace sustituye todo.",
-                 ["id": str, "title": str, "icon": str, "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
+                 ["id": pid, "title": str, "icon": str, "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
             tool("move_page", "Mover página", "Mueve una página dentro de otra. Sin `parent` va a la raíz.",
-                 ["id": str, "parent": s("id del nuevo padre (vacío = raíz)")], required: ["id"]),
+                 ["id": pid, "parent": s("id o título del nuevo padre (vacío = raíz)")], required: ["id"]),
             tool("archive_page", "Archivar página", "Archiva (oculta sin borrar) una página y lo que contiene. restore=true la devuelve.",
-                 ["id": str, "restore": ["type": "boolean"]], required: ["id"]),
+                 ["id": pid, "restore": ["type": "boolean"]], required: ["id"]),
             tool("create_database", "Crear base de datos",
                  "Crea una base de datos. La propiedad de tipo title es el nombre de cada fila (se crea «Nombre» si falta). Tipos: \(types.joined(separator: ", ")).",
                  ["title": str, "parent": str, "icon": str,
@@ -103,15 +114,37 @@ struct Tools {
                  required: ["title"]),
             tool("query_database", "Consultar base de datos",
                  "Filas de una base de datos como tabla. `where` filtra por propiedades {\"Nombre de propiedad\": \"valor\"} (coincidencia parcial). `text` busca en todo.",
-                 ["id": str, "where": ["type": "object", "additionalProperties": str] as [String: Any], "text": str,
+                 ["id": s("id o título de la base de datos"), "where": ["type": "object", "additionalProperties": str] as [String: Any], "text": str,
                   "limit": n("máximo de filas (50)"), "include_content": ["type": "boolean", "description": "añade el texto de cada fila"] as [String: Any]],
                  required: ["id"], readOnly: true),
             tool("upsert_row", "Crear o editar fila",
                  "Crea una fila (sin `row_id`) o edita una existente. `values` usa nombres de propiedad: {\"Nombre\": \"…\", \"Estado\": \"Hecho\", \"Etiquetas\": [\"a\",\"b\"]}. Las opciones nuevas se crean solas.",
-                 ["database": s("id de la base de datos"), "row_id": str, "values": ["type": "object"], "content": s("Markdown del cuerpo de la fila (sustituye)")],
+                 ["database": s("id o título de la base de datos"), "row_id": str, "values": ["type": "object"], "content": s("Markdown del cuerpo de la fila (sustituye)")],
                  required: ["database", "values"]),
         ]
     }()
+
+    /// Herramientas que no cambian nada: las únicas disponibles en modo solo lectura.
+    static let readOnlyNames: Set<String> = ["outline", "search", "read_page", "query_database"]
+
+    /// Acepta un id o, si no existe, el título exacto de una página: así un agente no tiene que buscar antes.
+    func resolveId(_ raw: String) throws -> String {
+        let key = raw.trimmingCharacters(in: CharacterSet(charactersIn: " []\n\t"))
+        if store.exists(key) { return key }
+        let q = norm(key)
+        let named = store.list().filter { norm($0.title) == q }
+        // Primero las que están a la vista; las archivadas solo si no hay otra.
+        let matches = named.contains { !$0.archived } ? named.filter { !$0.archived } : named
+        if matches.count == 1 { return matches[0].id }
+        if matches.count > 1 {
+            let list = matches.prefix(8).map { m -> String in
+                let path = store.ancestors(m.id).map(\.displayTitle).joined(separator: " › ")
+                return "[\(m.id)]" + (path.isEmpty ? " en la raíz" : " en \(path)")
+            }.joined(separator: "; ")
+            throw StoreError("Hay \(matches.count) páginas llamadas «\(key)». Repite la llamada con el id de la que quieras: \(list)")
+        }
+        throw StoreError("No hay ninguna página con el id o el título «\(key)». Usa `search` (o `outline`) para encontrar su id.")
+    }
 
     // MARK: Formato
 
@@ -156,7 +189,8 @@ struct Tools {
             }
         }
         walk(from, 0)
-        return lines.isEmpty ? "(vacío)" : lines.joined(separator: "\n")
+        if lines.isEmpty { return from == nil ? "El cuaderno está vacío. Crea la primera página con create_page." : "(sin subpáginas)" }
+        return lines.joined(separator: "\n")
     }
 
     func readPage(_ id: String, limit: Int) throws -> String {
@@ -187,6 +221,13 @@ struct Tools {
         var c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
         // Las bases de datos insertadas se muestran con su nombre e id para poder consultarlas.
         c = c.replacingOccurrences(of: #"<!-- base:([A-Za-z0-9_-]+) -->"#, with: "[Base de datos insertada: $1 — usa query_database con ese id]", options: .regularExpression)
+        // Los enlaces a subpáginas se muestran con su título.
+        let linkRx = try! NSRegularExpression(pattern: #"<!-- pagina:([A-Za-z0-9_-]+) -->"#)
+        for m in linkRx.matches(in: c, range: NSRange(location: 0, length: (c as NSString).length)).reversed() {
+            let pid = (c as NSString).substring(with: m.range(at: 1))
+            let name = (try? store.get(pid)).map { label($0.meta) } ?? "página que ya no existe"
+            c = (c as NSString).replacingCharacters(in: m.range, with: "→ \(name) [\(pid)]")
+        }
         out.append(c.isEmpty ? "(página vacía)" : c)
         let kids = store.children(of: id)
         if !kids.isEmpty {
@@ -204,10 +245,17 @@ struct Tools {
             guard let v = str(k) else { throw StoreError("Falta el parámetro «\(k)».") }
             return v
         }
+        // Parámetros que señalan una página: id o título exacto.
+        func page(_ k: String) throws -> String { try resolveId(try need(k)) }
+        func optPage(_ k: String) throws -> String? { try str(k).map { try resolveId($0) } }
+
+        if !Tools.readOnlyNames.contains(name), AppSettings.mcpReadOnly {
+            throw StoreError("El cuaderno está en modo solo lectura para los agentes. El usuario puede cambiarlo en AlvidiNote › Opciones › Agentes.")
+        }
 
         switch name {
         case "outline":
-            return outline(from: str("from"), depth: max(1, min(8, int("depth", 3))))
+            return outline(from: try optPage("from"), depth: max(1, min(8, int("depth", 3))))
 
         case "search":
             let hits = store.search(try need("query"), limit: max(1, min(50, int("limit", 10))))
@@ -219,17 +267,18 @@ struct Tools {
             }.joined(separator: "\n")
 
         case "read_page":
-            return try readPage(try need("id"), limit: max(1, min(500, int("limit", 50))))
+            return try readPage(try page("id"), limit: max(1, min(500, int("limit", 50))))
 
         case "create_page":
-            if let parent = str("parent"), (try store.get(parent)).meta.isDatabase {
-                throw StoreError("Para añadir a una base de datos usa upsert_row.")
+            let parent = try optPage("parent")
+            if let parent, (try store.get(parent)).meta.isDatabase {
+                throw StoreError("Eso es una base de datos: para añadirle una fila usa upsert_row con database=\(parent).")
             }
-            let p = try store.create(title: a["title"] as? String ?? "", parent: str("parent"), icon: str("icon"), content: a["content"] as? String ?? "")
+            let p = try store.create(title: a["title"] as? String ?? "", parent: parent, icon: str("icon"), content: a["content"] as? String ?? "")
             return "Creada: \(label(p.meta)) [\(p.meta.id)]"
 
         case "update_page":
-            let id = try need("id")
+            let id = try page("id")
             let p = try store.update(id) { page in
                 if let t = a["title"] as? String { page.meta.title = t }
                 if let i = a["icon"] as? String { page.meta.icon = i.isEmpty ? nil : i }
@@ -241,15 +290,15 @@ struct Tools {
             return "Guardada: \(label(p.meta)) [\(id)]"
 
         case "move_page":
-            let id = try need("id")
-            let parent = str("parent")
+            let id = try page("id")
+            let parent = try optPage("parent")
             let siblings = store.children(of: parent, includeArchived: true)
             let p = try store.update(id) { $0.meta.parent = parent; $0.meta.order = (siblings.map(\.order).max() ?? 0) + 1 }
             return "Movida: \(label(p.meta)) → " + (parent.flatMap { try? store.get($0) }.map { label($0.meta) } ?? "raíz")
 
         case "archive_page":
             let restore = a["restore"] as? Bool ?? false
-            let p = try store.update(try need("id")) { $0.meta.archived = !restore }
+            let p = try store.update(try page("id")) { $0.meta.archived = !restore }
             return "\(restore ? "Restaurada" : "Archivada"): \(label(p.meta))"
 
         case "create_database":
@@ -269,13 +318,13 @@ struct Tools {
                 } else if type == .select || type == .multiSelect { def.options = [] }
                 schema.append(def)
             }
-            let db = try store.create(title: a["title"] as? String ?? "", parent: str("parent"), database: true, icon: str("icon"), schema: schema)
+            let db = try store.create(title: a["title"] as? String ?? "", parent: try optPage("parent"), database: true, icon: str("icon"), schema: schema)
             return "Creada base de datos: \(label(db.meta)) [\(db.meta.id)]\nPropiedades: \(schemaLine(db.meta))"
 
         case "query_database":
-            let id = try need("id")
+            let id = try page("id")
             let db = try store.get(id)
-            guard db.meta.isDatabase else { throw StoreError("Esa página no es una base de datos.") }
+            guard db.meta.isDatabase else { throw StoreError("«\(db.meta.displayTitle)» es una página normal, no una base de datos. Léela con read_page.") }
             let schema = db.meta.schema ?? []
             var rows = store.children(of: id)
             for (key, val) in a["where"] as? [String: Any] ?? [:] {
@@ -301,11 +350,11 @@ struct Tools {
             return out
 
         case "upsert_row":
-            let dbId = try need("database")
+            let dbId = try page("database")
             let db = try store.get(dbId)
-            guard db.meta.isDatabase else { throw StoreError("Esa página no es una base de datos.") }
+            guard db.meta.isDatabase else { throw StoreError("«\(db.meta.displayTitle)» es una página normal, no una base de datos. Para escribir en ella usa update_page.") }
             var schema = db.meta.schema ?? []
-            let row = try str("row_id").map { try store.get($0) }
+            let row = try optPage("row_id").map { try store.get($0) }
             if let row, row.meta.parent != dbId { throw StoreError("Esa fila no pertenece a esa base de datos.") }
             var props = row?.meta.props ?? [:]
             var title = row?.meta.title ?? ""
@@ -330,7 +379,7 @@ struct Tools {
             return "\(row == nil ? "Fila creada" : "Fila actualizada"): \(saved.meta.displayTitle) [\(saved.meta.id)]"
 
         default:
-            throw StoreError("Herramienta desconocida: \(name)")
+            throw StoreError("No existe la herramienta «\(name)». Las que hay: " + Tools.definitions.compactMap { $0["name"] as? String }.joined(separator: ", "))
         }
     }
 }
