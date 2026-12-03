@@ -127,6 +127,14 @@ struct Tools {
     /// Herramientas que no cambian nada: las únicas disponibles en modo solo lectura.
     static let readOnlyNames: Set<String> = ["outline", "search", "read_page", "query_database"]
 
+    /// Las páginas bloqueadas por el usuario no se tocan.
+    func checkUnlocked(_ id: String) throws {
+        let meta = try store.get(id).meta
+        if meta.isLocked {
+            throw StoreError("«\(meta.displayTitle)» está bloqueada. Solo el usuario puede desbloquearla, desde AlvidiNote (menú ⋯ de la página). Puedes leerla, pero no cambiarla.")
+        }
+    }
+
     /// Acepta un id o, si no existe, el título exacto de una página: así un agente no tiene que buscar antes.
     func resolveId(_ raw: String) throws -> String {
         let key = raw.trimmingCharacters(in: CharacterSet(charactersIn: " []\n\t"))
@@ -148,7 +156,7 @@ struct Tools {
 
     // MARK: Formato
 
-    func label(_ p: PageMeta) -> String { (p.icon.map { $0 + " " } ?? "") + p.displayTitle }
+    func label(_ p: PageMeta) -> String { (p.emoji.map { $0 + " " } ?? "") + p.displayTitle }
 
     func cell(_ s: String) -> String { s.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ") }
 
@@ -222,7 +230,7 @@ struct Tools {
         // Las bases de datos insertadas se muestran con su nombre e id para poder consultarlas.
         c = c.replacingOccurrences(of: #"<!-- base:([A-Za-z0-9_-]+) -->"#, with: "[Base de datos insertada: $1 — usa query_database con ese id]", options: .regularExpression)
         // Los enlaces a subpáginas se muestran con su título.
-        let linkRx = try! NSRegularExpression(pattern: #"<!-- pagina:([A-Za-z0-9_-]+) -->"#)
+        let linkRx = try! NSRegularExpression(pattern: #"<!-- pagina:([A-Za-z0-9_-]+)(?: [a-z]+)? -->"#)
         for m in linkRx.matches(in: c, range: NSRange(location: 0, length: (c as NSString).length)).reversed() {
             let pid = (c as NSString).substring(with: m.range(at: 1))
             let name = (try? store.get(pid)).map { label($0.meta) } ?? "página que ya no existe"
@@ -279,6 +287,7 @@ struct Tools {
 
         case "update_page":
             let id = try page("id")
+            try checkUnlocked(id)
             let p = try store.update(id) { page in
                 if let t = a["title"] as? String { page.meta.title = t }
                 if let i = a["icon"] as? String { page.meta.icon = i.isEmpty ? nil : i }
@@ -291,6 +300,7 @@ struct Tools {
 
         case "move_page":
             let id = try page("id")
+            try checkUnlocked(id)
             let parent = try optPage("parent")
             let siblings = store.children(of: parent, includeArchived: true)
             let p = try store.update(id) { $0.meta.parent = parent; $0.meta.order = (siblings.map(\.order).max() ?? 0) + 1 }
@@ -298,7 +308,9 @@ struct Tools {
 
         case "archive_page":
             let restore = a["restore"] as? Bool ?? false
-            let p = try store.update(try page("id")) { $0.meta.archived = !restore }
+            let archiveId = try page("id")
+            try checkUnlocked(archiveId)
+            let p = try store.update(archiveId) { $0.meta.archived = !restore }
             return "\(restore ? "Restaurada" : "Archivada"): \(label(p.meta))"
 
         case "create_database":

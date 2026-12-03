@@ -1,12 +1,13 @@
 import SwiftUI
 import AppKit
-import UserNotifications
+import EventKit
+import UniformTypeIdentifiers
 
-// MARK: - Calendario propio
+// MARK: - Calendario: los calendarios que ya tiene el Mac (Google, iCloud…)
 
-/// Un evento del calendario de AlvidiNote. No tiene nada que ver con el calendario de Apple ni de Google:
-/// se guarda en la carpeta de datos, en «calendario.json».
-struct CalEvent: Identifiable, Codable, Equatable {
+/// Un evento tal como lo usa la interfaz. Por debajo es un evento del calendario del sistema:
+/// lo que se escribe aquí va a la cuenta (Google, iCloud…) y de ahí al iPhone.
+struct CalEvent: Identifiable, Equatable {
     var id: String = UUID().uuidString
     var title: String = ""
     var start: Date
@@ -14,367 +15,327 @@ struct CalEvent: Identifiable, Codable, Equatable {
     var allDay: Bool = false
     var place: String = ""
     var notes: String = ""
-    var color: String = "verde"
-    /// Id de su etiqueta, si tiene.
+    /// El calendario al que pertenece (hace de etiqueta): su identificador.
     var tag: String?
     /// Aviso: minutos antes del evento (0 = a la hora). Sin valor, no avisa.
     var alert: Int?
     /// Repetición: "dia", "semana", "mes" o "año". Sin valor, no se repite.
     var repeatRule: String?
     var repeatUntil: Date?
-    /// Días sueltos (aaaa-mm-dd) en los que este evento no se muestra, aunque le toque.
-    var skipped: [String] = []
-    /// Solo en memoria: si es una repetición de una serie, cuándo empieza esta repetición.
-    var occurrenceOf: Date? = nil
-    /// Solo en memoria: el día del calendario en el que se está mostrando.
+    /// El día del calendario en el que se está mostrando.
     var shownOn: Date? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case id, title, start, end, allDay, place, notes, color, tag, repeatRule, repeatUntil, skipped, alert
-    }
+    /// El evento del sistema del que sale (nulo si todavía no se ha guardado).
+    var ek: EKEvent? = nil
 
     init(start: Date, end: Date) {
         self.start = start
         self.end = end
     }
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        start = try c.decode(Date.self, forKey: .start)
-        end = try c.decode(Date.self, forKey: .end)
-        allDay = try c.decodeIfPresent(Bool.self, forKey: .allDay) ?? false
-        place = try c.decodeIfPresent(String.self, forKey: .place) ?? ""
-        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
-        color = try c.decodeIfPresent(String.self, forKey: .color) ?? "verde"
-        tag = try c.decodeIfPresent(String.self, forKey: .tag)
-        repeatRule = try c.decodeIfPresent(String.self, forKey: .repeatRule)
-        repeatUntil = try c.decodeIfPresent(Date.self, forKey: .repeatUntil)
-        skipped = try c.decodeIfPresent([String].self, forKey: .skipped) ?? []
-        alert = try c.decodeIfPresent(Int.self, forKey: .alert)
-    }
-
-    var isSeries: Bool { repeatRule != nil }
+    var isSeries: Bool { ek?.hasRecurrenceRules ?? false }
 }
 
-/// Una etiqueta del calendario: la crea el usuario, con su nombre y su color.
-struct CalTag: Identifiable, Codable, Equatable {
-    var id: String = UUID().uuidString
-    var name: String
-    var color: String = "azul"
-}
-
-/// Lo que se guarda en calendario.json.
-private struct CalFile: Codable {
-    var etiquetas: [CalTag] = []
-    var eventos: [CalEvent] = []
-}
-
-enum EventColor {
-    static let names = ["verde", "azul", "rojo", "naranja", "amarillo", "morado", "rosa", "gris"]
-    static func color(_ name: String) -> Color {
-        switch name {
-        case "azul": return Color(red: 0.36, green: 0.62, blue: 0.93)
-        case "rojo": return Color(red: 0.9, green: 0.3, blue: 0.3)
-        case "amarillo": return Theme.yellow
-        case "morado": return Color(red: 0.66, green: 0.5, blue: 0.9)
-        case "gris": return Color.gray
-        case "naranja": return Color(red: 0.95, green: 0.55, blue: 0.2)
-        case "rosa": return Color(red: 0.93, green: 0.45, blue: 0.68)
-        default: return Theme.green
-        }
-    }
+/// Un calendario del sistema, que aquí hace de etiqueta: nombre, color y cuenta.
+struct CalTag: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let color: Color
+    let account: String
+    let editable: Bool
 }
 
 @MainActor
 final class CalendarStore: ObservableObject {
-    @Published private(set) var events: [CalEvent] = []
-    @Published private(set) var tags: [CalTag] = []
-    /// Etiquetas que el usuario ha ocultado en la vista (no se guarda).
-    @Published var hiddenTags: Set<String> = []
+    private let ek = EKEventStore()
+    @Published private(set) var status = EKEventStore.authorizationStatus(for: .event)
+    /// Sube cuando cambia algo en los calendarios (también desde el iPhone o desde Google).
+    @Published private(set) var revision = 0
+    @Published var errorMessage: String?
+    /// Calendarios que el usuario ha ocultado en la vista.
+    @Published var hiddenTags: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "calendariosOcultos") ?? []) {
+        didSet { UserDefaults.standard.set(Array(hiddenTags), forKey: "calendariosOcultos") }
+    }
     /// El evento copiado con el botón derecho, listo para pegar en otro día.
     @Published var copied: CalEvent?
-    @Published var errorMessage: String?
-    private var file: URL?
+    /// El evento que se está arrastrando a otro día (no hace falta repintar por él).
+    var dragging: CalEvent?
 
-    private static var encoder: JSONEncoder {
-        let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        e.dateEncodingStrategy = .iso8601
-        return e
-    }
-    private static var decoder: JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }
+    /// Eventos ya leídos, por mes y por día, para no preguntar al sistema en cada casilla.
+    private var cache: [String: [String: [CalEvent]]] = [:]
+    private var observers: [NSObjectProtocol] = []
 
-    /// Carga los eventos de la carpeta de datos (se llama al abrir o cambiar de carpeta).
-    func load(root: URL?) {
-        file = root?.appendingPathComponent("calendario.json")
-        defer { scheduleAlerts() }
-        guard let file, let data = try? Data(contentsOf: file) else { events = []; tags = []; return }
-        do {
-            if let saved = try? Self.decoder.decode(CalFile.self, from: data) {
-                events = saved.eventos
-                tags = saved.etiquetas
-            } else {
-                // Formato anterior: solo la lista de eventos.
-                events = try Self.decoder.decode([CalEvent].self, from: data)
-                tags = []
+    init() {
+        observers.append(NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: ek, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.invalidate() }
+        })
+        // Si el permiso se cambia en Ajustes del Sistema, se nota al volver a la app.
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                let now = EKEventStore.authorizationStatus(for: .event)
+                if now != self.status { self.status = now; self.invalidate() }
             }
-        } catch {
-            events = []
-            tags = []
-            errorMessage = "No se pudo leer calendario.json: \(error.localizedDescription)"
-        }
+        })
     }
 
-    private func persist() {
-        guard let file else { return }
-        do {
-            try Self.encoder.encode(CalFile(etiquetas: tags, eventos: events)).write(to: file, options: .atomic)
-        } catch {
-            errorMessage = "No se pudo guardar el calendario: \(error.localizedDescription)"
-        }
-        scheduleAlerts()
+    /// Los eventos ya no se guardan en la carpeta de datos; se conserva para no cambiar quien la llama.
+    func load(root: URL?) {}
+
+    private func invalidate() {
+        cache.removeAll()
+        revision += 1
+        if let center = prefetchCenter { prefetch(around: center) }
     }
 
-    // Avisos
-
-    private static let banner = AlertPresenter()
-
-    /// Pide permiso a macOS para enseñar avisos (solo pregunta la primera vez).
-    func requestAlertPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
-            FileHandle.standardError.write(Data("Avisos: permiso \(granted ? "concedido" : "no concedido") \(error?.localizedDescription ?? "")\n".utf8))
-        }
+    private static func monthKey(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month], from: date)
+        return "\(c.year ?? 0)-\(c.month ?? 0)"
     }
 
-    /// Deja programados en macOS los avisos de los próximos dos meses. macOS los enseña aunque la app esté cerrada.
-    func scheduleAlerts() {
-        let center = UNUserNotificationCenter.current()
-        center.delegate = Self.banner
+    private var prefetchQueue: [Date] = []
+    private var prefetching = false
+    private var prefetchCenter: Date?
+
+    /// Va leyendo, en los ratos libres, los meses de alrededor: así al deslizar ya están en memoria
+    /// y no hay que parar a preguntarle al sistema en mitad del movimiento.
+    func prefetch(around date: Date, months: Int = 14) {
+        guard hasAccess else { return }
+        prefetchCenter = date
         let cal = Calendar.current
-        let now = Date()
-        let today = cal.startOfDay(for: now)
-        var pending: [(date: Date, event: CalEvent)] = []
-        for offset in 0..<62 {
-            guard let day = cal.date(byAdding: .day, value: offset, to: today) else { continue }
-            for e in events(on: day, includeHidden: true) {
-                // Un aviso por evento (o por repetición): el día en que empieza.
-                guard let minutes = e.alert, cal.isDate(e.start, inSameDayAs: day) else { continue }
-                let base = e.allDay ? (cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day) : e.start
-                let fire = base.addingTimeInterval(TimeInterval(-minutes * 60))
-                if fire > now { pending.append((fire, e)) }
+        var order: [Date] = []
+        for distance in 0...months {
+            for sign in (distance == 0 ? [1] : [1, -1]) {
+                if let m = cal.date(byAdding: .month, value: distance * sign, to: date) { order.append(m) }
             }
         }
-        center.removeAllPendingNotificationRequests()
-        // macOS admite 64 avisos pendientes por app: se quedan los más cercanos.
-        for item in pending.sorted(by: { $0.date < $1.date }).prefix(60) {
-            let content = UNMutableNotificationContent()
-            content.title = item.event.title.isEmpty ? "Evento" : item.event.title
-            content.body = (item.event.allDay ? "Hoy, todo el día" : "A las " + Fecha.time.string(from: item.event.start))
-                + (item.event.place.isEmpty ? "" : " · " + item.event.place)
-            content.sound = .default
-            let parts = cal.dateComponents([.year, .month, .day, .hour, .minute], from: item.date)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            center.add(UNNotificationRequest(identifier: item.event.id + "-" + Self.dayKey(item.event.start), content: content, trigger: trigger))
+        prefetchQueue = order.filter { cache[Self.monthKey($0)] == nil }
+        if !prefetching, !prefetchQueue.isEmpty { prefetching = true; prefetchNext() }
+    }
+
+    private func prefetchNext() {
+        while let next = prefetchQueue.first, cache[Self.monthKey(next)] != nil { prefetchQueue.removeFirst() }
+        guard let next = prefetchQueue.first else { prefetching = false; return }
+        prefetchQueue.removeFirst()
+        cache[Self.monthKey(next)] = loadMonth(containing: next)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            self?.prefetchNext()
         }
     }
 
-    func save(_ event: CalEvent) {
-        var e = event
-        if e.end < e.start { e.end = e.start }
-        if let i = events.firstIndex(where: { $0.id == e.id }) { events[i] = e } else { events.append(e) }
-        persist()
+    // Permiso
+
+    var hasAccess: Bool { status == .fullAccess }
+    var wasDenied: Bool { status == .denied || status == .restricted || status == .writeOnly }
+
+    func requestAccess() {
+        ek.requestFullAccessToEvents { [weak self] granted, error in
+            FileHandle.standardError.write(Data("Calendario: permiso \(granted ? "concedido" : "no concedido") \(error?.localizedDescription ?? "")\n".utf8))
+            guard let self else { return }
+            Task { @MainActor in
+                self.status = EKEventStore.authorizationStatus(for: .event)
+                self.invalidate()
+            }
+        }
     }
 
-    func delete(_ id: String) {
-        events.removeAll { $0.id == id }
-        persist()
+    static func openInternetAccounts() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension") { NSWorkspace.shared.open(url) }
     }
 
-    // Etiquetas
+    static func openPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") { NSWorkspace.shared.open(url) }
+    }
+
+    // Calendarios (hacen de etiquetas)
+
+    private var calendars: [EKCalendar] { hasAccess ? ek.calendars(for: .event) : [] }
+
+    var tags: [CalTag] {
+        calendars.map { c in
+            CalTag(id: c.calendarIdentifier, name: c.title, color: Color(nsColor: c.color ?? .systemGray),
+                   account: c.source?.title ?? "Otros", editable: c.allowsContentModifications)
+        }
+        .sorted { ($0.account, $0.name) < ($1.account, $1.name) }
+    }
+
+    /// Los calendarios agrupados por cuenta (cada cuenta de Google es una).
+    var accounts: [(title: String, tags: [CalTag])] {
+        Dictionary(grouping: tags, by: \.account).map { (title: $0.key, tags: $0.value) }.sorted { $0.title < $1.title }
+    }
 
     func tag(_ id: String?) -> CalTag? { id.flatMap { id in tags.first { $0.id == id } } }
 
-    /// El color con el que se pinta un evento: el de su etiqueta, o el suyo si no tiene.
     func color(of event: CalEvent) -> Color {
-        EventColor.color(tag(event.tag)?.color ?? event.color)
+        if let c = event.ek?.calendar?.color { return Color(nsColor: c) }
+        return tag(event.tag)?.color ?? Theme.green
     }
 
-    @discardableResult
-    func addTag(name: String, color: String) -> CalTag {
+    /// Crea un calendario nuevo en la misma cuenta que el calendario por defecto. Devuelve el error, si lo hay.
+    func createCalendar(named name: String) -> String? {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tag = CalTag(name: clean.isEmpty ? "Etiqueta" : clean, color: color)
-        tags.append(tag)
-        persist()
-        return tag
-    }
-
-    func updateTag(_ tag: CalTag) {
-        guard let i = tags.firstIndex(where: { $0.id == tag.id }), tags[i] != tag else { return }
-        tags[i] = tag
-        persist()
-    }
-
-    /// Borra la etiqueta; sus eventos se quedan, sin etiqueta.
-    func deleteTag(_ id: String) {
-        tags.removeAll { $0.id == id }
-        hiddenTags.remove(id)
-        for i in events.indices where events[i].tag == id { events[i].tag = nil }
-        persist()
-    }
-
-    /// Eventos que tocan ese día (contando las repeticiones), primero los de todo el día y luego por hora.
-    func events(on day: Date, includeHidden: Bool = false) -> [CalEvent] {
-        let cal = Calendar.current
-        let start = cal.startOfDay(for: day)
-        guard let next = cal.date(byAdding: .day, value: 1, to: start) else { return [] }
-        var out: [CalEvent] = []
-        for e in events {
-            if !includeHidden, let t = e.tag, hiddenTags.contains(t) { continue }
-            if e.repeatRule == nil {
-                let hit = e.allDay
-                    ? cal.startOfDay(for: e.start) <= start && cal.startOfDay(for: e.end) >= start
-                    : e.start < next && (e.end > start || e.start >= start)
-                if hit, !e.skipped.contains(Self.dayKey(start)) {
-                    var copy = e
-                    copy.shownOn = start
-                    out.append(copy)
-                }
-            } else if !e.skipped.contains(Self.dayKey(start)), var occurrence = occurrence(of: e, covering: start) {
-                occurrence.shownOn = start
-                out.append(occurrence)
-            }
-        }
-        return out.sorted { a, b in
-            if a.allDay != b.allDay { return a.allDay }
-            return a.start < b.start
+        guard !clean.isEmpty else { return nil }
+        guard let source = ek.defaultCalendarForNewEvents?.source ?? ek.sources.first else { return "No hay ninguna cuenta de calendario en este Mac." }
+        let calendar = EKCalendar(for: .event, eventStore: ek)
+        calendar.title = clean
+        calendar.source = source
+        do {
+            try ek.saveCalendar(calendar, commit: true)
+            invalidate()
+            return nil
+        } catch {
+            return "«\(source.title)» no deja crear calendarios desde aquí. Si es de Google, créalo en la web de Google Calendar y aparecerá solo."
         }
     }
+
+    // Eventos
 
     static func dayKey(_ date: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    /// ¿Empieza una repetición de `e` justo ese día?
-    private func repeats(_ e: CalEvent, on candidate: Date) -> Bool {
-        let cal = Calendar.current
-        let first = cal.startOfDay(for: e.start)
-        guard candidate >= first else { return false }
-        if let until = e.repeatUntil, candidate > cal.startOfDay(for: until) { return false }
-        let a = cal.dateComponents([.month, .day], from: first)
-        let b = cal.dateComponents([.month, .day], from: candidate)
-        switch e.repeatRule {
-        case "dia": return true
-        case "semana": return (cal.dateComponents([.day], from: first, to: candidate).day ?? 1) % 7 == 0
-        case "mes": return a.day == b.day
-        case "año": return a.day == b.day && a.month == b.month
-        default: return candidate == first
+    private func convert(_ e: EKEvent, shownOn day: Date) -> CalEvent {
+        var out = CalEvent(start: e.startDate ?? day, end: e.endDate ?? day)
+        out.id = (e.eventIdentifier ?? UUID().uuidString) + "|" + String(Int(out.start.timeIntervalSince1970))
+        out.title = e.title ?? ""
+        out.allDay = e.isAllDay
+        out.place = e.location ?? ""
+        out.notes = e.notes ?? ""
+        out.tag = e.calendar?.calendarIdentifier
+        if let alarm = e.alarms?.first, alarm.absoluteDate == nil { out.alert = max(0, Int(-alarm.relativeOffset / 60)) }
+        if let rule = e.recurrenceRules?.first {
+            switch rule.frequency {
+            case .daily: out.repeatRule = "dia"
+            case .weekly: out.repeatRule = "semana"
+            case .monthly: out.repeatRule = "mes"
+            case .yearly: out.repeatRule = "año"
+            @unknown default: out.repeatRule = nil
+            }
+            out.repeatUntil = rule.recurrenceEnd?.endDate
         }
+        out.shownOn = day
+        out.ek = e
+        return out
     }
 
-    /// La repetición de `e` que cae sobre ese día, con sus fechas ya movidas.
-    private func occurrence(of e: CalEvent, covering day: Date) -> CalEvent? {
+    /// Lee del sistema todos los eventos de ese mes y los reparte por días.
+    private func loadMonth(containing date: Date) -> [String: [CalEvent]] {
         let cal = Calendar.current
-        let first = cal.startOfDay(for: e.start)
-        let span = max(0, cal.dateComponents([.day], from: first, to: cal.startOfDay(for: e.end)).day ?? 0)
-        for back in 0...span {
-            guard let candidate = cal.date(byAdding: .day, value: -back, to: day), repeats(e, on: candidate) else { continue }
-            let shift = cal.dateComponents([.day], from: first, to: candidate).day ?? 0
-            var copy = e
-            copy.start = cal.date(byAdding: .day, value: shift, to: e.start) ?? e.start
-            copy.end = cal.date(byAdding: .day, value: shift, to: e.end) ?? e.end
-            copy.occurrenceOf = copy.start
-            return copy
-        }
-        return nil
-    }
-
-    /// Guarda los cambios hechos sobre una repetición: solo en ella o en toda la serie.
-    func save(_ edited: CalEvent, original: CalEvent, onlyThis: Bool) {
-        guard let i = events.firstIndex(where: { $0.id == original.id }) else { save(edited); return }
-        if onlyThis {
-            // Esta repetición sale de la serie (todos sus días) y pasa a ser un evento suelto.
-            let cal = Calendar.current
-            var day = cal.startOfDay(for: original.start)
-            let last = cal.startOfDay(for: original.end)
-            while day <= last {
-                events[i].skipped.append(Self.dayKey(day))
+        guard let interval = cal.dateInterval(of: .month, for: date) else { return [:] }
+        let predicate = ek.predicateForEvents(withStart: interval.start, end: interval.end, calendars: nil)
+        var byDay: [String: [CalEvent]] = [:]
+        for e in ek.events(matching: predicate) {
+            guard let start = e.startDate, let end = e.endDate else { continue }
+            var day = max(cal.startOfDay(for: start), interval.start)
+            // Un evento de varios días aparece en cada uno de ellos.
+            while day < interval.end, day <= end {
+                if !(day == end && day > start) { byDay[Self.dayKey(day), default: []].append(convert(e, shownOn: day)) }
                 guard let next = cal.date(byAdding: .day, value: 1, to: day) else { break }
                 day = next
             }
-            var single = edited
-            single.id = UUID().uuidString
-            single.repeatRule = nil
-            single.repeatUntil = nil
-            single.skipped = []
-            single.occurrenceOf = nil
-            single.shownOn = nil
-            if single.end < single.start { single.end = single.start }
-            events.append(single)
-        } else {
-            var base = events[i]
-            base.title = edited.title
-            base.allDay = edited.allDay
-            base.place = edited.place
-            base.notes = edited.notes
-            base.tag = edited.tag
-            base.color = edited.color
-            base.repeatRule = edited.repeatRule
-            base.repeatUntil = edited.repeatUntil
-            base.alert = edited.alert
-            // Si se movió esta repetición, toda la serie se mueve lo mismo.
-            base.start = base.start.addingTimeInterval(edited.start.timeIntervalSince(original.start))
-            base.end = base.start.addingTimeInterval(max(0, edited.end.timeIntervalSince(edited.start)))
-            events[i] = base
         }
-        persist()
+        for key in byDay.keys {
+            byDay[key]?.sort { a, b in
+                if a.allDay != b.allDay { return a.allDay }
+                return a.start < b.start
+            }
+        }
+        return byDay
     }
 
-    /// Pega el evento copiado en ese día: mismo título, hora, duración y etiqueta, como evento suelto.
-    func paste(on day: Date) {
-        guard let source = copied else { return }
-        let cal = Calendar.current
-        let shift = cal.dateComponents([.day], from: cal.startOfDay(for: source.start), to: cal.startOfDay(for: day)).day ?? 0
-        var e = source
-        e.id = UUID().uuidString
-        e.start = cal.date(byAdding: .day, value: shift, to: source.start) ?? day
-        e.end = cal.date(byAdding: .day, value: shift, to: source.end) ?? e.start
-        e.repeatRule = nil
-        e.repeatUntil = nil
-        e.skipped = []
-        e.occurrenceOf = nil
-        e.shownOn = nil
-        events.append(e)
-        persist()
-    }
-
-    /// Quita el evento solo del día en el que se pulsó; el resto de días y repeticiones siguen.
-    func deleteDay(_ original: CalEvent) {
-        guard let i = events.firstIndex(where: { $0.id == original.id }) else { return }
-        let key = Self.dayKey(original.shownOn ?? original.start)
-        if !events[i].skipped.contains(key) { events[i].skipped.append(key) }
-        persist()
+    /// Eventos que tocan ese día, primero los de todo el día y luego por hora.
+    func events(on day: Date, includeHidden: Bool = false) -> [CalEvent] {
+        guard hasAccess else { return [] }
+        let monthKey = Self.monthKey(day)
+        if cache[monthKey] == nil { cache[monthKey] = loadMonth(containing: day) }
+        let all = cache[monthKey]?[Self.dayKey(day)] ?? []
+        return includeHidden ? all : all.filter { e in e.tag.map { !hiddenTags.contains($0) } ?? true }
     }
 
     func newEvent(on day: Date) -> CalEvent {
         let cal = Calendar.current
         let hour = min(cal.component(.hour, from: Date()) + 1, 23)
         let start = cal.date(bySettingHour: hour, minute: 0, second: 0, of: day) ?? day
-        return CalEvent(start: start, end: start.addingTimeInterval(3600))
+        var e = CalEvent(start: start, end: start.addingTimeInterval(3600))
+        let preferred = ek.defaultCalendarForNewEvents
+        e.tag = (preferred?.allowsContentModifications == true ? preferred : calendars.first { $0.allowsContentModifications })?.calendarIdentifier
+        return e
     }
-}
 
-/// Hace que el aviso se vea también con AlvidiNote abierto y en primer plano.
-final class AlertPresenter: NSObject, UNUserNotificationCenterDelegate {
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound, .list])
+    private static func frequency(_ rule: String) -> EKRecurrenceFrequency {
+        switch rule {
+        case "dia": return .daily
+        case "mes": return .monthly
+        case "año": return .yearly
+        default: return .weekly
+        }
+    }
+
+    /// Guarda el evento en su calendario. `future`: si es una repetición, cambia también las siguientes.
+    @discardableResult
+    func save(_ edited: CalEvent, original: CalEvent?, future: Bool = false) -> Bool {
+        let item = edited.ek ?? EKEvent(eventStore: ek)
+        let name = edited.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        item.title = name.isEmpty ? "Sin título" : name
+        item.isAllDay = edited.allDay
+        item.startDate = edited.start
+        item.endDate = max(edited.end, edited.start)
+        item.location = edited.place.isEmpty ? nil : edited.place
+        item.notes = edited.notes.isEmpty ? nil : edited.notes
+        if let chosen = calendars.first(where: { $0.calendarIdentifier == edited.tag }) {
+            item.calendar = chosen
+        } else if item.calendar == nil {
+            item.calendar = ek.defaultCalendarForNewEvents
+        }
+        // La repetición y el aviso solo se tocan si se han cambiado, para no pisar reglas más finas.
+        if original == nil || edited.repeatRule != original?.repeatRule || edited.repeatUntil != original?.repeatUntil {
+            if let rule = edited.repeatRule {
+                let end = edited.repeatUntil.map { EKRecurrenceEnd(end: $0) }
+                item.recurrenceRules = [EKRecurrenceRule(recurrenceWith: Self.frequency(rule), interval: 1, end: end)]
+            } else {
+                item.recurrenceRules = nil
+            }
+        }
+        if original == nil || edited.alert != original?.alert {
+            item.alarms = edited.alert.map { [EKAlarm(relativeOffset: TimeInterval(-$0 * 60))] }
+        }
+        do {
+            try ek.save(item, span: future ? .futureEvents : .thisEvent, commit: true)
+            invalidate()
+            return true
+        } catch {
+            errorMessage = "No se pudo guardar el evento: \(error.localizedDescription)"
+            ek.reset()
+            invalidate()
+            return false
+        }
+    }
+
+    func delete(_ event: CalEvent, future: Bool = false) {
+        guard let item = event.ek else { return }
+        do {
+            try ek.remove(item, span: future ? .futureEvents : .thisEvent, commit: true)
+        } catch {
+            errorMessage = "No se pudo eliminar el evento: \(error.localizedDescription)"
+            ek.reset()
+        }
+        invalidate()
+    }
+
+    /// Pega el evento copiado en ese día: mismo título, hora, duración y calendario, como evento suelto.
+    func paste(on day: Date) {
+        guard let source = copied else { return }
+        let cal = Calendar.current
+        let shift = cal.dateComponents([.day], from: cal.startOfDay(for: source.start), to: cal.startOfDay(for: day)).day ?? 0
+        var e = source
+        e.ek = nil
+        e.start = cal.date(byAdding: .day, value: shift, to: source.start) ?? day
+        e.end = cal.date(byAdding: .day, value: shift, to: source.end) ?? e.start
+        e.repeatRule = nil
+        e.repeatUntil = nil
+        save(e, original: nil)
     }
 }
 
@@ -416,6 +377,7 @@ struct CalendarScreen: View {
     @State private var selected = Calendar.current.startOfDay(for: Date())
     @State private var draft: EventDraft?
     @State private var showTags = false
+    @State private var pendingMove: PendingMove?
     /// Vista de mes: la semana que está arriba del todo (0 = la semana de hoy). Se mueve al deslizar.
     @State private var topWeek: Int? = CalendarScreen.weekOfMonthStart(for: Date())
     /// Vista de semana: la semana que se ve.
@@ -430,7 +392,9 @@ struct CalendarScreen: View {
     private static let range = -520...520
 
     var body: some View {
-        content
+        Group {
+            if store.hasAccess { content } else { CalendarAccessView() }
+        }
             .onAppear {
                 // En la vista de semana, la rueda pasa de semana en semana.
                 wheel.start { delta in
@@ -442,6 +406,18 @@ struct CalendarScreen: View {
             .onDisappear { wheel.stop() }
             .navigationTitle("Calendario")
             .sheet(item: $draft) { EventEditor(draft: $0).environmentObject(store) }
+            .confirmationDialog("Este evento se repite", isPresented: Binding(get: { pendingMove != nil }, set: { if !$0 { pendingMove = nil } }), titleVisibility: .visible) {
+                Button("Mover solo este") { if let m = pendingMove { store.save(m.moved, original: m.original) }; pendingMove = nil }
+                Button("Mover este y los siguientes") { if let m = pendingMove { store.save(m.moved, original: m.original, future: true) }; pendingMove = nil }
+                Button("Cancelar", role: .cancel) { pendingMove = nil }
+            } message: {
+                Text("¿Lo cambio de día solo esta vez o también en las repeticiones que vienen después?")
+            }
+            .alert("No se ha podido", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
+                Button("Vale", role: .cancel) { store.errorMessage = nil }
+            } message: {
+                Text(store.errorMessage ?? "")
+            }
     }
 
     // MARK: Semanas
@@ -483,7 +459,7 @@ struct CalendarScreen: View {
     private func step(_ delta: Int) {
         if mode == .month {
             let target = cal.date(byAdding: .month, value: delta, to: shownMonth) ?? shownMonth
-            withAnimation(.easeInOut(duration: 0.3)) { topWeek = Self.weekOfMonthStart(for: target) }
+            topWeek = Self.weekOfMonthStart(for: target)
         } else {
             week += delta
         }
@@ -492,11 +468,32 @@ struct CalendarScreen: View {
     private func goToday() {
         selected = cal.startOfDay(for: Date())
         week = 0
-        withAnimation(.easeInOut(duration: 0.3)) { topWeek = Self.weekOfMonthStart(for: Date()) }
+        topWeek = Self.weekOfMonthStart(for: Date())
     }
 
     private func create(on day: Date) {
         draft = EventDraft(event: store.newEvent(on: day), isNew: true)
+    }
+
+    /// Lleva un evento arrastrado a otro día, a la misma hora y con la misma duración.
+    private func move(_ event: CalEvent, to day: Date) {
+        let from = cal.startOfDay(for: event.shownOn ?? event.start)
+        let shift = cal.dateComponents([.day], from: from, to: cal.startOfDay(for: day)).day ?? 0
+        guard shift != 0 else { return }
+        guard store.tag(event.tag)?.editable ?? true else {
+            store.errorMessage = "Ese evento es de un calendario de solo lectura y no se puede mover."
+            return
+        }
+        var moved = event
+        moved.start = cal.date(byAdding: .day, value: shift, to: event.start) ?? event.start
+        moved.end = cal.date(byAdding: .day, value: shift, to: event.end) ?? event.end
+        selected = cal.startOfDay(for: day)
+        if event.isSeries {
+            // Si se repite, hay que preguntar a cuáles afecta.
+            pendingMove = PendingMove(original: event, moved: moved)
+        } else {
+            store.save(moved, original: event)
+        }
     }
 
     // MARK: Vista
@@ -505,7 +502,7 @@ struct CalendarScreen: View {
         HStack(spacing: 10) {
             Text(title).font(.system(size: 26, weight: .bold))
             Spacer()
-            Button { showTags.toggle() } label: { Label("Etiquetas", systemImage: "tag") }
+            Button { showTags.toggle() } label: { Label("Calendarios", systemImage: "checklist") }
                 .popover(isPresented: $showTags, arrowEdge: .bottom) { TagManager().environmentObject(store) }
             Picker("Vista", selection: $modeRaw) {
                 ForEach(Mode.allCases) { Text($0.rawValue).tag($0.rawValue) }
@@ -523,6 +520,7 @@ struct CalendarScreen: View {
     }
 
     private var content: some View {
+        let _ = store.revision
         let today = cal.startOfDay(for: Date())
         return VStack(spacing: 0) {
             header
@@ -553,7 +551,7 @@ struct CalendarScreen: View {
                     MiniMonth(selected: selected) { day in
                         selected = day
                         week = Self.weekIndex(of: day)
-                        withAnimation(.easeInOut(duration: 0.3)) { topWeek = Self.weekOfMonthStart(for: day) }
+                        topWeek = Self.weekOfMonthStart(for: day)
                     }
                     .padding(14)
                     Divider()
@@ -566,50 +564,97 @@ struct CalendarScreen: View {
         }
     }
 
-    /// Vista de mes: una tira larga de semanas por la que se desliza con suavidad, como en el Calendario de Apple.
+    /// Vista de mes: seis semanas fijas. Se cambia de mes con las flechas de arriba; no se desliza.
+    /// Las casillas que sobran son del mes de al lado y, al pulsarlas, llevan a ese mes.
     private func monthScroll(_ today: Date, _ total: CGFloat) -> some View {
         let height = max(60, total / 6)
         let month = shownMonth
-        return ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(Self.range, id: \.self) { index in
-                    weekRow(index, today, height: height, month: month).id(index)
-                }
+        let first = topWeek ?? 0
+        return VStack(spacing: 0) {
+            ForEach(0..<6, id: \.self) { offset in
+                weekRow(first + offset, today, height: height, month: month)
             }
-            .scrollTargetLayout()
         }
-        .scrollPosition(id: $topWeek, anchor: .top)
-        .scrollIndicators(.never)
+        .onAppear { store.prefetch(around: month, months: 2) }
+        .onChange(of: month) { store.prefetch(around: month, months: 2) }
     }
 
     private func weekRow(_ index: Int, _ today: Date, height: CGFloat, month: Date?) -> some View {
         let perLine: CGFloat = mode == .month ? 19 : 34
-        let lines = max(1, Int((height - 36) / perLine))
-        return HStack(spacing: 0) {
-            ForEach(days(ofWeek: index), id: \.self) { day in
-                cell(day, today, lines, month)
+        return WeekRow(days: days(ofWeek: index), today: today, selected: selected, month: month,
+                       lines: max(1, Int((height - 36) / perLine)), detailed: mode == .week,
+                       height: height, revision: store.revision, hidden: store.hiddenTags, canPaste: store.copied != nil,
+                       onSelect: { day in
+                           selected = day
+                           if mode == .month, !cal.isDate(day, equalTo: shownMonth, toGranularity: .month) {
+                               topWeek = Self.weekOfMonthStart(for: day)
+                           }
+                       },
+                       onCreate: { selected = $0; create(on: $0) },
+                       onOpen: { draft = EventDraft(event: $0, isNew: false) },
+                       onMove: { event, day in move(event, to: day) },
+                       onPaste: { selected = $0; store.paste(on: $0) })
+            .equatable()
+    }
+}
+
+/// Una semana del calendario. Solo se repinta si cambia algo de lo que enseña:
+/// así deslizar el mes va fluido aunque haya muchas semanas.
+private struct WeekRow: View, Equatable {
+    let days: [Date]
+    let today: Date
+    let selected: Date
+    let month: Date?
+    let lines: Int
+    let detailed: Bool
+    let height: CGFloat
+    let revision: Int
+    let hidden: Set<String>
+    let canPaste: Bool
+    let onSelect: (Date) -> Void
+    let onCreate: (Date) -> Void
+    let onOpen: (CalEvent) -> Void
+    let onMove: (CalEvent, Date) -> Void
+    let onPaste: (Date) -> Void
+    @EnvironmentObject var store: CalendarStore
+
+    static func == (a: WeekRow, b: WeekRow) -> Bool {
+        let cal = Calendar.current
+        func monthKey(_ d: Date?) -> Int { d.map { cal.component(.year, from: $0) * 12 + cal.component(.month, from: $0) } ?? 0 }
+        // La selección solo importa si cae (o caía) en esta semana.
+        let touched = a.days.contains(a.selected) || b.days.contains(b.selected)
+        return a.days == b.days && a.today == b.today && (!touched || a.selected == b.selected)
+            && monthKey(a.month) == monthKey(b.month) && a.lines == b.lines && a.detailed == b.detailed
+            && a.height == b.height && a.revision == b.revision && a.hidden == b.hidden && a.canPaste == b.canPaste
+    }
+
+    var body: some View {
+        let cal = Calendar.current
+        HStack(spacing: 0) {
+            ForEach(days, id: \.self) { day in
+                DayCell(day: day,
+                        dimmed: month.map { !cal.isDate(day, equalTo: $0, toGranularity: .month) } ?? false,
+                        isToday: day == today, isSelected: day == selected,
+                        events: store.events(on: day), lines: lines, detailed: detailed,
+                        onOpen: onOpen, onMove: onMove)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onSelect(day) }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { onCreate(day) })
+                    .contextMenu {
+                        Button { onCreate(day) } label: { Label("Nuevo evento", systemImage: "plus") }
+                        Button { onPaste(day) } label: { Label("Pegar", systemImage: "doc.on.clipboard") }
+                            .disabled(!canPaste)
+                    }
             }
         }
         .frame(height: height)
     }
+}
 
-    private func cell(_ day: Date, _ today: Date, _ lines: Int, _ month: Date?) -> some View {
-        let dimmed = month.map { !cal.isDate(day, equalTo: $0, toGranularity: .month) } ?? false
-        return DayCell(day: day, dimmed: dimmed, isToday: day == today, isSelected: day == selected,
-                       events: store.events(on: day), lines: lines, detailed: mode == .week,
-                       onOpen: { draft = EventDraft(event: $0, isNew: false) })
-            .contentShape(Rectangle())
-            .onTapGesture { selected = day }
-            .simultaneousGesture(TapGesture(count: 2).onEnded {
-                selected = day
-                create(on: day)
-            })
-            .contextMenu {
-                Button { selected = day; create(on: day) } label: { Label("Nuevo evento", systemImage: "plus") }
-                Button { selected = day; store.paste(on: day) } label: { Label("Pegar", systemImage: "doc.on.clipboard") }
-                    .disabled(store.copied == nil)
-            }
-    }
+/// Un evento que se repite, a medio mover: falta saber a cuáles afecta.
+struct PendingMove {
+    let original: CalEvent
+    let moved: CalEvent
 }
 
 /// Escucha la rueda del ratón o el trackpad y avisa cada vez que se ha «pasado» una semana.
@@ -653,7 +698,10 @@ private struct DayCell: View {
     let lines: Int
     let detailed: Bool
     let onOpen: (CalEvent) -> Void
+    /// Se soltó un evento arrastrado sobre este día.
+    var onMove: (CalEvent, Date) -> Void = { _, _ in }
     @EnvironmentObject var store: CalendarStore
+    @State private var targeted = false
 
     var body: some View {
         let shown = events.count > lines ? Array(events.prefix(max(0, lines - 1))) : events
@@ -670,7 +718,40 @@ private struct DayCell: View {
             }
             }
             ForEach(shown) { event in
-                Button { onOpen(event) } label: {
+                chip(event)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onOpen(event) }
+                    // Arrastrar a otro día: conserva la hora y la duración.
+                    .onDrag {
+                        store.dragging = event
+                        return NSItemProvider(object: event.id as NSString)
+                    } preview: {
+                        chip(event).frame(width: 150).padding(4)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .windowBackgroundColor)))
+                    }
+                    .help(event.title + " · " + Fecha.timeRange(event))
+                    .eventMenu(event, onEdit: { onOpen(event) })
+            }
+            if events.count > shown.count {
+                Text("y \(events.count - shown.count) más").font(.caption2).foregroundStyle(.secondary).padding(.leading, 8)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(6)
+        // El cuadradito ocupa toda su casilla: así el fondo y los bordes forman una rejilla limpia.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(targeted ? Theme.green.opacity(0.28) : (isSelected ? Theme.green.opacity(0.14) : (dimmed ? Color.black.opacity(0.12) : Color.primary.opacity(0.03))))
+        .overlay(Rectangle().stroke(targeted || isSelected ? Theme.green.opacity(0.8) : Color.primary.opacity(0.14), lineWidth: targeted || isSelected ? 1.5 : 0.5))
+        .onDrop(of: [UTType.plainText, UTType.text], isTargeted: $targeted) { _ in
+            guard let event = store.dragging else { return false }
+            store.dragging = nil
+            onMove(event, day)
+            return true
+        }
+    }
+
+    /// La pastilla de un evento dentro de la casilla.
+    private func chip(_ event: CalEvent) -> some View {
                     HStack(alignment: .top, spacing: 5) {
                         RoundedRectangle(cornerRadius: 1.5).fill(store.color(of: event)).frame(width: 3)
                         VStack(alignment: .leading, spacing: 0) {
@@ -689,21 +770,6 @@ private struct DayCell: View {
                     .frame(height: detailed ? 30 : 16)
                     .background(RoundedRectangle(cornerRadius: 3).fill(store.color(of: event).opacity(0.16)))
                     .opacity(dimmed ? 0.6 : 1)
-                }
-                .buttonStyle(.plain)
-                .help(event.title + " · " + Fecha.timeRange(event))
-                .eventMenu(event, onEdit: { onOpen(event) })
-            }
-            if events.count > shown.count {
-                Text("y \(events.count - shown.count) más").font(.caption2).foregroundStyle(.secondary).padding(.leading, 8)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(6)
-        // El cuadradito ocupa toda su casilla: así el fondo y los bordes forman una rejilla limpia.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(isSelected ? Theme.green.opacity(0.14) : (dimmed ? Color.black.opacity(0.12) : Color.primary.opacity(0.03)))
-        .overlay(Rectangle().stroke(isSelected ? Theme.green.opacity(0.8) : Color.primary.opacity(0.14), lineWidth: isSelected ? 1.5 : 0.5))
     }
 }
 
@@ -728,7 +794,7 @@ private struct EventRow: View {
             if let tag = store.tag(event.tag) {
                 Text(tag.name).font(.caption2.weight(.medium)).lineLimit(1)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill(EventColor.color(tag.color).opacity(0.25)))
+                    .background(Capsule().fill(tag.color.opacity(0.25)))
             }
         }
         .padding(8)
@@ -784,6 +850,7 @@ struct MiniMonth: View {
     }
 
     var body: some View {
+        let _ = store.revision
         let shown = days
         let today = cal.startOfDay(for: Date())
         VStack(spacing: 6) {
@@ -849,18 +916,18 @@ private struct EventMenu: ViewModifier {
     @EnvironmentObject var store: CalendarStore
 
     func body(content: Content) -> some View {
-        let several = event.isSeries || !Calendar.current.isDate(event.start, inSameDayAs: event.end)
+        let editable = store.tag(event.tag)?.editable ?? true
         content.contextMenu {
-            Button { onEdit() } label: { Label("Editar", systemImage: "pencil") }
+            Button { onEdit() } label: { Label(editable ? "Editar" : "Ver", systemImage: "pencil") }
             Button { store.copied = event } label: { Label("Copiar", systemImage: "doc.on.doc") }
-            Divider()
-            if several {
-                Button(role: .destructive) { store.deleteDay(event) } label: { Label("Eliminar solo este día", systemImage: "trash") }
-                Button(role: .destructive) { store.delete(event.id) } label: {
-                    Label(event.isSeries ? "Eliminar todos los días y repeticiones" : "Eliminar el evento entero", systemImage: "trash.slash")
+            if editable {
+                Divider()
+                if event.isSeries {
+                    Button(role: .destructive) { store.delete(event) } label: { Label("Eliminar solo este", systemImage: "trash") }
+                    Button(role: .destructive) { store.delete(event, future: true) } label: { Label("Eliminar este y los siguientes", systemImage: "trash.slash") }
+                } else {
+                    Button(role: .destructive) { store.delete(event) } label: { Label("Eliminar", systemImage: "trash") }
                 }
-            } else {
-                Button(role: .destructive) { store.delete(event.id) } label: { Label("Eliminar", systemImage: "trash") }
             }
         }
     }
@@ -872,70 +939,79 @@ private extension View {
     }
 }
 
-// MARK: - Etiquetas
+// MARK: - Calendarios (hacen de etiquetas)
 
-/// Crear, renombrar, recolorear, ocultar y borrar etiquetas.
+/// Los calendarios de cada cuenta, con una casilla para mostrarlos u ocultarlos.
 private struct TagManager: View {
     @EnvironmentObject var store: CalendarStore
     @State private var newName = ""
-    @State private var newColor = "azul"
+    @State private var message = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Etiquetas").font(.headline)
+            Text("Calendarios").font(.headline)
             if store.tags.isEmpty {
-                Text("Todavía no hay ninguna. Crea la primera aquí abajo.").font(.callout).foregroundStyle(.secondary)
+                Text("Este Mac todavía no tiene ningún calendario.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(store.tags) { tag in
-                HStack(spacing: 8) {
-                    Toggle("", isOn: Binding(
-                        get: { !store.hiddenTags.contains(tag.id) },
-                        set: { if $0 { store.hiddenTags.remove(tag.id) } else { store.hiddenTags.insert(tag.id) } }))
-                        .toggleStyle(.checkbox).labelsHidden().help("Mostrar u ocultar sus eventos")
-                    TextField("Nombre", text: Binding(get: { tag.name }, set: { var t = tag; t.name = $0; store.updateTag(t) }))
-                        .textFieldStyle(.plain)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(EventColor.color(tag.color).opacity(0.3)))
-                    Button { store.deleteTag(tag.id) } label: { Image(systemName: "trash") }
-                        .buttonStyle(.borderless).help("Borrar la etiqueta (sus eventos se quedan)")
+            ForEach(store.accounts, id: \.title) { account in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(account.title).font(.caption).foregroundStyle(.secondary)
+                    ForEach(account.tags) { tag in
+                        Toggle(isOn: Binding(
+                            get: { !store.hiddenTags.contains(tag.id) },
+                            set: { if $0 { store.hiddenTags.remove(tag.id) } else { store.hiddenTags.insert(tag.id) } })) {
+                            HStack(spacing: 6) {
+                                Circle().fill(tag.color).frame(width: 10, height: 10)
+                                Text(tag.name).lineLimit(1)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
                 }
-                ColorSwatches(selected: tag.color, size: 13) { name in var t = tag; t.color = name; store.updateTag(t) }
-                    .padding(.leading, 28).padding(.bottom, 4)
             }
             Divider()
-            ColorSwatches(selected: newColor) { newColor = $0 }
             HStack {
-                TextField("Nueva etiqueta", text: $newName)
-                    .onSubmit { add() }
+                TextField("Nuevo calendario", text: $newName).onSubmit { add() }
                 Button("Crear") { add() }.disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if !message.isEmpty {
+                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button("Abrir Google Calendar") { if let url = URL(string: "https://calendar.google.com/calendar/u/0/r/settings/createcalendar") { NSWorkspace.shared.open(url) } }
+                    .buttonStyle(.borderless)
+            }
+            Button("Añadir una cuenta en este Mac…") { CalendarStore.openInternetAccounts() }.buttonStyle(.borderless)
         }
         .padding(16)
-        .frame(width: 280, alignment: .leading)
+        .frame(width: 300, alignment: .leading)
     }
 
     private func add() {
-        guard !newName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        store.addTag(name: newName, color: newColor)
-        newName = ""
+        if let error = store.createCalendar(named: newName) { message = error } else { message = ""; newName = "" }
     }
 }
 
-/// Fila de círculos para elegir un color.
-struct ColorSwatches: View {
-    let selected: String
-    var size: CGFloat = 18
-    let onPick: (String) -> Void
-
+/// Antes de tener permiso: qué hace falta y cómo darlo.
+private struct CalendarAccessView: View {
+    @EnvironmentObject var store: CalendarStore
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(EventColor.names, id: \.self) { name in
-                Circle().fill(EventColor.color(name)).frame(width: size, height: size)
-                    .overlay(Circle().stroke(Color.primary, lineWidth: selected == name ? 2 : 0).padding(-3))
-                    .contentShape(Circle())
-                    .onTapGesture { onPick(name) }
-                    .help(name.capitalized)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Calendario").font(.system(size: 34, weight: .bold)).padding(.top, 48)
+                Text("AlvidiNote usa los calendarios que ya tiene tu Mac: tus cuentas de Google, iCloud u Outlook. Lo que escribas aquí va a esas cuentas y de ahí a tu iPhone, con sus avisos.")
+                    .foregroundStyle(.secondary)
+                if store.wasDenied {
+                    Text("El permiso está desactivado. Actívalo en Ajustes del Sistema › Privacidad y seguridad › Calendarios, en «AlvidiNote», con acceso completo.")
+                    Button("Abrir Ajustes del Sistema") { CalendarStore.openPrivacySettings() }
+                        .buttonStyle(.borderedProminent).tint(Theme.green).controlSize(.large)
+                } else {
+                    Button("Dar acceso a los calendarios") { store.requestAccess() }
+                        .buttonStyle(.borderedProminent).tint(Theme.green).controlSize(.large)
+                }
+                Button("Añadir una cuenta en este Mac…") { CalendarStore.openInternetAccounts() }
             }
+            .frame(maxWidth: 740, alignment: .leading)
+            .padding(.horizontal, 48)
+            .frame(maxWidth: .infinity)
         }
     }
 }
@@ -946,7 +1022,7 @@ struct EventDraft: Identifiable {
     let id = UUID()
     var event: CalEvent
     let isNew: Bool
-    /// Cómo estaba al abrirlo, para saber qué se movió.
+    /// Cómo estaba al abrirlo, para saber qué se cambió.
     let original: CalEvent
 
     init(event: CalEvent, isNew: Bool) {
@@ -964,13 +1040,10 @@ struct EventEditor: View {
     @State private var askSaveScope = false
     @State private var askDeleteScope = false
 
-    /// Dura más de un día: al borrar se puede quitar solo el día pulsado.
-    private var coversSeveralDays: Bool {
-        !Calendar.current.isDate(draft.original.start, inSameDayAs: draft.original.end)
-    }
-
-    /// Es una repetición de una serie que ya existía: hay que preguntar si el cambio es para una o para todas.
-    private var isOccurrence: Bool { !draft.isNew && draft.original.isSeries && draft.original.occurrenceOf != nil }
+    /// Es una repetición de una serie: hay que preguntar si el cambio es para una o para las siguientes también.
+    private var isOccurrence: Bool { !draft.isNew && draft.original.isSeries }
+    /// Los calendarios suscritos o de solo lectura no se pueden cambiar.
+    private var editable: Bool { draft.isNew || (store.tag(draft.original.tag)?.editable ?? true) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -981,36 +1054,27 @@ struct EventEditor: View {
                 Toggle("Todo el día", isOn: $draft.event.allDay)
                 DatePicker("Empieza", selection: $draft.event.start, displayedComponents: draft.event.allDay ? [.date] : [.date, .hourAndMinute])
                 DatePicker("Termina", selection: $draft.event.end, displayedComponents: draft.event.allDay ? [.date] : [.date, .hourAndMinute])
-                LabeledContent("Etiqueta") {
-                    // Las etiquetas se eligen pulsando su pastilla; pulsar otra vez la quita.
-                    VStack(alignment: .leading, spacing: 6) {
-                        if store.tags.isEmpty { Text("Créalas con el botón Etiquetas del calendario").foregroundStyle(.secondary) }
-                        ForEach(store.tags) { t in
-                            let on = draft.event.tag == t.id
-                            HStack(spacing: 6) {
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                Text(t.name).lineLimit(1)
+                Picker("Calendario", selection: $draft.event.tag) {
+                    ForEach(store.accounts, id: \.title) { account in
+                        Section(account.title) {
+                            ForEach(account.tags.filter { $0.editable || $0.id == draft.event.tag }) { t in
+                                Text(t.name).tag(String?.some(t.id))
                             }
-                            .font(.callout.weight(on ? .semibold : .regular))
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(Capsule().fill(EventColor.color(t.color).opacity(on ? 0.85 : 0.25)))
-                            .contentShape(Capsule())
-                            .onTapGesture { draft.event.tag = on ? nil : t.id }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Picker("Aviso", selection: $draft.event.alert) {
                     Text("Sin aviso").tag(Int?.none)
                     Text("A la hora").tag(Int?.some(0))
                     Text("5 minutos antes").tag(Int?.some(5))
+                    Text("10 minutos antes").tag(Int?.some(10))
                     Text("15 minutos antes").tag(Int?.some(15))
                     Text("30 minutos antes").tag(Int?.some(30))
                     Text("1 hora antes").tag(Int?.some(60))
                     Text("1 día antes").tag(Int?.some(1440))
-                }
-                .onChange(of: draft.event.alert) { _, value in
-                    if value != nil { store.requestAlertPermission() }
+                    if let other = draft.original.alert, ![0, 5, 10, 15, 30, 60, 1440].contains(other) {
+                        Text("\(other) minutos antes").tag(Int?.some(other))
+                    }
                 }
                 Picker("Repetir", selection: $draft.event.repeatRule) {
                     Text("No se repite").tag(String?.none)
@@ -1032,27 +1096,25 @@ struct EventEditor: View {
                 TextField("Lugar", text: $draft.event.place)
                 TextField("Notas", text: $draft.event.notes, axis: .vertical).lineLimit(3...6)
             }
+            .disabled(!editable)
+            if !editable {
+                Text("Este calendario es de solo lectura: el evento no se puede cambiar desde aquí.").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
-                if !draft.isNew {
+                if !draft.isNew && editable {
                     Button("Eliminar", role: .destructive) {
-                        if isOccurrence || coversSeveralDays { askDeleteScope = true } else { confirmDelete = true }
+                        if isOccurrence { askDeleteScope = true } else { confirmDelete = true }
                     }
                 }
                 Spacer()
-                Button("Cancelar") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Guardar") {
-                    if isOccurrence {
-                        askSaveScope = true
-                    } else {
-                        var e = draft.event
-                        e.occurrenceOf = nil
-                        e.shownOn = nil
-                        store.save(e)
-                        dismiss()
+                Button(editable ? "Cancelar" : "Cerrar") { dismiss() }.keyboardShortcut(.cancelAction)
+                if editable {
+                    Button("Guardar") {
+                        if isOccurrence { askSaveScope = true } else { save(future: false) }
                     }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent).tint(Theme.green)
                 }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent).tint(Theme.green)
             }
         }
         .padding(20)
@@ -1062,31 +1124,26 @@ struct EventEditor: View {
             draft.event.end = new.addingTimeInterval(max(0, draft.event.end.timeIntervalSince(old)))
         }
         .confirmationDialog("¿Eliminar «\(draft.event.title)»?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Eliminar el evento", role: .destructive) {
-                store.delete(draft.event.id)
-                dismiss()
-            }
+            Button("Eliminar el evento", role: .destructive) { store.delete(draft.original); dismiss() }
         } message: {
-            Text("No se puede deshacer.")
+            Text("Se borra también de tu cuenta (Google, iCloud…) y del iPhone.")
         }
         .confirmationDialog("Este evento se repite", isPresented: $askSaveScope, titleVisibility: .visible) {
-            Button("Solo este evento") { store.save(draft.event, original: draft.original, onlyThis: true); dismiss() }
-            Button("Todos los eventos de la serie") { store.save(draft.event, original: draft.original, onlyThis: false); dismiss() }
+            Button("Solo este evento") { save(future: false) }
+            Button("Este y los siguientes") { save(future: true) }
             Button("Cancelar", role: .cancel) {}
         } message: {
-            Text("¿El cambio es solo para este día o para todas las repeticiones?")
+            Text("¿El cambio es solo para este día o también para las repeticiones que vienen después?")
         }
-        .confirmationDialog("¿Qué quieres eliminar?", isPresented: $askDeleteScope, titleVisibility: .visible) {
-            Button("Solo este día (\(Fecha.dayShort.string(from: draft.original.shownOn ?? draft.original.start)))", role: .destructive) {
-                store.deleteDay(draft.original); dismiss()
-            }
-            Button(draft.original.isSeries ? "Todos los días y repeticiones" : "El evento entero", role: .destructive) {
-                store.delete(draft.original.id); dismiss()
-            }
+        .confirmationDialog("Este evento se repite", isPresented: $askDeleteScope, titleVisibility: .visible) {
+            Button("Eliminar solo este", role: .destructive) { store.delete(draft.original); dismiss() }
+            Button("Eliminar este y los siguientes", role: .destructive) { store.delete(draft.original, future: true); dismiss() }
             Button("Cancelar", role: .cancel) {}
-        } message: {
-            Text("Puedes quitar solo el día que has pulsado, o todo.")
         }
+    }
+
+    private func save(future: Bool) {
+        if store.save(draft.event, original: draft.isNew ? nil : draft.original, future: future) { dismiss() }
     }
 }
 
@@ -1100,32 +1157,64 @@ struct TodayEvents: View {
     @State private var day = Calendar.current.startOfDay(for: Date())
 
     var body: some View {
+        let _ = store.revision
         let today = Calendar.current.startOfDay(for: Date())
         let events = store.events(on: day)
-        HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    if day == today { Text("Hoy").font(.headline).foregroundStyle(.secondary) }
-                    Text(Fecha.capitalized(Fecha.dayLong.string(from: day))).font(day == today ? .callout : .headline)
-                        .foregroundStyle(day == today ? HierarchicalShapeStyle.tertiary : HierarchicalShapeStyle.secondary)
-                    Spacer()
-                    Button("Añadir") { draft = EventDraft(event: store.newEvent(on: day), isNew: true) }.buttonStyle(.borderless)
-                    Button("Ver calendario") { model.route = .calendar }.buttonStyle(.borderless)
+        if !store.hasAccess {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Hoy").font(.headline).foregroundStyle(.secondary)
+                    Text("Para ver aquí tus eventos, AlvidiNote necesita permiso para usar los calendarios de este Mac.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
-                if events.isEmpty {
-                    Text(day == today ? "No tienes nada hoy." : "Nada este día.").foregroundStyle(.tertiary).padding(.vertical, 4)
-                }
-                ForEach(events) { event in
-                    Button { draft = EventDraft(event: event, isNew: false) } label: { EventRow(event: event) }.buttonStyle(.plain)
-                        .eventMenu(event, onEdit: { draft = EventDraft(event: event, isNew: false) })
+                Spacer()
+                if store.wasDenied {
+                    Button("Abrir Ajustes del Sistema") { CalendarStore.openPrivacySettings() }
+                } else {
+                    Button("Dar acceso") { store.requestAccess() }.buttonStyle(.borderedProminent).tint(Theme.green)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            MiniMonth(selected: day) { day = $0 }
-                .frame(width: 230)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+        } else {
+        // Con sitio, la lista y el mes van lado a lado; en una ventana estrecha, el mes baja debajo.
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 24) {
+                column(events, today).frame(minWidth: 300, maxWidth: .infinity, alignment: .leading)
+                mini
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                column(events, today).frame(maxWidth: .infinity, alignment: .leading)
+                mini
+            }
         }
         .sheet(item: $draft) { EventEditor(draft: $0).environmentObject(store) }
+        }
+    }
+
+    private var mini: some View {
+        MiniMonth(selected: day) { day = $0 }
+            .frame(width: 230)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+    }
+
+    private func column(_ events: [CalEvent], _ today: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                if day == today { Text("Hoy").font(.headline).foregroundStyle(.secondary).fixedSize() }
+                Text(Fecha.capitalized(Fecha.dayLong.string(from: day))).font(day == today ? .callout : .headline)
+                    .foregroundStyle(day == today ? HierarchicalShapeStyle.tertiary : HierarchicalShapeStyle.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button("Añadir") { draft = EventDraft(event: store.newEvent(on: day), isNew: true) }.buttonStyle(.borderless).fixedSize()
+                Button("Ver calendario") { model.route = .calendar }.buttonStyle(.borderless).fixedSize()
+            }
+            if events.isEmpty {
+                Text(day == today ? "No tienes nada hoy." : "Nada este día.").foregroundStyle(.tertiary).padding(.vertical, 4)
+            }
+            ForEach(events) { event in
+                Button { draft = EventDraft(event: event, isNew: false) } label: { EventRow(event: event) }.buttonStyle(.plain)
+                    .eventMenu(event, onEdit: { draft = EventDraft(event: event, isNew: false) })
+            }
+        }
     }
 }

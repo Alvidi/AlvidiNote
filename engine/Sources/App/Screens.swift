@@ -5,8 +5,117 @@ import AppKit
 
 struct HomeScreen: View {
     @EnvironmentObject var model: AppModel
-    var body: some View {
+    @EnvironmentObject var links: LinkStore
+    @EnvironmentObject var market: MarketStore
+    @AppStorage("inicioOrden") private var orderRaw = ""
+    @AppStorage("inicioEncogidos") private var collapsedRaw = ""
+    @AppStorage("inicioAncho") private var wide = false
+
+    private static let all = ["hoy", "enlaces", "inversiones", "paginas", "recientes"]
+    private static let titles: [String: (String, String)] = [
+        "hoy": ("Calendario", "calendar"), "enlaces": ("Enlaces", "link"),
+        "inversiones": ("Inversiones", "chart.line.uptrend.xyaxis"),
+        "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
+    ]
+
+    private var order: [String] {
+        let saved = orderRaw.split(separator: ",").map(String.init).filter { Self.all.contains($0) }
+        return saved + Self.all.filter { !saved.contains($0) }
+    }
+    private var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
+
+    /// Hay bloques que solo salen si tienen algo que enseñar.
+    private func isAvailable(_ id: String) -> Bool {
+        switch id {
+        case "enlaces": return !links.links.isEmpty
+        case "inversiones": return !market.data.watch.isEmpty
+        case "paginas": return !model.sidebarChildren(of: nil).isEmpty
+        default: return true
+        }
+    }
+
+    private func toggle(_ id: String) {
+        var set = collapsed
+        if set.contains(id) { set.remove(id) } else { set.insert(id) }
+        collapsedRaw = set.sorted().joined(separator: ",")
+    }
+
+    @State private var dragId: String?
+    @State private var dragOffset: CGFloat = 0
+    /// Lo que ya se ha «gastado» del arrastre al cambiar de sitio con otros bloques.
+    @State private var dragBase: CGFloat = 0
+    @State private var heights: [String: CGFloat] = [:]
+    private static let gap: CGFloat = 16
+
+    /// Mientras se arrastra un bloque: cuando pasa de la mitad del vecino, se cambian de sitio.
+    private func dragChanged(_ id: String, _ translation: CGFloat, within shown: [String]) {
+        if dragId != id { dragId = id; dragBase = 0 }
+        var offset = translation + dragBase
+        if let at = shown.firstIndex(of: id) {
+            if offset > 0, at + 1 < shown.count {
+                let below = heights[shown[at + 1]] ?? 80
+                if offset > below / 2 + Self.gap { swap(id, shown[at + 1]); dragBase -= below + Self.gap; offset -= below + Self.gap }
+            } else if offset < 0, at > 0 {
+                let above = heights[shown[at - 1]] ?? 80
+                if -offset > above / 2 + Self.gap { swap(id, shown[at - 1]); dragBase += above + Self.gap; offset += above + Self.gap }
+            }
+        }
+        dragOffset = offset
+    }
+
+    private func swap(_ a: String, _ b: String) {
+        var full = order
+        guard let i = full.firstIndex(of: a), let j = full.firstIndex(of: b) else { return }
+        full.swapAt(i, j)
+        withAnimation(.easeInOut(duration: 0.2)) { orderRaw = full.joined(separator: ",") }
+    }
+
+    @ViewBuilder
+    private func block(_ id: String) -> some View {
+        switch id {
+        case "hoy": TodayEvents().homeBlock()
+        case "enlaces": HomeLinks()
+        case "inversiones": HomeMarkets()
+        case "paginas":
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Tus páginas").font(.headline).foregroundStyle(.secondary)
+                FolderGrid(roots: model.sidebarChildren(of: nil))
+            }
+            .homeBlock()
+        default: recentBlock
+        }
+    }
+
+    private var recentBlock: some View {
         let recent = model.pages.filter { !model.isHidden($0.id) }.sorted { $0.updated > $1.updated }.prefix(8)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Editado hace poco").font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
+            if recent.isEmpty {
+                Text("Crea tu primera página para empezar.").foregroundStyle(.tertiary)
+            }
+            ForEach(Array(recent.enumerated()), id: \.element.id) { index, p in
+                if index > 0 { Divider() }
+                Button { model.route = .page(p.id) } label: {
+                    HStack(spacing: 12) {
+                        PageIcon(meta: p, size: 16)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(p.displayTitle)
+                            let path = model.path(of: p.id).map(\.displayTitle).joined(separator: " › ")
+                            if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
+                        }
+                        Spacer()
+                        Text(relativeDate(p.updated)).font(.caption).foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .homeBlock()
+    }
+
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
@@ -15,64 +124,110 @@ struct HomeScreen: View {
                 }
                 .padding(.top, 48)
                 Text("Todo lo que escribes aquí se guarda solo en este Mac.").foregroundStyle(.secondary).padding(.top, 4)
+                // Lo que se puede crear dentro de Páginas.
                 HStack {
                     Button { model.createPage() } label: { Label("Nueva página", systemImage: "doc.badge.plus") }
-                        .buttonStyle(.borderedProminent).tint(Theme.green)
-                    Button { model.createPage(database: true) } label: { Label("Nueva base de datos", systemImage: "tablecells") }
-                    Button { model.createPage(budget: true) } label: { Label("Contabilidad", systemImage: "eurosign.circle") }
+                        .buttonStyle(.borderedProminent).tint(Theme.green).fixedSize()
+                    Button { model.createPage(database: true) } label: { Label("Nueva base de datos", systemImage: "tablecells") }.fixedSize()
+                    Button { model.createPage(budget: true) } label: { Label("Nuevas cuentas", systemImage: "eurosign.circle") }.fixedSize()
                 }
                 .controlSize(.large)
                 .padding(.vertical, 24)
 
-                // Cada apartado va en su propio bloque.
+                // Cada apartado va en su propio bloque. El orden y cuáles están encogidos los decide el usuario.
                 VStack(alignment: .leading, spacing: 16) {
-                    TodayEvents().homeBlock()
-                    HomeLinks()
-
-                    let roots = model.sidebarChildren(of: nil)
-                    if !roots.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Tus páginas").font(.headline).foregroundStyle(.secondary)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
-                                ForEach(roots) { FolderCard(page: $0) }
-                            }
+                    let shown = order.filter(isAvailable)
+                    ForEach(shown, id: \.self) { id in
+                        HomeItem(title: Self.titles[id]?.0 ?? id, symbol: Self.titles[id]?.1 ?? "square",
+                                 collapsed: collapsed.contains(id), onToggle: { toggle(id) }) {
+                            block(id)
                         }
-                        .homeBlock()
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: HomeHeights.self, value: [id: geo.size.height])
+                        })
+                        // Se coge el bloque por cualquier hueco libre y se arrastra arriba o abajo.
+                        .offset(y: dragId == id ? dragOffset : 0)
+                        .scaleEffect(dragId == id ? 1.01 : 1)
+                        .shadow(color: .black.opacity(dragId == id ? 0.35 : 0), radius: 14, y: 6)
+                        .zIndex(dragId == id ? 1 : 0)
+                        .transaction { if dragId == id { $0.animation = nil } }
+                        .gesture(DragGesture(minimumDistance: 10)
+                            .onChanged { value in dragChanged(id, value.translation.height, within: shown) }
+                            .onEnded { _ in
+                                withAnimation(.easeOut(duration: 0.18)) { dragOffset = 0 }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { dragId = nil; dragBase = 0 }
+                            })
                     }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Editado hace poco").font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
-                        if recent.isEmpty {
-                            Text("Crea tu primera página para empezar.").foregroundStyle(.tertiary)
-                        }
-                        ForEach(Array(recent.enumerated()), id: \.element.id) { index, p in
-                            if index > 0 { Divider() }
-                            Button { model.route = .page(p.id) } label: {
-                                HStack(spacing: 12) {
-                                    PageIcon(meta: p, size: 16)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(p.displayTitle)
-                                        let path = model.path(of: p.id).map(\.displayTitle).joined(separator: " › ")
-                                        if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
-                                    }
-                                    Spacer()
-                                    Text(relativeDate(p.updated)).font(.caption).foregroundStyle(.tertiary)
-                                }
-                                .padding(.vertical, 7)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .homeBlock()
                 }
+                .onPreferenceChange(HomeHeights.self) { heights = $0 }
                 .padding(.bottom, 40)
             }
-            .frame(maxWidth: 740, alignment: .leading)
+            .frame(maxWidth: wide ? .infinity : 740, alignment: .leading)
             .padding(.horizontal, 48)
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Inicio")
+        .toolbar { ToolbarItem { WidthButton(wide: $wide) } }
+    }
+}
+
+/// Envuelve un bloque de Inicio: al pasar el ratón salen los botones para subirlo, bajarlo o encogerlo.
+/// Encogido, se queda en una tira con su nombre.
+private struct HomeItem<Content: View>: View {
+    let title: String
+    let symbol: String
+    let collapsed: Bool
+    let onToggle: () -> Void
+    @ViewBuilder var content: () -> Content
+    @State private var hover = false
+
+    var body: some View {
+        Group {
+            if collapsed {
+                Button(action: onToggle) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        Image(systemName: symbol)
+                        Text(title).font(.headline)
+                        Spacer()
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Mostrar \(title)")
+            } else {
+                content()
+            }
+        }
+        // Un único botón, arriba a la derecha y solo al pasar el ratón: encoger el bloque.
+        .overlay(alignment: .topTrailing) {
+            if !collapsed {
+                Button(action: onToggle) {
+                    Image(systemName: "minus").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 20).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+                .overlay(Circle().stroke(Color.primary.opacity(0.18)))
+                .offset(x: 7, y: -7)
+                .opacity(hover ? 1 : 0)
+                .allowsHitTesting(hover)
+                .help("Encoger \(title)")
+            }
+        }
+        .onHover { hover = $0 }
+    }
+}
+
+private struct HomeHeights: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
@@ -84,6 +239,77 @@ extension View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09)))
+    }
+}
+
+private struct CardFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// Las páginas de la raíz como carpetas. Se reordenan arrastrándolas.
+struct FolderGrid: View {
+    let roots: [PageMeta]
+    @EnvironmentObject var model: AppModel
+    @State private var frames: [String: CGRect] = [:]
+    @State private var dragId: String?
+    @State private var dragPoint: CGPoint = .zero
+    @State private var target: SidebarDrop?
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+            ForEach(roots) { page in
+                FolderCard(page: page)
+                    .opacity(dragId == page.id ? 0.35 : 1)
+                    .overlay(alignment: .leading) {
+                        if target == SidebarDrop(id: page.id, zone: .before) { Capsule().fill(Theme.green).frame(width: 3).offset(x: -7) }
+                    }
+                    .overlay(alignment: .trailing) {
+                        if target == SidebarDrop(id: page.id, zone: .after) { Capsule().fill(Theme.green).frame(width: 3).offset(x: 7) }
+                    }
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: CardFrames.self, value: [page.id: geo.frame(in: .named("carpetas"))])
+                    })
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 6, coordinateSpace: .named("carpetas"))
+                            .onChanged { value in
+                                dragId = page.id
+                                dragPoint = value.location
+                                if let hit = frames.first(where: { $0.value.insetBy(dx: -6, dy: -6).contains(value.location) }), hit.key != page.id {
+                                    target = SidebarDrop(id: hit.key, zone: value.location.x < hit.value.midX ? .before : .after)
+                                } else {
+                                    target = nil
+                                }
+                            }
+                            .onEnded { _ in
+                                if let target {
+                                    withAnimation(.easeOut(duration: 0.18)) { model.place(page.id, relativeTo: target.id, zone: target.zone) }
+                                }
+                                dragId = nil
+                                target = nil
+                            }
+                    )
+            }
+        }
+        .coordinateSpace(name: "carpetas")
+        .onPreferenceChange(CardFrames.self) { frames = $0 }
+        .overlay(alignment: .topLeading) {
+            if let id = dragId, let page = model.byId[id] {
+                HStack(spacing: 6) {
+                    PageIcon(meta: page, size: 15)
+                    Text(page.displayTitle).fontWeight(.semibold).lineLimit(1)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color(nsColor: .windowBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.green.opacity(0.7)))
+                .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+                .fixedSize()
+                .offset(x: dragPoint.x + 10, y: dragPoint.y - 14)
+                .allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -305,7 +531,7 @@ struct HistorySheet: View {
                         if let sel = selected, let page = try? model.store?.version(pageId, sel) {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text((page.meta.icon.map { $0 + " " } ?? "") + page.meta.displayTitle).font(.title2.bold())
+                                    Text((page.meta.emoji.map { $0 + " " } ?? "") + page.meta.displayTitle).font(.title2.bold())
                                     Text(page.content.isEmpty ? "(vacía)" : page.content).textSelection(.enabled)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)

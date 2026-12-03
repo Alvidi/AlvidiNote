@@ -10,6 +10,9 @@ struct MarkdownEditor: NSViewRepresentable {
     var resolveImage: (String) -> URL?
     var saveImage: (Data, String) -> String?
     var onInsertBlock: ((EmbedKind, Int) -> Void)? = nil
+    var onMoveOut: ((String, Int) -> Void)? = nil
+    /// Con la página bloqueada el texto se puede leer y seleccionar, pero no cambiar.
+    var editable = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -19,7 +22,9 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.resolveImage = resolveImage
         tv.saveImage = saveImage
         tv.onInsertBlock = onInsertBlock
+        tv.onMoveOut = onMoveOut
         tv.setMarkdown(text)
+        tv.isEditable = editable
         context.coordinator.lastToken = reloadToken
         return tv
     }
@@ -29,6 +34,8 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.resolveImage = resolveImage
         tv.saveImage = saveImage
         tv.onInsertBlock = onInsertBlock
+        tv.onMoveOut = onMoveOut
+        if tv.isEditable != editable { tv.isEditable = editable }
         if context.coordinator.lastToken != reloadToken {
             context.coordinator.lastToken = reloadToken
             if tv.string != text { tv.setMarkdown(text) }
@@ -57,6 +64,8 @@ final class MarkdownTextView: NSTextView {
     var resolveImage: ((String) -> URL?)?
     var saveImage: ((Data, String) -> String?)?
     var onInsertBlock: ((EmbedKind, Int) -> Void)?
+    /// Una línea arrastrada fuera de este trozo de texto: (la línea, -1 hacia arriba / 1 hacia abajo).
+    var onMoveOut: ((String, Int) -> Void)?
     private var imageCache: [String: NSImage] = [:]
     private var images: [(range: NSRange, url: URL, size: CGSize)] = []
     private var checkboxes: [(range: NSRange, checked: Bool)] = []
@@ -66,9 +75,13 @@ final class MarkdownTextView: NSTextView {
     private var focused = false
     private let hider = GlyphHider()
 
+    /// Con «defaults write com.alvidinote.app depurar -bool YES» se apuntan los clics en build/app.log.
+    static let debug = UserDefaults.standard.bool(forKey: "depurar")
     static let bodySize: CGFloat = 15
-    /// Margen izquierdo donde aparece el asa ⋮⋮ de cada línea.
-    static let gutter: CGFloat = 28
+    /// Margen izquierdo donde aparecen el «+» y el asa ⋮⋮ de cada línea.
+    static let gutter: CGFloat = 46
+    /// Hasta aquí llega el «+»; a su derecha está el asa.
+    private static let plusEdge: CGFloat = 23
 
     static func make() -> MarkdownTextView {
         let storage = NSTextStorage()
@@ -105,6 +118,7 @@ final class MarkdownTextView: NSTextView {
     func setMarkdown(_ md: String) {
         let sel = selectedRange()
         string = md
+        cachedLength = -1
         restyle()
         setSelectedRange(NSRange(location: min(sel.location, (md as NSString).length), length: 0))
         undoManager?.removeAllActions()
@@ -117,7 +131,9 @@ final class MarkdownTextView: NSTextView {
         let width = max(200, (textContainer?.size.width ?? 680))
         let ns = string as NSString
         activeLine = focused ? ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0)) : nil
+        lastInlineKey = inlineKey()
         let result = MarkdownStyler.apply(storage, maxImageWidth: min(width, 620), activeLine: activeLine,
+                                          selection: focused ? selectedRange() : nil,
                                           loadImage: { [weak self] path in self?.image(for: path) })
         images = result.images
         checkboxes = result.checkboxes
@@ -134,16 +150,156 @@ final class MarkdownTextView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
+        if ok, FormatBar.shared.owner === self { FormatBar.shared.hide() }
         if ok { focused = false; DispatchQueue.main.async { [weak self] in self?.restyle() } }
         return ok
     }
 
+    private var lastInlineKey = ""
+    private var lastCaret = 0
+
+    /// Qué trozos con formato (negrita, enlace…) toca ahora el cursor: si cambia, hay que volver a dibujar.
+    private func inlineKey() -> String {
+        let ns = string as NSString
+        let sel = selectedRange()
+        guard focused, sel.location <= ns.length else { return "" }
+        let line = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+        var key = ""
+        for rx in [MarkdownStyler.code, MarkdownStyler.bold, MarkdownStyler.italic, MarkdownStyler.strike, MarkdownStyler.link] {
+            for m in rx.matches(in: string, range: line) where sel.location <= NSMaxRange(m.range) && NSMaxRange(sel) >= m.range.location {
+                key += "\(m.range.location),\(m.range.length);"
+            }
+        }
+        return key
+    }
+
+    private static let hiddenPrefix = try! NSRegularExpression(pattern: #"^(\s*)(#{1,6} |[-*+] \[[ xX]\] |[-*+] |> )"#)
+
+    /// El símbolo de bloque escondido al principio de la línea donde cae `location` («# », «- », «> »…).
+    private func prefixZone(at location: Int) -> NSRange? {
+        let ns = string as NSString
+        guard location <= ns.length else { return nil }
+        let lineRange = ns.lineRange(for: NSRange(location: location, length: 0))
+        let line = ns.substring(with: lineRange)
+        guard let m = Self.hiddenPrefix.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) else { return nil }
+        return NSRange(location: lineRange.location + m.range(at: 2).location, length: m.range(at: 2).length)
+    }
+
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        var ranges = ranges
+        // El cursor no se mete dentro de un símbolo escondido: salta al texto o a la línea de arriba.
+        if !stillSelecting, ranges.count == 1, let r = ranges.first?.rangeValue, r.length == 0,
+           let zone = prefixZone(at: r.location), r.location >= zone.location, r.location < NSMaxRange(zone) {
+            let lineStart = (string as NSString).lineRange(for: NSRange(location: r.location, length: 0)).location
+            let goingLeft = lastCaret == NSMaxRange(zone) && lineStart > 0 && zone.location == lineStart
+            ranges = [NSValue(range: NSRange(location: goingLeft ? lineStart - 1 : NSMaxRange(zone), length: 0))]
+        }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        guard focused, !stillSelecting else { return }
+        guard !stillSelecting else { return }
+        lastCaret = selectedRange().location
+        updateFormatBar()
+        guard focused else { return }
         let ns = string as NSString
         let line = ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0))
-        if line != activeLine { DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if line != activeLine || inlineKey() != lastInlineKey { DispatchQueue.main.async { [weak self] in self?.restyle() } }
+    }
+
+    /// Borrar al principio de un título, una lista o una cita lo convierte en texto normal.
+    override func deleteBackward(_ sender: Any?) {
+        let sel = selectedRange()
+        if sel.length == 0, let zone = prefixZone(at: sel.location), sel.location == NSMaxRange(zone) {
+            if shouldChangeText(in: zone, replacementString: "") {
+                textStorage?.replaceCharacters(in: zone, with: "")
+                didChangeText()
+            }
+            return
+        }
+        super.deleteBackward(sender)
+    }
+
+    // MARK: Barra de formato al seleccionar texto
+
+    private func updateFormatBar() {
+        let sel = selectedRange()
+        guard focused, isEditable, sel.length > 0, let window, window.firstResponder === self else {
+            if FormatBar.shared.owner === self { FormatBar.shared.hide() }
+            return
+        }
+        FormatBar.shared.show(for: self, at: firstRect(forCharacterRange: sel, actualRange: nil))
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, FormatBar.shared.owner === self { FormatBar.shared.hide() }
+        if newWindow == nil, let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+    }
+
+    // Los clics en el margen (el «+» y la flecha) se recogen aquí directamente: por el camino normal
+    // no llegaban a esta vista, y por eso ni el «+» ni arrastrar la flecha hacían nada.
+    private var clickMonitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+        guard window != nil else { return }
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window, window.attachedSheet == nil,
+                  self.isEditable, !self.isHiddenOrHasHiddenAncestor else { return event }
+            let p = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(p), self.visibleRect.contains(p), p.x >= 0, p.x < Self.gutter - 2,
+                  let line = self.lineIndex(atPoint: p) else { return event }
+            self.gutterClick(event, at: p, line: line)
+            return nil
+        }
+    }
+
+    private func gutterClick(_ event: NSEvent, at p: NSPoint, line: Int) {
+        if Self.debug { FileHandle.standardError.write(Data("DEPURAR margen x=\(Int(p.x)) y=\(Int(p.y)) linea=\(line) bounds=\(bounds) frame=\(frame) visible=\(visibleRect)\n".utf8)) }
+        if p.x < Self.plusEdge {
+            _ = window?.nextEvent(matching: [.leftMouseUp])
+            addLineBelow(line)
+        } else {
+            handleMouseDown(event, line: line)
+        }
+    }
+
+    /// Lo que hace cada botón de la barra.
+    func applyFormat(_ kind: FormatBar.Kind) {
+        switch kind {
+        case .bold: wrap("**")
+        case .italic: wrap("*")
+        case .strike: wrap("~~")
+        case .code: wrap("`")
+        case .h1: setBlockPrefix("# ")
+        case .h2: setBlockPrefix("## ")
+        case .h3: setBlockPrefix("### ")
+        case .text: setBlockPrefix("")
+        case .list: setBlockPrefix("- ")
+        case .task: setBlockPrefix("- [ ] ")
+        case .quote: setBlockPrefix("> ")
+        }
+    }
+
+    /// Convierte todas las líneas de la selección en título, lista, cita o texto.
+    private func setBlockPrefix(_ prefix: String) {
+        let ns = string as NSString
+        let sel = selectedRange()
+        let range = ns.lineRange(for: sel)
+        var block = ns.substring(with: range)
+        let endsWithNewline = block.hasSuffix("\n")
+        if endsWithNewline { block.removeLast() }
+        let changed = block.components(separatedBy: "\n").map { line -> String in
+            let l = line as NSString
+            let m = Self.blockPrefix.firstMatch(in: line, range: NSRange(location: 0, length: l.length))
+            let indent = m.map { l.substring(with: $0.range(at: 1)) } ?? ""
+            let rest = l.substring(from: m?.range.length ?? 0)
+            return rest.trimmingCharacters(in: .whitespaces).isEmpty && prefix.isEmpty ? line : indent + prefix + rest
+        }.joined(separator: "\n") + (endsWithNewline ? "\n" : "")
+        guard shouldChangeText(in: range, replacementString: changed) else { return }
+        textStorage?.replaceCharacters(in: range, with: changed)
+        didChangeText()
+        let length = (changed as NSString).length - (endsWithNewline ? 1 : 0)
+        setSelectedRange(NSRange(location: range.location, length: length))
     }
 
     private func image(for path: String) -> (NSImage, URL)? {
@@ -173,7 +329,26 @@ final class MarkdownTextView: NSTextView {
         }
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
+        // Si esto era solo un tanteo con otro ancho, al terminar se vuelve al ancho real de la vista;
+        // si no, el texto se quedaba estrecho, en una columna.
+        if bounds.width >= 160, abs(bounds.width - width) > 0.5 {
+            DispatchQueue.main.async { [weak self] in self?.syncContainerToBounds() }
+        }
         return max(30, ceil(used + textContainerInset.height * 2 + 4))
+    }
+
+    private func syncContainerToBounds() {
+        guard let tc = textContainer, bounds.width >= 160 else { return }
+        let target = containerWidth(forViewWidth: bounds.width)
+        if abs(tc.size.width - target) > 0.5 {
+            tc.size = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
+            needsDisplay = true
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncContainerToBounds()
     }
 
     /// El texto siempre ocupa el ancho real de la vista, aunque antes se haya medido con otro.
@@ -225,7 +400,38 @@ final class MarkdownTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         // Asa ⋮⋮ de la línea bajo el ratón y línea de destino al arrastrar
-        if let h = hoverLine, let r = handleRect(h) { drawHandle(r) }
+        // Color de fondo de las líneas que lo llevan
+        if let lm = layoutManager, let tc = textContainer {
+            let length = (string as NSString).length
+            for (r, name) in decor.tints where r.location < length && NSMaxRange(r) <= length {
+                let g = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+                let box = lm.boundingRect(forGlyphRange: g, in: tc)
+                NSColor(SimpleTable.tint(name)).withAlphaComponent(0.2).setFill()
+                NSBezierPath(roundedRect: NSRect(x: textContainerInset.width - 5, y: box.minY + textContainerInset.height,
+                                                 width: bounds.width - textContainerInset.width * 2 + 10, height: max(box.height - 2, 8)),
+                             xRadius: 4, yRadius: 4).fill()
+            }
+        }
+        // Bloques de código: una caja, como en Notion
+        if let lm = layoutManager, let tc = textContainer {
+            let length = (string as NSString).length
+            for r in decor.codeBlocks where r.length > 0 && NSMaxRange(r) <= length {
+                let g = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+                let box = lm.boundingRect(forGlyphRange: g, in: tc)
+                let rect = NSRect(x: textContainerInset.width, y: box.minY + textContainerInset.height + 10,
+                                  width: bounds.width - textContainerInset.width * 2, height: max(box.height - 10 - 14, 20))
+                let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+                NSColor.labelColor.withAlphaComponent(0.055).setFill()
+                path.fill()
+                NSColor.labelColor.withAlphaComponent(0.09).setStroke()
+                path.lineWidth = 1
+                path.stroke()
+            }
+        }
+        if isEditable, let h = hoverLine, let r = handleRect(h) {
+            drawHandle(r)
+            drawPlus(NSRect(x: 4, y: r.minY, width: 18, height: r.height))
+        }
         if let b = dropBoundary {
             let y: CGFloat
             if let r = rectForLine(b) { y = r.minY } else if let r = rectForLine(lines.count - 1) { y = r.maxY } else { y = 0 }
@@ -286,21 +492,47 @@ final class MarkdownTextView: NSTextView {
 
     // MARK: Asa ⋮⋮ para mover, borrar y convertir líneas (como en Notion)
 
-    private var hoverLine: Int? { didSet { if hoverLine != oldValue { needsDisplay = true } } }
+    private var hoverLine: Int? {
+        didSet { if hoverLine != oldValue { setNeedsDisplay(NSRect(x: 0, y: 0, width: Self.gutter, height: bounds.height)) } }
+    }
     private var dropBoundary: Int? { didSet { if dropBoundary != oldValue { needsDisplay = true } } }
 
-    private var lines: [String] { string.components(separatedBy: "\n") }
+    // Las líneas del texto y dónde empieza cada una se calculan una vez por cambio, no en cada movimiento del ratón.
+    private var cachedLines: [String] = []
+    private var cachedStarts: [Int] = []
+    private var cachedLength = -1
+
+    private func refreshLineCache() {
+        let length = textStorage?.length ?? 0
+        guard length != cachedLength || cachedLines.isEmpty else { return }
+        cachedLength = length
+        cachedLines = string.components(separatedBy: "\n")
+        cachedStarts = []
+        cachedStarts.reserveCapacity(cachedLines.count)
+        var loc = 0
+        for l in cachedLines { cachedStarts.append(loc); loc += (l as NSString).length + 1 }
+    }
+
+    override func didChangeText() {
+        cachedLength = -1
+        super.didChangeText()
+    }
+
+    private var lines: [String] { refreshLineCache(); return cachedLines }
 
     private func lineStart(_ index: Int) -> Int {
-        var loc = 0
-        for (i, l) in lines.enumerated() { if i == index { return loc }; loc += (l as NSString).length + 1 }
-        return (string as NSString).length
+        refreshLineCache()
+        return index >= 0 && index < cachedStarts.count ? cachedStarts[index] : (textStorage?.length ?? 0)
     }
 
     private func lineIndex(at charIndex: Int) -> Int {
-        let ns = string as NSString
-        let upto = ns.substring(to: min(max(0, charIndex), ns.length))
-        return upto.reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+        refreshLineCache()
+        var lo = 0, hi = max(0, cachedStarts.count - 1)
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if cachedStarts[mid] <= charIndex { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
     }
 
     /// Rectángulo (en coordenadas de la vista) de la primera línea visual de una línea del texto.
@@ -319,17 +551,37 @@ final class MarkdownTextView: NSTextView {
         return r
     }
 
+    /// La línea del texto que hay a la altura del puntero (se busca por altura, no por la letra que haya debajo).
     private func lineIndex(atPoint p: NSPoint) -> Int? {
-        guard let lm = layoutManager, let tc = textContainer, !string.isEmpty else { return lines.isEmpty ? nil : 0 }
-        let local = NSPoint(x: max(0, p.x - textContainerInset.width) + 1, y: p.y - textContainerInset.height)
-        let idx = lm.characterIndex(for: local, in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
-        return lineIndex(at: idx)
+        let count = lines.count
+        guard count > 0 else { return nil }
+        var lo = 0, hi = count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if let r = rectForLine(mid), r.minY <= p.y { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
     }
 
     private func handleRect(_ index: Int) -> NSRect? {
         guard let r = rectForLine(index) else { return nil }
-        let h = min(r.height, 24)
-        return NSRect(x: 4, y: r.minY + (min(r.height, 30) - h) / 2, width: 18, height: h)
+        var mid = r.minY + min(r.height, 30) / 2
+        // Se centra en la letra de la primera línea, no en la caja del párrafo (que incluye el espacio de arriba).
+        let start = lineStart(index)
+        if let lm = layoutManager, let storage = textStorage, start < storage.length {
+            let g = lm.glyphIndexForCharacter(at: start)
+            let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+            // La letra de referencia es la primera visible (el símbolo escondido del principio es diminuto).
+            let visible = min(prefixZone(at: start).map { NSMaxRange($0) } ?? start, storage.length - 1)
+            let font = (storage.attribute(.font, at: max(start, visible), effectiveRange: nil) as? NSFont) ?? MarkdownStyler.bodyFont
+            let baseline = frag.minY + lm.location(forGlyphAt: g).y + textContainerInset.height
+            mid = baseline - font.capHeight / 2
+            // En una línea vacía no hay letra con la que cuadrar: se centra con el cursor.
+            if index < lines.count, lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
+                mid = r.minY + max(8, (r.height - MarkdownStyler.paragraph.paragraphSpacing) / 2)
+            }
+        }
+        return NSRect(x: Self.plusEdge + 1, y: mid - 11, width: 18, height: 22)
     }
 
     override func updateTrackingAreas() {
@@ -351,24 +603,55 @@ final class MarkdownTextView: NSTextView {
         if dropBoundary == nil { hoverLine = nil }
     }
 
+    /// El indicador de la línea: una flechita que apunta al párrafo. Clic: menú. Arrastrar: mover.
     private func drawHandle(_ r: NSRect) {
-        NSColor.tertiaryLabelColor.setFill()
-        let d: CGFloat = 3
-        for row in 0..<3 {
-            for col in 0..<2 {
-                let x = r.midX - 3.5 + CGFloat(col) * 5
-                let y = r.midY - 6 + CGFloat(row) * 5
-                NSBezierPath(ovalIn: NSRect(x: x, y: y, width: d, height: d)).fill()
-            }
-        }
+        Theme.greenNS.withAlphaComponent(0.85).setFill()
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: r.midX - 3.5, y: r.midY - 5.5))
+        path.line(to: NSPoint(x: r.midX + 4.5, y: r.midY))
+        path.line(to: NSPoint(x: r.midX - 3.5, y: r.midY + 5.5))
+        path.close()
+        path.lineJoinStyle = .round
+        path.lineWidth = 2
+        Theme.greenNS.withAlphaComponent(0.85).setStroke()
+        path.stroke()
+        path.fill()
+    }
+
+    private func drawPlus(_ r: NSRect) {
+        NSColor.tertiaryLabelColor.setStroke()
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: r.midX - 5, y: r.midY)); path.line(to: NSPoint(x: r.midX + 5, y: r.midY))
+        path.move(to: NSPoint(x: r.midX, y: r.midY - 5)); path.line(to: NSPoint(x: r.midX, y: r.midY + 5))
+        path.lineWidth = 1.6
+        path.lineCapStyle = .round
+        path.stroke()
+    }
+
+    private var slashPicked = false
+
+    /// El «+» de una línea: abre una línea vacía justo debajo y deja el cursor en ella.
+    /// Ahí se escribe sin más, o se pulsa «/» para elegir qué poner.
+    private func addLineBelow(_ line: Int) {
+        window?.makeFirstResponder(self)
+        var ls = lines
+        guard ls.indices.contains(line) else { return }
+        // Si la línea ya está vacía, se usa esa misma.
+        let target = ls[line].trimmingCharacters(in: .whitespaces).isEmpty ? line : line + 1
+        if target != line { ls.insert("", at: target) }
+        replaceAll(ls, caretLine: target)
+        setSelectedRange(NSRange(location: lineStart(target), length: 0))
+        scrollRangeToVisible(selectedRange())
     }
 
     /// Clic en el asa: menú. Arrastrar el asa: mover la línea.
     private func handleMouseDown(_ event: NSEvent, line: Int) {
         let start = convert(event.locationInWindow, from: nil)
         var dragging = false
+        var last = start
         while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             let p = convert(ev.locationInWindow, from: nil)
+            last = p
             if ev.type == .leftMouseUp { break }
             if !dragging && hypot(p.x - start.x, p.y - start.y) > 3 { dragging = true; NSCursor.closedHand.set() }
             if dragging {
@@ -378,7 +661,19 @@ final class MarkdownTextView: NSTextView {
                 autoscroll(with: ev)
             }
         }
+        if Self.debug { FileHandle.standardError.write(Data("DEPURAR fin arrastre=\(dragging) linea=\(line) destino=\(String(describing: dropBoundary)) lineas=\(lines.count)\n".utf8)) }
         NSCursor.arrow.set()
+        // Soltada por encima o por debajo de este trozo de texto: la línea cruza la tabla (o el bloque que haya) y sigue al otro lado.
+        if dragging, let out = onMoveOut, last.y < -4 || last.y > bounds.height + 4, lines.indices.contains(line) {
+            dropBoundary = nil
+            var ls = lines
+            let text = ls.remove(at: line)
+            if ls.isEmpty { ls = [""] }
+            let direction = last.y < 0 ? -1 : 1
+            replaceAll(ls, caretLine: max(0, min(line, ls.count - 1)))
+            DispatchQueue.main.async { out(text, direction) }
+            return
+        }
         if dragging, let b = dropBoundary {
             dropBoundary = nil
             moveLine(line, toBoundary: b)
@@ -430,6 +725,13 @@ final class MarkdownTextView: NSTextView {
         for (i, b) in Self.turnInto.enumerated() { add(b.0, b.1, #selector(lineTurn(_:)), tag: i, to: sub) }
         turn.submenu = sub
         menu.addItem(turn)
+        let color = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
+        color.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: nil)
+        let colors = NSMenu()
+        add("Sin color", "circle.slash", #selector(lineColor(_:)), tag: -1, to: colors)
+        for (i, c) in SimpleTable.palette.enumerated() { add(c.1, "circle.fill", #selector(lineColor(_:)), tag: i, to: colors) }
+        color.submenu = colors
+        menu.addItem(color)
         menu.popUp(positioning: nil, at: NSPoint(x: p.x, y: p.y + 6), in: self)
     }
 
@@ -453,6 +755,16 @@ final class MarkdownTextView: NSTextView {
         guard ls.indices.contains(menuLine) else { return }
         ls.insert(ls[menuLine], at: menuLine + 1)
         replaceAll(ls, caretLine: menuLine + 1)
+    }
+    @objc private func lineColor(_ s: NSMenuItem) {
+        var ls = lines
+        guard ls.indices.contains(menuLine) else { return }
+        var l = ls[menuLine]
+        let ns = l as NSString
+        if let m = MarkdownStyler.tint.firstMatch(in: l, range: NSRange(location: 0, length: ns.length)) { l = ns.substring(to: m.range.location) }
+        if s.tag >= 0, s.tag < SimpleTable.palette.count { l += " {\(SimpleTable.palette[s.tag].0)}" }
+        ls[menuLine] = l
+        replaceAll(ls, caretLine: min(menuLine + 1, ls.count - 1))
     }
     @objc private func lineUp(_ s: Any?) { if menuLine > 0 { moveLine(menuLine, toBoundary: menuLine - 1) } }
     @objc private func lineDown(_ s: Any?) { if menuLine < lines.count - 1 { moveLine(menuLine, toBoundary: menuLine + 2) } }
@@ -481,6 +793,7 @@ final class MarkdownTextView: NSTextView {
 
     // MARK: Scroll: el editor no se desplaza solo, lo hace la página
     override func scrollWheel(with event: NSEvent) {
+        if FormatBar.shared.owner === self { FormatBar.shared.hide() }
         if let sv = enclosingScrollView { sv.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
     }
 
@@ -488,8 +801,9 @@ final class MarkdownTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if p.x < Self.gutter - 2, let line = lineIndex(atPoint: p) {
-            handleMouseDown(event, line: line)
+        if Self.debug { FileHandle.standardError.write(Data("DEPURAR mouseDown x=\(Int(p.x)) y=\(Int(p.y)) linea=\(String(describing: lineIndex(atPoint: p)))\n".utf8)) }
+        if isEditable, p.x < Self.gutter - 2, let line = lineIndex(atPoint: p) {
+            gutterClick(event, at: p, line: line)
             return
         }
         for (r, url) in imageRects() where r.contains(p) {
@@ -572,14 +886,50 @@ final class MarkdownTextView: NSTextView {
 
     // Negrita y cursiva con ⌘B / ⌘I: envuelven la selección en Markdown.
     private func wrap(_ marker: String) {
-        let sel = selectedRange()
-        let inner = (string as NSString).substring(with: sel)
-        let text = marker + (inner.isEmpty ? "texto" : inner) + marker
-        if shouldChangeText(in: sel, replacementString: text) {
-            textStorage?.replaceCharacters(in: sel, with: text)
-            didChangeText()
-            setSelectedRange(NSRange(location: sel.location + (marker as NSString).length, length: ((inner.isEmpty ? "texto" : inner) as NSString).length))
+        var sel = selectedRange()
+        let ns = string as NSString
+        // Si la selección empieza en el símbolo escondido de un título o una lista, ese símbolo se queda fuera.
+        if sel.length > 0, let zone = prefixZone(at: sel.location), sel.location < NSMaxRange(zone), NSMaxRange(zone) <= NSMaxRange(sel) {
+            sel = NSRange(location: NSMaxRange(zone), length: NSMaxRange(sel) - NSMaxRange(zone))
+            setSelectedRange(sel)
         }
+        let ml = (marker as NSString).length
+        let inner = ns.substring(with: sel)
+        func put(_ text: String, in range: NSRange, select: NSRange) {
+            guard shouldChangeText(in: range, replacementString: text) else { return }
+            textStorage?.replaceCharacters(in: range, with: text)
+            didChangeText()
+            setSelectedRange(select)
+        }
+        // Ya lo tiene alrededor: se le quita.
+        if sel.length > 0, sel.location >= ml, NSMaxRange(sel) + ml <= ns.length,
+           ns.substring(with: NSRange(location: sel.location - ml, length: ml)) == marker,
+           ns.substring(with: NSRange(location: NSMaxRange(sel), length: ml)) == marker {
+            let doubled = marker == "*" && ((sel.location > ml && ns.substring(with: NSRange(location: sel.location - 2, length: 1)) == "*")
+                                            && !(sel.location > 2 && ns.substring(with: NSRange(location: sel.location - 3, length: 1)) == "*"))
+            if !doubled {
+                put(inner, in: NSRange(location: sel.location - ml, length: sel.length + ml * 2), select: NSRange(location: sel.location - ml, length: sel.length))
+                return
+            }
+        }
+        // …o lo lleva dentro de la selección.
+        if sel.length > ml * 2, inner.hasPrefix(marker), inner.hasSuffix(marker), !(marker == "*" && inner.hasPrefix("**") && !inner.hasPrefix("***")) {
+            let core = (inner as NSString).substring(with: NSRange(location: ml, length: sel.length - ml * 2))
+            put(core, in: sel, select: NSRange(location: sel.location, length: (core as NSString).length))
+            return
+        }
+        if inner.contains("\n") {
+            // Varias líneas: cada una lleva su formato.
+            let text = inner.components(separatedBy: "\n").map { line -> String in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                return t.isEmpty ? line : line.replacingOccurrences(of: t, with: marker + t + marker)
+            }.joined(separator: "\n")
+            put(text, in: sel, select: NSRange(location: sel.location, length: (text as NSString).length))
+            return
+        }
+        // Lo que ya llevara ese mismo formato por dentro se limpia, para no dejar símbolos sueltos.
+        let core = inner.isEmpty ? "texto" : (marker == "*" ? inner : inner.replacingOccurrences(of: marker, with: ""))
+        put(marker + core + marker, in: sel, select: NSRange(location: sel.location + ml, length: (core as NSString).length))
     }
     @objc func toggleBoldMarkdown(_ sender: Any?) { wrap("**") }
     @objc func toggleItalicMarkdown(_ sender: Any?) { wrap("*") }
@@ -599,6 +949,12 @@ final class MarkdownTextView: NSTextView {
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
         super.insertText(string, replacementRange: replacementRange)
+        if (string as? String) == "-" {
+            // Tres guiones seguidos en una línea vacía: se convierten en una raya y se sigue escribiendo debajo.
+            let (range, line) = currentLine()
+            if line == "---", selectedRange().location == range.location + 3 { super.insertNewline(nil) }
+            return
+        }
         guard (string as? String) == "/" else { return }
         let (range, line) = currentLine()
         let before = (line as NSString).substring(to: max(0, selectedRange().location - range.location - 1))
@@ -632,7 +988,7 @@ final class MarkdownTextView: NSTextView {
         }
         menu.addItem(.separator())
         if onInsertBlock != nil {
-            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2"), ("Contabilidad", "eurosign.circle"), ("Página", "doc")].enumerated() {
+            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2"), ("Cuentas", "eurosign.circle"), ("Página", "doc")].enumerated() {
                 let item = NSMenuItem(title: e.0, action: #selector(pickEmbed(_:)), keyEquivalent: "")
                 item.tag = i
                 item.target = self
@@ -663,12 +1019,26 @@ final class MarkdownTextView: NSTextView {
     }
 
     @objc private func pickBlock(_ sender: NSMenuItem) {
+        slashPicked = true
         let b = Self.blocks[sender.tag]
+        // El código es un bloque propio (una caja con su lenguaje), no texto con comillas.
+        if b.title == "Código", onInsertBlock != nil {
+            let r = NSRange(location: slashLocation, length: 1)
+            guard r.upperBound <= (string as NSString).length, (string as NSString).substring(with: r) == "/" else { return }
+            if shouldChangeText(in: r, replacementString: "") {
+                textStorage?.replaceCharacters(in: r, with: "")
+                didChangeText()
+            }
+            let location = slashLocation
+            DispatchQueue.main.async { [weak self] in self?.onInsertBlock?(.code, location) }
+            return
+        }
         replaceSlash(with: b.snippet, cursorBack: b.cursorBack)
     }
 
     /// Tabla o base de datos: se quita la «/» y la página parte el texto en ese punto para meter el bloque.
     @objc private func pickEmbed(_ sender: NSMenuItem) {
+        slashPicked = true
         let r = NSRange(location: slashLocation, length: 1)
         guard r.upperBound <= (string as NSString).length, (string as NSString).substring(with: r) == "/" else { return }
         if shouldChangeText(in: r, replacementString: "") {
@@ -681,6 +1051,7 @@ final class MarkdownTextView: NSTextView {
     }
 
     @objc private func pickImage(_ sender: Any?) {
+        slashPicked = true
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
@@ -714,8 +1085,8 @@ enum MarkdownStyler {
     static var bodyFont: NSFont { .systemFont(ofSize: MarkdownTextView.bodySize) }
     static var paragraph: NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        p.lineSpacing = 3
-        p.paragraphSpacing = 6
+        p.lineSpacing = 4
+        p.paragraphSpacing = 11
         return p
     }
     static var base: [NSAttributedString.Key: Any] {
@@ -735,12 +1106,16 @@ enum MarkdownStyler {
     static let code = rx(#"`([^`\n]+)`"#)
     static let link = rx(#"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)"#)
     static let strike = rx(#"~~(?=\S)(.+?)(?<=\S)~~"#)
+    /// Color de fondo de una línea: se escribe al final, «texto {blue}».
+    static let tint = rx(#" ?\{(gray|brown|orange|yellow|green|teal|blue|purple|pink|red)\}[ \t]*$"#)
 
     struct Decorations {
         var bullets: [NSRange] = []
         var boxes: [(NSRange, Bool)] = []
         var quotes: [NSRange] = []
         var dividers: [NSRange] = []
+        var tints: [(NSRange, String)] = []
+        var codeBlocks: [NSRange] = []
     }
 
     struct Result {
@@ -749,8 +1124,11 @@ enum MarkdownStyler {
         var decor = Decorations()
     }
 
-    static func apply(_ storage: NSTextStorage, maxImageWidth: CGFloat, activeLine: NSRange?, loadImage: (String) -> (NSImage, URL)?) -> Result {
+    static func apply(_ target: NSTextStorage, maxImageWidth: CGFloat, activeLine: NSRange?, selection: NSRange? = nil, loadImage: (String) -> (NSImage, URL)?) -> Result {
         var result = Result()
+        // Se calcula el formato en una copia y luego solo se llevan al texto las líneas que han cambiado:
+        // así escribir o mover el cursor no obliga a recolocar toda la página.
+        let storage = NSMutableAttributedString(string: target.string)
         let ns = storage.string as NSString
         let full = NSRange(location: 0, length: ns.length)
         let marker = NSColor.tertiaryLabelColor
@@ -761,6 +1139,7 @@ enum MarkdownStyler {
         storage.setAttributes(base, range: full)
 
         var inFence = false
+        var fenceStart: Int?
         var location = 0
         while location < ns.length {
             let lineRange = ns.lineRange(for: NSRange(location: location, length: 0))
@@ -772,31 +1151,70 @@ enum MarkdownStyler {
             func abs(_ r: NSRange) -> NSRange { NSRange(location: content.location + r.location, length: r.length) }
             // La línea con el cursor enseña su Markdown; las demás lo esconden.
             let raw = activeLine.map { NSIntersectionRange($0, lineRange).length > 0 || $0.location == lineRange.location } ?? false
-            func hide(_ r: NSRange) { if !raw && r.length > 0 { storage.addAttribute(.mdHide, value: true, range: abs(r)) } }
-            func clear(_ r: NSRange) { if !raw && r.length > 0 { storage.addAttribute(.foregroundColor, value: NSColor.clear, range: abs(r)) } }
+            // Los símbolos de bloque (#, -, >) no se enseñan nunca: el título es un título, como en Notion.
+            // Al principio de la línea no se pueden «anular» las letras (el sistema dejaría de tratarla como inicio de párrafo
+            // y se perderían el espacio de arriba y la sangría): se encogen hasta no ocupar nada.
+            func hide(_ r: NSRange, always: Bool = false) {
+                guard (always || !raw) && r.length > 0 else { return }
+                if always { storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear], range: abs(r)) }
+                else { storage.addAttribute(.mdHide, value: true, range: abs(r)) }
+            }
+            func clear(_ r: NSRange, always: Bool = false) { if (always || !raw) && r.length > 0 { storage.addAttribute(.foregroundColor, value: NSColor.clear, range: abs(r)) } }
+            // Los de negrita, cursiva, enlace… solo aparecen mientras el cursor toca ese trozo.
+            func touched(_ span: NSRange) -> Bool {
+                guard raw, let sel = selection else { return false }
+                let a = abs(span)
+                return sel.location <= NSMaxRange(a) && NSMaxRange(sel) >= a.location
+            }
+            func hideIn(_ r: NSRange, _ span: NSRange) {
+                if !touched(span) && r.length > 0 { storage.addAttribute(.mdHide, value: true, range: abs(r)) }
+            }
 
             // Bloques de código ```
             if line.hasPrefix("```") {
                 inFence.toggle()
-                storage.addAttributes([.font: mono, .foregroundColor: marker], range: lineRange)
+                let opening = inFence
+                if opening { fenceStart = lineRange.location }
+                else if let start = fenceStart { result.decor.codeBlocks.append(NSRange(location: start, length: NSMaxRange(lineRange) - start)); fenceStart = nil }
+                let edge = NSMutableParagraphStyle()
+                edge.firstLineHeadIndent = 14; edge.headIndent = 14
+                // La línea de arriba (con el lenguaje) y la de abajo hacen de margen interior de la caja.
+                edge.paragraphSpacingBefore = opening ? 10 : 0
+                edge.minimumLineHeight = opening ? 24 : 12
+                edge.maximumLineHeight = opening ? 24 : 12
+                edge.paragraphSpacing = opening ? 0 : 14
+                storage.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor,
+                                       .paragraphStyle: edge], range: lineRange)
+                // Fuera de la línea no se ven las comillas: arriba queda solo el lenguaje (si lo hay).
+                if !raw { hide(NSRange(location: 0, length: min(3, local.length)), always: true) }
                 continue
             }
             if inFence {
-                storage.addAttributes([.font: mono, .backgroundColor: codeBG], range: lineRange)
+                let body = NSMutableParagraphStyle()
+                body.firstLineHeadIndent = 14; body.headIndent = 14; body.tailIndent = -14
+                body.lineSpacing = 2; body.paragraphSpacing = 1
+                storage.addAttributes([.font: mono, .paragraphStyle: body], range: lineRange)
                 continue
             }
 
             let para = NSMutableParagraphStyle()
             para.setParagraphStyle(paragraph)
 
+            if let m = tint.firstMatch(in: line, range: local) {
+                result.decor.tints.append((lineRange, (line as NSString).substring(with: m.range(at: 1))))
+                hide(m.range)
+            }
+
             if let m = heading.firstMatch(in: line, range: local) {
                 let level = m.range(at: 1).length
                 let sizes: [CGFloat] = [26, 21, 18, 16, 15, 15]
                 storage.addAttribute(.font, value: NSFont.systemFont(ofSize: sizes[level - 1], weight: level == 1 ? .bold : .semibold), range: lineRange)
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(m.range(at: 1)))
-                hide(NSRange(location: 0, length: m.range.length))
-                para.paragraphSpacingBefore = level == 1 ? 14 : 10
-                para.paragraphSpacing = 4
+                hide(NSRange(location: 0, length: m.range.length), always: true)
+                para.paragraphSpacingBefore = level == 1 ? 22 : (level == 2 ? 18 : 14)
+                // Un título vacío conserva su altura (y el cursor, su tamaño).
+                para.minimumLineHeight = ceil(sizes[level - 1] * 1.22)
+                para.paragraphSpacing = 7
             } else if let m = task.firstMatch(in: line, range: local) {
                 let checked = (line as NSString).substring(with: m.range(at: 3)) != " "
                 let boxRange = NSRange(location: m.range(at: 2).location + m.range(at: 2).length - 3, length: 3)
@@ -808,24 +1226,22 @@ enum MarkdownStyler {
                     let rest = NSRange(location: m.range.length, length: local.length - m.range.length)
                     storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.secondaryLabelColor], range: abs(rest))
                 }
-                if !raw {
-                    hide(NSRange(location: m.range(at: 1).length, length: boxRange.location - m.range(at: 1).length))
-                    clear(boxRange)
-                    result.decor.boxes.append((abs(boxRange), checked))
-                }
+                hide(NSRange(location: m.range(at: 1).length, length: boxRange.location - m.range(at: 1).length), always: true)
+                clear(boxRange, always: true)
+                result.decor.boxes.append((abs(boxRange), checked))
                 indent(para, line, m.range.length)
             } else if let m = bullet.firstMatch(in: line, range: local) ?? number.firstMatch(in: line, range: local) {
                 storage.addAttributes([.foregroundColor: Theme.greenNS, .font: NSFont.systemFont(ofSize: MarkdownTextView.bodySize, weight: .bold)], range: abs(m.range(at: 2)))
                 let marker2 = (line as NSString).substring(with: m.range(at: 2))
-                if !raw && ["-", "*", "+"].contains(marker2) {
-                    clear(m.range(at: 2))
+                if ["-", "*", "+"].contains(marker2) {
+                    clear(m.range(at: 2), always: true)
                     result.decor.bullets.append(abs(m.range(at: 2)))
                 }
                 indent(para, line, m.range.length)
             } else if let m = quote.firstMatch(in: line, range: local) {
                 storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: lineRange)
                 storage.addAttribute(.foregroundColor, value: Theme.yellowNS, range: abs(m.range(at: 1)))
-                if !raw { clear(m.range(at: 1)); result.decor.quotes.append(lineRange) }
+                clear(m.range(at: 1), always: true); result.decor.quotes.append(lineRange)
                 para.firstLineHeadIndent = 4
                 para.headIndent = 14
                 let italicFont = NSFontManager.shared.convert(bodyFont, toHaveTrait: .italicFontMask)
@@ -855,8 +1271,8 @@ enum MarkdownStyler {
                 storage.addAttributes([.font: mono, .backgroundColor: codeBG], range: abs(m.range))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: m.range.location, length: 1)))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: NSMaxRange(m.range) - 1, length: 1)))
-                hide(NSRange(location: m.range.location, length: 1))
-                hide(NSRange(location: NSMaxRange(m.range) - 1, length: 1))
+                hideIn(NSRange(location: m.range.location, length: 1), m.range)
+                hideIn(NSRange(location: NSMaxRange(m.range) - 1, length: 1), m.range)
             }
             for m in bold.matches(in: line, range: local) {
                 let r = abs(m.range)
@@ -866,8 +1282,8 @@ enum MarkdownStyler {
                 let ml = m.range(at: 1).length
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: m.range.location, length: ml)))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: NSMaxRange(m.range) - ml, length: ml)))
-                hide(NSRange(location: m.range.location, length: ml))
-                hide(NSRange(location: NSMaxRange(m.range) - ml, length: ml))
+                hideIn(NSRange(location: m.range.location, length: ml), m.range)
+                hideIn(NSRange(location: NSMaxRange(m.range) - ml, length: ml), m.range)
             }
             for m in italic.matches(in: line, range: local) {
                 let r = abs(m.range)
@@ -876,13 +1292,16 @@ enum MarkdownStyler {
                 }
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: m.range.location, length: 1)))
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(NSRange(location: NSMaxRange(m.range) - 1, length: 1)))
-                hide(NSRange(location: m.range.location, length: 1))
-                hide(NSRange(location: NSMaxRange(m.range) - 1, length: 1))
+                hideIn(NSRange(location: m.range.location, length: 1), m.range)
+                hideIn(NSRange(location: NSMaxRange(m.range) - 1, length: 1), m.range)
             }
             for m in strike.matches(in: line, range: local) {
                 storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.secondaryLabelColor], range: abs(m.range))
-                hide(NSRange(location: m.range.location, length: 2))
-                hide(NSRange(location: NSMaxRange(m.range) - 2, length: 2))
+                hideIn(NSRange(location: m.range.location, length: 2), m.range)
+                hideIn(NSRange(location: NSMaxRange(m.range) - 2, length: 2), m.range)
+            }
+            if let m = tint.firstMatch(in: line, range: local) {
+                storage.addAttributes([.foregroundColor: marker, .font: NSFont.systemFont(ofSize: 11)], range: abs(m.range))
             }
             for m in link.matches(in: line, range: local) {
                 let target = (line as NSString).substring(with: m.range(at: 2))
@@ -892,11 +1311,22 @@ enum MarkdownStyler {
                 } else {
                     storage.addAttribute(.foregroundColor, value: Theme.greenNS, range: abs(m.range(at: 1)))
                 }
-                hide(NSRange(location: m.range.location, length: 1))
-                hide(NSRange(location: NSMaxRange(m.range(at: 1)), length: NSMaxRange(m.range) - NSMaxRange(m.range(at: 1))))
+                hideIn(NSRange(location: m.range.location, length: 1), m.range)
+                hideIn(NSRange(location: NSMaxRange(m.range(at: 1)), length: NSMaxRange(m.range) - NSMaxRange(m.range(at: 1))), m.range)
             }
         }
+        if let start = fenceStart { result.decor.codeBlocks.append(NSRange(location: start, length: ns.length - start)) }
         storage.endEditing()
+        target.beginEditing()
+        var at = 0
+        while at < ns.length {
+            let lineRange = ns.lineRange(for: NSRange(location: at, length: 0))
+            at = NSMaxRange(lineRange)
+            if !storage.attributedSubstring(from: lineRange).isEqual(to: target.attributedSubstring(from: lineRange)) {
+                storage.enumerateAttributes(in: lineRange) { attrs, range, _ in target.setAttributes(attrs, range: range) }
+            }
+        }
+        target.endEditing()
         return result
     }
 
@@ -904,7 +1334,7 @@ enum MarkdownStyler {
         let prefix = String(line.prefix(prefixLength))
         let width = (prefix as NSString).size(withAttributes: [.font: bodyFont]).width
         para.headIndent = width
-        para.paragraphSpacing = 2
+        para.paragraphSpacing = 5
     }
 }
 
@@ -936,5 +1366,112 @@ final class GlyphHider: NSObject, NSLayoutManagerDelegate {
         guard changed else { return 0 }
         layoutManager.setGlyphs(glyphs, properties: newProps, characterIndexes: charIndexes, font: aFont, forGlyphRange: glyphRange)
         return count
+    }
+}
+
+
+// MARK: - Barra de formato
+
+/// La barrita que aparece encima del texto seleccionado: negrita, cursiva, títulos…
+final class FormatBar: NSPanel {
+    enum Kind: Int { case bold, italic, strike, code, h1, h2, h3, text, list, task, quote }
+
+    static let shared = FormatBar()
+    private(set) weak var owner: MarkdownTextView?
+
+    private init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 300, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = true
+        hidesOnDeactivate = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 1
+        stack.edgeInsets = NSEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
+        func button(_ title: String, _ kind: Kind, font: NSFont, help: String) {
+            let b = NSButton(title: title, target: self, action: #selector(pick(_:)))
+            b.isBordered = false
+            b.tag = kind.rawValue
+            b.font = font
+            b.toolTip = help
+            b.refusesFirstResponder = true
+            b.contentTintColor = .labelColor
+            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            stack.addArrangedSubview(b)
+        }
+        func gap() {
+            let line = NSBox()
+            line.boxType = .separator
+            stack.addArrangedSubview(line)
+            line.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        }
+        let size: CGFloat = 13
+        button("B", .bold, font: .systemFont(ofSize: size, weight: .bold), help: "Negrita (⌘B)")
+        button("I", .italic, font: NSFontManager.shared.convert(.systemFont(ofSize: size), toHaveTrait: .italicFontMask), help: "Cursiva (⌘I)")
+        button("S", .strike, font: .systemFont(ofSize: size), help: "Tachado")
+        button("</>", .code, font: .monospacedSystemFont(ofSize: 11, weight: .medium), help: "Código")
+        gap()
+        button("H1", .h1, font: .systemFont(ofSize: 12, weight: .semibold), help: "Título grande")
+        button("H2", .h2, font: .systemFont(ofSize: 12, weight: .semibold), help: "Título mediano")
+        button("H3", .h3, font: .systemFont(ofSize: 12, weight: .semibold), help: "Título pequeño")
+        button("Texto", .text, font: .systemFont(ofSize: 12), help: "Texto normal")
+        gap()
+        button("• Lista", .list, font: .systemFont(ofSize: 12), help: "Lista")
+        button("☐ Tarea", .task, font: .systemFont(ofSize: 12), help: "Tarea")
+        button("❝ Cita", .quote, font: .systemFont(ofSize: 12), help: "Cita")
+
+        let glass = NSVisualEffectView()
+        glass.material = .menu
+        glass.state = .active
+        glass.blendingMode = .behindWindow
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 8
+        glass.layer?.masksToBounds = true
+        glass.layer?.borderWidth = 1
+        glass.layer?.borderColor = NSColor.separatorColor.cgColor
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        glass.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: glass.leadingAnchor), stack.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: glass.topAnchor), stack.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+        ])
+        contentView = glass
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    @objc private func pick(_ sender: NSButton) {
+        guard let kind = Kind(rawValue: sender.tag) else { return }
+        owner?.applyFormat(kind)
+    }
+
+    /// `rect`: la primera línea de la selección, en coordenadas de pantalla.
+    func show(for view: MarkdownTextView, at rect: NSRect) {
+        guard let host = view.window, let content = contentView else { return }
+        owner = view
+        let size = content.fittingSize
+        var origin = NSPoint(x: rect.minX, y: rect.maxY + 8)
+        let area = host.frame.insetBy(dx: 8, dy: 8)
+        origin.x = min(max(origin.x, area.minX), area.maxX - size.width)
+        if origin.y + size.height > area.maxY - 40 { origin.y = rect.minY - size.height - 8 }
+        setFrame(NSRect(origin: origin, size: size), display: true)
+        if parent !== host {
+            parent?.removeChildWindow(self)
+            host.addChildWindow(self, ordered: .above)
+        }
+        orderFront(nil)
+    }
+
+    func hide() {
+        owner = nil
+        parent?.removeChildWindow(self)
+        orderOut(nil)
     }
 }

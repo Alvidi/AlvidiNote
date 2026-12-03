@@ -1,108 +1,230 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Dónde está cada fila de la barra lateral, para saber sobre cuál se suelta lo que se arrastra.
+private struct RowFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// Barra lateral hecha a mano (sin la lista de macOS) para que las filas se pulsen a la primera
+/// y se arrastren al instante, como en Notion.
 struct Sidebar: View {
     @EnvironmentObject var model: AppModel
+    @State private var frames: [String: CGRect] = [:]
+    /// Mientras se arrastra: la página y dónde va el puntero.
+    @State private var dragId: String?
+    @State private var dragPoint: CGPoint = .zero
+    @State private var toRootEnd = false
+
+    private static let space = "barraLateral"
 
     var body: some View {
-        List(selection: $model.route) {
-            Label("Inicio", systemImage: "house").tag(Route.home)
-            Label("Calendario", systemImage: "calendar").tag(Route.calendar)
-            Label("Enlaces", systemImage: "link").tag(Route.links)
-            Button { model.showSearch = true } label: { Label("Buscar", systemImage: "magnifyingglass") }
-                .buttonStyle(.plain)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 1) {
+                NavRow(title: "Inicio", symbol: "house", selected: model.route == .home) { model.route = .home }
+                NavRow(title: "Calendario", symbol: "calendar", selected: model.route == .calendar) { model.route = .calendar }
+                NavRow(title: "Enlaces", symbol: "link", selected: model.route == .links) { model.route = .links }
+                NavRow(title: "Inversiones", symbol: "chart.line.uptrend.xyaxis", selected: model.route == .invest) { model.route = .invest }
+                NavRow(title: "Buscar", symbol: "magnifyingglass", selected: false) { model.showSearch = true }
 
-            Section("Páginas") {
+                Text("Páginas").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.leading, 10).padding(.top, 14).padding(.bottom, 4)
                 ForEach(model.sidebarChildren(of: nil)) { page in
-                    TreeRow(page: page)
+                    TreeRow(page: page, depth: 0, dragId: dragId, onDrag: dragChanged, onDrop: dragEnded)
                 }
-                // Soltar una página aquí la saca a la raíz, al final. (Un destino para toda la sección
-                // tapaba el de cada fila y no dejaba reordenar las páginas de la raíz.)
-                Button { model.createPage() } label: {
-                    Label("Nueva página", systemImage: "plus").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .dropDestination(for: String.self) { ids, _ in
-                    for id in ids { model.move(id, into: nil) }
-                    model.dragging = nil; model.dropTarget = nil
-                    return true
-                }
-            }
+                if toRootEnd { Capsule().fill(Theme.green).frame(height: 2.5).padding(.horizontal, 8) }
+                NavRow(title: "Nueva página", symbol: "plus", selected: false, dimmed: true) { model.createPage() }
 
-            Section {
-                Divider()
-                Label("Archivo", systemImage: "archivebox").tag(Route.archive)
-                Label("Opciones", systemImage: "gearshape").tag(Route.settings)
+                Divider().padding(.vertical, 10).padding(.horizontal, 8)
+                NavRow(title: "Archivo", symbol: "archivebox", selected: model.route == .archive) { model.route = .archive }
+                NavRow(title: "Opciones", symbol: "gearshape", selected: model.route == .settings) { model.route = .settings }
             }
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .coordinateSpace(name: Self.space)
+            .onPreferenceChange(RowFrames.self) { frames = $0 }
+            .overlay(alignment: .topLeading) { ghost }
         }
-        .listStyle(.sidebar)
         .toolbar {
             ToolbarItem {
                 Menu {
                     Button("Nueva página") { model.createPage() }
                     Button("Nueva base de datos") { model.createPage(database: true) }
-                    Button("Nueva contabilidad") { model.createPage(budget: true) }
+                    Button("Nuevas cuentas") { model.createPage(budget: true) }
                 } label: { Label("Nueva", systemImage: "square.and.pencil") }
                 primaryAction: { model.createPage() }
                 .help("Nueva página")
             }
         }
     }
+
+    /// La página que se arrastra, siguiendo al puntero.
+    @ViewBuilder
+    private var ghost: some View {
+        if let id = dragId, let page = model.byId[id] {
+            HStack(spacing: 6) {
+                PageIcon(meta: page)
+                Text(page.displayTitle).lineLimit(1)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .windowBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.green.opacity(0.7)))
+            .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+            .fixedSize()
+            .offset(x: dragPoint.x + 10, y: dragPoint.y - 12)
+            .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: Arrastrar
+
+    /// Según por dónde va el puntero, decide si la página iría encima, dentro o debajo de una fila.
+    private func dragChanged(_ id: String, _ point: CGPoint) {
+        if dragId == nil { model.dragging = id }
+        dragId = id
+        dragPoint = point
+        let rows = frames.filter { model.byId[$0.key] != nil }
+        if let hit = rows.first(where: { point.y >= $0.value.minY - 0.5 && point.y <= $0.value.maxY + 0.5 }),
+           let target = model.byId[hit.key] {
+            toRootEnd = false
+            guard hit.key != id, !model.isDescendant(hit.key, of: id) else { model.dropTarget = nil; return }
+            let t = (point.y - hit.value.minY) / max(1, hit.value.height)
+            let zone: DropZone
+            if target.isDatabase { zone = t < 0.5 ? .before : .after }
+            else { zone = t < 0.3 ? .before : (t > 0.7 ? .after : .inside) }
+            let drop = SidebarDrop(id: hit.key, zone: zone)
+            if model.dropTarget != drop { model.dropTarget = drop }
+        } else {
+            model.dropTarget = nil
+            // Por debajo de la última página: al final de la raíz.
+            toRootEnd = point.y > (rows.values.map(\.maxY).max() ?? 0)
+        }
+    }
+
+    private func dragEnded(_ id: String) {
+        withAnimation(.easeOut(duration: 0.16)) {
+            if let drop = model.dropTarget {
+                model.place(id, relativeTo: drop.id, zone: drop.zone)
+                if drop.zone == .inside { model.setExpanded(drop.id, true) }
+            } else if toRootEnd {
+                model.move(id, into: nil)
+            }
+        }
+        model.dropTarget = nil
+        model.dragging = nil
+        dragId = nil
+        toRootEnd = false
+    }
+
+    // MARK: Filas
+
+    fileprivate static func frameReader(_ id: String) -> some View {
+        GeometryReader { geo in
+            Color.clear.preference(key: RowFrames.self, value: [id: geo.frame(in: .named(space))])
+        }
+    }
+
+    fileprivate static var spaceName: String { space }
 }
 
+/// Fila fija de la barra lateral (Inicio, Calendario…): toda la fila se puede pulsar.
+private struct NavRow: View {
+    let title: String
+    let symbol: String
+    let selected: Bool
+    var dimmed = false
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(selected ? Theme.green : Color.secondary)
+            Text(title).lineLimit(1).foregroundStyle(dimmed ? Color.secondary : Color.primary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.primary.opacity(0.12) : (hover ? Color.primary.opacity(0.06) : Color.clear)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
+        .onHover { hover = $0 }
+    }
+}
+
+/// Una página en el árbol, con sus subpáginas debajo si está desplegada.
 struct TreeRow: View {
     let page: PageMeta
+    let depth: Int
+    let dragId: String?
+    let onDrag: (String, CGPoint) -> Void
+    let onDrop: (String) -> Void
     @EnvironmentObject var model: AppModel
+    @State private var hover = false
 
     var body: some View {
         let kids = model.sidebarChildren(of: page.id)
-        if kids.isEmpty {
-            row
-        } else {
-            DisclosureGroup(isExpanded: Binding(get: { model.expanded.contains(page.id) }, set: { model.setExpanded(page.id, $0) })) {
-                ForEach(kids) { TreeRow(page: $0) }
-            } label: { row }
+        let open = model.expanded.contains(page.id)
+        VStack(alignment: .leading, spacing: 1) {
+            row(hasKids: !kids.isEmpty, open: open)
+            if open {
+                ForEach(kids) { TreeRow(page: $0, depth: depth + 1, dragId: dragId, onDrag: onDrag, onDrop: onDrop) }
+            }
         }
     }
 
     private var dropLine: some View {
-        Capsule().fill(Theme.green).frame(height: 2.5).padding(.leading, 18)
+        Capsule().fill(Theme.green).frame(height: 2.5).padding(.leading, CGFloat(depth) * 14 + 8)
     }
 
-    private var row: some View {
-        Label {
+    private func row(hasKids: Bool, open: Bool) -> some View {
+        let selected = model.route == .page(page.id)
+        let target = model.dropTarget
+        return HStack(spacing: 4) {
+            // Flecha para desplegar: con zona de clic amplia.
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .foregroundStyle(.secondary)
+                .opacity(hasKids ? 1 : 0)
+                .frame(width: 18, height: 28)
+                .contentShape(Rectangle())
+                .onTapGesture { if hasKids { withAnimation(.easeOut(duration: 0.12)) { model.setExpanded(page.id, !open) } } }
+            PageIcon(meta: page).frame(width: 18)
             Text(page.displayTitle).lineLimit(1)
-        } icon: {
-            PageIcon(meta: page)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        // Con arrastrar activado, la lista de macOS a veces necesita dos clics para seleccionar: así basta uno.
-        .onTapGesture { model.route = .page(page.id) }
-        .tag(Route.page(page.id))
-        .background {
-            if model.dropTarget == SidebarDrop(id: page.id, zone: .inside) {
-                RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.green, lineWidth: 2).padding(-3)
+        .padding(.leading, CGFloat(depth) * 14 + 2).padding(.trailing, 6)
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.primary.opacity(0.12) : (hover ? Color.primary.opacity(0.06) : Color.clear)))
+        .overlay {
+            if target == SidebarDrop(id: page.id, zone: .inside) {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.green, lineWidth: 2)
             }
         }
         .overlay(alignment: .top) {
-            if model.dropTarget == SidebarDrop(id: page.id, zone: .before) { dropLine.offset(y: -4) }
+            if target == SidebarDrop(id: page.id, zone: .before) { dropLine.offset(y: -1.5) }
         }
         .overlay(alignment: .bottom) {
-            if model.dropTarget == SidebarDrop(id: page.id, zone: .after) { dropLine.offset(y: 4) }
+            if target == SidebarDrop(id: page.id, zone: .after) { dropLine.offset(y: 1.5) }
         }
-        .onDrag {
-            model.dragging = page.id
-            return NSItemProvider(object: page.id as NSString)
-        }
-        .onDrop(of: [.plainText, .text], delegate: RowDropDelegate(page: page, model: model))
+        .opacity(dragId == page.id ? 0.35 : 1)
+        .background(Sidebar.frameReader(page.id))
+        .contentShape(Rectangle())
+        .onTapGesture { model.route = .page(page.id) }
+        // Arrastrar: empieza en cuanto el puntero se mueve unos puntos, sin esperar.
+        .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named(Sidebar.spaceName))
+                .onChanged { onDrag(page.id, $0.location) }
+                .onEnded { _ in onDrop(page.id) }
+        )
+        .onHover { hover = $0 }
         .contextMenu {
             if !page.isDatabase {
                 Button("Nueva subpágina") { model.createPage(parent: page.id) }
                 Button("Nueva base de datos dentro") { model.createPage(parent: page.id, database: true) }
-                Button("Nueva contabilidad dentro") { model.createPage(parent: page.id, budget: true) }
+                Button("Nuevas cuentas dentro") { model.createPage(parent: page.id, budget: true) }
                 Divider()
             }
             Button("Subir") { model.shift(page.id, by: -1) }

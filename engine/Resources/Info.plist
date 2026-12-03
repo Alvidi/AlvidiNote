@@ -6,13 +6,15 @@
   <key>CFBundleDisplayName</key><string>AlvidiNote</string>
   <key>CFBundleIdentifier</key><string>com.alvidinote.app</string>
   <key>CFBundleVersion</key><string>3</string>
-  <key>CFBundleShortVersionString</key><string>0.3</string>
+  <key>CFBundleShortVersionString</key><string>0.4</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>AlvidiNote</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleDevelopmentRegion</key><string>es</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>AlvidiNote enseña tus calendarios y te deja crear y cambiar eventos en ellos.</string>
+  <key>NSCalendarsUsageDescription</key><string>AlvidiNote enseña tus calendarios y te deja crear y cambiar eventos en ellos.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>AlvidiNote · tus datos se quedan en tu Mac</string>
 </dict>

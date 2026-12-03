@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum Route: Hashable {
-    case home, archive, calendar, links, settings
+    case home, archive, calendar, links, invest, settings
     case page(String)
 }
 
@@ -51,10 +51,11 @@ final class AppModel: ObservableObject {
         case .archive: return ("archivebox", nil, "Archivo")
         case .calendar: return ("calendar", nil, "Calendario")
         case .links: return ("link", nil, "Enlaces")
+        case .invest: return ("chart.line.uptrend.xyaxis", nil, "Inversiones")
         case .settings: return ("gearshape", nil, "Opciones")
         case .page(let id):
             guard let meta = byId[id] else { return ("doc.text", nil, "Página") }
-            let emoji = (meta.icon?.isEmpty == false) ? meta.icon : nil
+            let emoji = meta.emoji
             return (meta.isDatabase ? "tablecells" : "doc.text", emoji, meta.displayTitle)
         }
     }
@@ -86,6 +87,7 @@ final class AppModel: ObservableObject {
     func open(_ dir: URL) {
         do {
             store = try Store(root: dir)
+            PageIcon.filesDir = store?.filesDir
             AppSettings.dataDir = dir
             refresh()
             watch()
@@ -189,7 +191,7 @@ final class AppModel: ObservableObject {
         var id: String?
         perform {
             if budget {
-                id = try store.create(title: "Contabilidad", parent: parent, database: true, icon: "💶", schema: budgetSchema(), view: budgetView).meta.id
+                id = try store.create(title: "Cuentas", parent: parent, database: true, icon: "💶", schema: budgetSchema(), view: budgetView).meta.id
             } else {
                 id = try store.create(parent: parent, database: database).meta.id
             }

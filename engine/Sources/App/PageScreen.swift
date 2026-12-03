@@ -159,6 +159,7 @@ struct PageScreen: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var doc: PageDoc
     @State private var showHistory = false
+    @State private var fullWidth: CGFloat = 900
     @State private var showIcons = false
     @FocusState private var titleFocused: Bool
 
@@ -187,15 +188,44 @@ struct PageScreen: View {
         }
     }
 
+    /// Ancho de la columna de texto, centrada en la ventana.
+    private func columnWidth(wide: Bool, database: Bool) -> CGFloat {
+        let room = max(320, fullWidth - 96)
+        // «Ancho completo» ocupa toda la ventana; lo normal es una columna cómoda de leer.
+        if wide { return room }
+        return min(database ? 1100 : 740, room)
+    }
+
     @ViewBuilder
     private func content(_ page: Page) -> some View {
         let isDb = page.meta.isDatabase
+        let locked = page.meta.isLocked
+        let column = columnWidth(wide: page.meta.wide == true, database: isDb)
         ScrollView {
+            // Portada, a todo lo ancho.
+            if let file = page.meta.coverFile, let image = PageIcon.image(named: file) {
+                Color.clear.frame(height: 190)
+                    .overlay(Image(nsImage: image).resizable().scaledToFill())
+                    .clipped()
+            }
+            VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 if model.isHidden(id) { archivedBanner(page) }
+                if locked {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.fill").foregroundStyle(Theme.yellow)
+                        Text("Página bloqueada: no se puede cambiar.").font(.callout)
+                        Spacer()
+                        Button("Desbloquear") { setLocked(false) }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.yellow.opacity(0.12)))
+                    .padding(.top, 16)
+                }
 
                 iconButton(page)
-                    .padding(.top, 36)
+                    .padding(.top, locked ? 16 : 36)
+                    .disabled(locked)
 
                 TextField(isDb ? "Base de datos sin título" : "Sin título", text: Binding(
                     get: { doc.title },
@@ -204,25 +234,38 @@ struct PageScreen: View {
                 .font(.system(size: 34, weight: .bold))
                 .textFieldStyle(.plain)
                 .focused($titleFocused)
+                .disabled(locked)
                 .padding(.bottom, 6)
 
                 if let db = doc.parentDb {
                     RowProperties(doc: doc, db: db)
                         .padding(.top, 10)
+                        .disabled(locked)
                 }
 
                 if isDb {
                     DatabaseView(doc: doc)
                         .padding(.top, 14)
-                } else {
-                    PageBlocks(doc: doc)
-                        .padding(.top, 14)
+                        .disabled(locked)
                 }
             }
-            .frame(maxWidth: isDb ? 1100 : 740, alignment: .leading)
-            .padding(.horizontal, 48)
+            .padding(.leading, MarkdownTextView.gutter)
+            .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+            // El contenido va fuera de la columna estrecha: empieza un margen antes (el «+» y la flecha de cada línea)
+            // y las tablas anchas pueden llegar hasta el borde derecho de la ventana.
+            if !isDb {
+                PageBlocks(doc: doc, locked: locked)
+                    .padding(.top, 14)
+                    .environment(\.pageColumn, column)
+            }
+            }
+            .padding(.leading, max(2, (fullWidth - column) / 2 - MarkdownTextView.gutter))
+            .padding(.trailing, 16)
             .padding(.bottom, 120)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(GeometryReader { geo in
+                Color.clear.onChange(of: geo.size.width, initial: true) { _, w in fullWidth = w }
+            })
         }
         .navigationTitle(page.meta.displayTitle)
         .navigationSubtitle(model.path(of: id).map(\.displayTitle).joined(separator: " › "))
@@ -234,10 +277,19 @@ struct PageScreen: View {
             }
             ToolbarItem {
                 Menu {
-                    if !isDb {
+                    // Cómo se ve esta página (cada página guarda lo suyo), con interruptores como en Notion.
+                    Toggle(isOn: Binding(get: { page.meta.wide == true },
+                                         set: { value in doc.flush(); doc.update { $0.meta.wide = value ? true : nil } })) {
+                        Label("Ancho completo", systemImage: "arrow.left.and.right")
+                    }
+                    Toggle(isOn: Binding(get: { locked }, set: { setLocked($0) })) {
+                        Label("Bloquear página", systemImage: "lock")
+                    }
+                    Divider()
+                    if !isDb && !locked {
                         Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
                         Button("Nueva base de datos dentro") { doc.flush(); model.createPage(parent: id, database: true) }
-                        Button("Nueva contabilidad dentro") { doc.flush(); model.createPage(parent: id, budget: true) }
+                        Button("Nuevas cuentas dentro") { doc.flush(); model.createPage(parent: id, budget: true) }
                         if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
                             Button("Convertir en base de datos") {
                                 doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }
@@ -252,13 +304,20 @@ struct PageScreen: View {
                     Divider()
                     if page.meta.archived {
                         Button("Restaurar del Archivo") { model.setArchived(id, false); doc.reloadFromDisk() }
-                    } else {
+                    } else if !locked {
                         Button("Eliminar (va al Archivo)") { doc.flush(); model.setArchived(id, true) }
                     }
                 } label: { Label("Más", systemImage: "ellipsis.circle") }
             }
         }
         .onAppear { if doc.title.isEmpty && doc.content.isEmpty && !isDb { titleFocused = true } }
+    }
+
+    /// Bloquea o desbloquea la página (se guarda en la propia página).
+    private func setLocked(_ value: Bool) {
+        doc.flush()
+        doc.update { $0.meta.locked = value ? true : nil }
+        model.refresh()
     }
 
     private func archivedBanner(_ page: Page) -> some View {
@@ -281,7 +340,9 @@ struct PageScreen: View {
         Button {
             showIcons = true
         } label: {
-            if let icon = page.meta.icon, !icon.isEmpty {
+            if page.meta.iconFile != nil {
+                PageIcon(meta: page.meta, size: 56)
+            } else if let icon = page.meta.emoji {
                 Text(icon).font(.system(size: 48))
             } else {
                 Label("Añadir icono", systemImage: "face.smiling").font(.callout).foregroundStyle(.tertiary)

@@ -33,7 +33,47 @@ lipo -create $BINS -output "$APP/Contents/MacOS/AlvidiNote"
 
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-codesign --force --sign - --identifier com.alvidinote.app "$APP" >> "$LOG" 2>&1
+
+# Firma. En tu Mac se usa siempre el mismo certificado propio («AlvidiNote Local», guardado en tu llavero):
+# así macOS reconoce la app de una compilación a otra y no vuelve a pedir los permisos cada vez.
+IDENT="AlvidiNote Local"
+have_identity() { security find-identity -p codesigning 2>/dev/null | grep -q "$IDENT"; }
+make_identity() {
+  T="$(mktemp -d)"
+  cat > "$T/c.cnf" <<CNF
+[req]
+distinguished_name=dn
+x509_extensions=ext
+prompt=no
+[dn]
+CN=$IDENT
+[ext]
+keyUsage=critical,digitalSignature
+extendedKeyUsage=critical,codeSigning
+basicConstraints=critical,CA:false
+CNF
+  OK=1
+  if /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$T/c.cnf" -keyout "$T/k.pem" -out "$T/c.pem" >> "$LOG" 2>&1; then
+    if /usr/bin/openssl pkcs12 -export -inkey "$T/k.pem" -in "$T/c.pem" -name "$IDENT" -out "$T/c.p12" -passout pass:alvidinote >> "$LOG" 2>&1; then
+      if security import "$T/c.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P alvidinote -T /usr/bin/codesign >> "$LOG" 2>&1; then OK=0; fi
+    fi
+  fi
+  rm -rf "$T"
+  return $OK
+}
+SIGNED=""
+# En GitHub (o cualquier servidor de compilación) no hay llavero ni nadie que apruebe: ahí va la firma provisional.
+if [ "${1:-}" != "--universal" ] && [ -z "${CI:-}" ]; then
+  if have_identity || { make_identity && have_identity; }; then
+    if codesign --force --sign "$IDENT" --identifier com.alvidinote.app "$APP" >> "$LOG" 2>&1; then SIGNED="$IDENT"; fi
+  fi
+fi
+if [ -z "$SIGNED" ]; then
+  codesign --force --sign - --identifier com.alvidinote.app "$APP" >> "$LOG" 2>&1
+  echo "Firma: provisional (macOS volverá a pedir permisos)"
+else
+  echo "Firma: $SIGNED"
+fi
 echo "Listo: $APP"
 
 if [ "${1:-}" = "--instalar" ]; then

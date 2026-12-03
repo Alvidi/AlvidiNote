@@ -522,7 +522,7 @@ struct DbTableRow: View {
                 Group {
                     if def.type == .title {
                         HStack(spacing: 6) {
-                            if let icon = row.icon, !icon.isEmpty { Text(icon) }
+                            if let icon = row.emoji { Text(icon) }
                             CommitField(initial: row.title, placeholder: "Sin título", bold: true) { t in
                                 doc.setValue(row: row.id, def: def, value: .text(t))
                             }
@@ -656,7 +656,7 @@ struct BoardColumn: View {
 
     private func card(_ row: PageMeta) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text((row.icon.map { $0 + " " } ?? "") + row.displayTitle).fontWeight(.medium)
+            Text((row.emoji.map { $0 + " " } ?? "") + row.displayTitle).fontWeight(.medium)
             ForEach(schema.filter { $0.type != .title && $0.id != group.id }.prefix(3)) { p in
                 if let v = row.props?[p.id], !v.display.isEmpty {
                     if p.type == .select || p.type == .multiSelect {

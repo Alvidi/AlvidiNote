@@ -158,6 +158,7 @@ final class LinkStore: ObservableObject {
 struct LinksScreen: View {
     @EnvironmentObject var store: LinkStore
     @State private var editing: LinkDraft?
+    @AppStorage("enlacesAncho") private var wide = false
 
     var body: some View {
         ScrollView {
@@ -180,11 +181,12 @@ struct LinksScreen: View {
                     }
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: wide ? .infinity : 860, alignment: .leading)
             .padding(.horizontal, 48).padding(.bottom, 40)
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Enlaces")
+        .toolbar { ToolbarItem { WidthButton(wide: $wide) } }
         .sheet(item: $editing) { LinkEditor(draft: $0).environmentObject(store) }
     }
 }

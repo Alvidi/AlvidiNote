@@ -173,8 +173,20 @@ struct PageMeta: Codable, Hashable, Identifiable {
     var schema: [PropDef]?
     var view: DbView?
     var props: [String: PropValue]?
+    /// Página bloqueada: no se puede editar hasta que el usuario la desbloquee.
+    var locked: Bool?
+
+    /// Portada: una imagen de adjuntos ("adjunto:nombre.jpg").
+    var cover: String?
+    /// Página a todo lo ancho.
+    var wide: Bool?
 
     var isDatabase: Bool { type == "database" }
+    var isLocked: Bool { locked == true }
+    /// El icono puede ser un emoji o una imagen de adjuntos ("adjunto:nombre.png").
+    var iconFile: String? { icon.flatMap { $0.hasPrefix("adjunto:") ? String($0.dropFirst(8)) : nil } }
+    var emoji: String? { icon.flatMap { $0.isEmpty || $0.hasPrefix("adjunto:") ? nil : $0 } }
+    var coverFile: String? { cover.flatMap { $0.hasPrefix("adjunto:") ? String($0.dropFirst(8)) : nil } }
     var displayTitle: String { title.trimmingCharacters(in: .whitespaces).isEmpty ? "Sin título" : title }
 }
 

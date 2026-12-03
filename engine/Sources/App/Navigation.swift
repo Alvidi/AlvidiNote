@@ -183,3 +183,20 @@ struct Breadcrumb: View {
         }
     }
 }
+
+
+// MARK: - Menú «···» de arriba a la derecha (como en Notion): cómo se ve esta pantalla
+
+/// En las pantallas que no son páginas, el menú solo lleva la opción de ancho.
+struct WidthButton: View {
+    @Binding var wide: Bool
+
+    var body: some View {
+        Menu {
+            Toggle(isOn: $wide) { Label("Ancho completo", systemImage: "arrow.left.and.right") }
+        } label: {
+            Label("Más", systemImage: "ellipsis.circle")
+        }
+        .help("Opciones de esta pantalla")
+    }
+}

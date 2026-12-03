@@ -48,8 +48,24 @@ struct OptionChip: View {
 struct PageIcon: View {
     let meta: PageMeta
     var size: CGFloat = 14
+    /// Carpeta de adjuntos del cuaderno abierto (la pone la app al abrirlo).
+    static var filesDir: URL?
+    private static var cache: [String: NSImage] = [:]
+
+    /// Una imagen de adjuntos, leída una sola vez.
+    static func image(named name: String) -> NSImage? {
+        if let hit = cache[name] { return hit }
+        guard let url = filesDir?.appendingPathComponent(name), let image = NSImage(contentsOf: url), image.isValid else { return nil }
+        cache[name] = image
+        return image
+    }
+
     var body: some View {
-        if let icon = meta.icon, !icon.isEmpty {
+        if let file = meta.iconFile, let image = PageIcon.image(named: file) {
+            Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
+                .frame(width: size + 3, height: size + 3)
+                .clipShape(RoundedRectangle(cornerRadius: max(2, size / 5)))
+        } else if let icon = meta.emoji {
             Text(icon).font(.system(size: size))
         } else {
             Image(systemName: meta.isDatabase ? "tablecells" : "doc.text")

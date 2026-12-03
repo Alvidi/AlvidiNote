@@ -10,6 +10,7 @@ struct AlvidiNoteApp: App {
     @StateObject private var model = AppModel()
     @StateObject private var calendar = CalendarStore()
     @StateObject private var links = LinkStore()
+    @StateObject private var markets = MarketStore()
 
     var body: some Scene {
         Window("AlvidiNote", id: "main") {
@@ -17,9 +18,10 @@ struct AlvidiNoteApp: App {
                 .environmentObject(model)
                 .environmentObject(calendar)
                 .environmentObject(links)
+                .environmentObject(markets)
                 .tint(Theme.green)
                 .frame(minWidth: 860, minHeight: 540)
-                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root) }
+                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root) }
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -30,7 +32,7 @@ struct AlvidiNoteApp: App {
                 Button("Nueva base de datos") { model.createPage(database: true) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(model.needsSetup)
-                Button("Nueva contabilidad") { model.createPage(budget: true) }
+                Button("Nuevas cuentas") { model.createPage(budget: true) }
                     .disabled(model.needsSetup)
             }
             CommandGroup(after: .textEditing) {
@@ -60,6 +62,7 @@ struct AlvidiNoteApp: App {
                 .environmentObject(model)
                 .environmentObject(calendar)
                 .environmentObject(links)
+                .environmentObject(markets)
                 .tint(Theme.green)
                 .frame(width: 640, height: 620)
         }
@@ -80,7 +83,7 @@ struct RootView: View {
                 } detail: {
                     VStack(spacing: 0) {
                         TabBar()
-                        if case .page(let id)? = model.route { Breadcrumb(id: id) }
+                        if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
                         detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                         .animation(.easeOut(duration: 0.14), value: model.route)
@@ -113,6 +116,7 @@ struct RootView: View {
                     case .archive: ArchiveScreen()
                     case .calendar: CalendarScreen()
                     case .links: LinksScreen()
+                    case .invest: InvestScreen()
                     case .settings: OptionsScreen()
                     case .page(let id): PageScreen(id: id, store: model.store).id(id).transition(.opacity)
                     }
