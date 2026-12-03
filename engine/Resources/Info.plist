@@ -16,6 +16,6 @@
   <key>NSCalendarsFullAccessUsageDescription</key><string>AlvidiNote enseña tus calendarios y te deja crear y cambiar eventos en ellos.</string>
   <key>NSCalendarsUsageDescription</key><string>AlvidiNote enseña tus calendarios y te deja crear y cambiar eventos en ellos.</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSHumanReadableCopyright</key><string>AlvidiNote · tus datos se quedan en tu Mac</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Alvidi. Gratis para usar; no se puede vender ni redistribuir sin permiso.</string>
 </dict>
 </plist>

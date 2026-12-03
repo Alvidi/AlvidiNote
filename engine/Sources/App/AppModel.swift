@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum Route: Hashable {
-    case home, archive, calendar, links, invest, settings
+    case home, archive, calendar, links, localLinks, invest, settings
     case page(String)
 }
 
@@ -50,7 +50,8 @@ final class AppModel: ObservableObject {
         case .home: return ("house", nil, "Inicio")
         case .archive: return ("archivebox", nil, "Archivo")
         case .calendar: return ("calendar", nil, "Calendario")
-        case .links: return ("link", nil, "Enlaces")
+        case .links: return ("link", nil, "Enlaces web")
+        case .localLinks: return ("folder", nil, "Enlaces locales")
         case .invest: return ("chart.line.uptrend.xyaxis", nil, "Inversiones")
         case .settings: return ("gearshape", nil, "Opciones")
         case .page(let id):

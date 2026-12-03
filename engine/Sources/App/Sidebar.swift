@@ -26,7 +26,8 @@ struct Sidebar: View {
             VStack(alignment: .leading, spacing: 1) {
                 NavRow(title: "Inicio", symbol: "house", selected: model.route == .home) { model.route = .home }
                 NavRow(title: "Calendario", symbol: "calendar", selected: model.route == .calendar) { model.route = .calendar }
-                NavRow(title: "Enlaces", symbol: "link", selected: model.route == .links) { model.route = .links }
+                NavRow(title: "Enlaces web", symbol: "link", selected: model.route == .links) { model.route = .links }
+                NavRow(title: "Enlaces locales", symbol: "folder", selected: model.route == .localLinks) { model.route = .localLinks }
                 NavRow(title: "Inversiones", symbol: "chart.line.uptrend.xyaxis", selected: model.route == .invest) { model.route = .invest }
                 NavRow(title: "Buscar", symbol: "magnifyingglass", selected: false) { model.showSearch = true }
 

@@ -15,41 +15,16 @@
 
 ## Qué es
 
-AlvidiNote es una app de notas para organizarlo todo: páginas dentro de páginas, bases de datos con campos, un archivo donde nada se pierde y un historial de versiones. Está hecha en Swift (SwiftUI + AppKit), sin servidores ni cuentas: lo que escribes se guarda como archivos de texto en una carpeta tuya.
+AlvidiNote junta en una sola app de Mac lo que suele estar repartido en varias: notas, bases de datos, calendario, enlaces e inversiones. Sin cuentas ni servidores: todo se guarda como archivos de texto en una carpeta tuya.
 
-### Funciones
-
-- **Páginas dentro de páginas**, en una barra lateral con arrastrar y soltar.
-- **Editor de texto**: escribe `/` al principio de una línea para insertar títulos, listas, tareas, citas, código, tablas o imágenes.
-  - Al seleccionar texto sale una barra para ponerlo en negrita, cursiva o tachado, o convertir la línea en título, lista, tarea o cita.
-  - Los símbolos de Markdown no se ven: un título es un título mientras escribes. Tres guiones seguidos hacen una raya.
-  - Cada línea puede llevar color de fondo.
-  - ⌘B y ⌘I ponen negrita y cursiva.
-  - Las listas continúan solas al pulsar Intro, y las casillas `[ ]` se marcan con un clic.
-  - Si pegas una imagen, se guarda y se ve dentro de la página.
-- **Bases de datos** con vista de **tabla** y de **tablero**. Los campos pueden ser texto, número, selección, etiquetas, fecha, casilla o enlace. Cada fila es también una página.
-- **Tablas y bases de datos dentro de las páginas** (`/tabla`, `/base de datos`).
-  - Las tablas tienen color por celda, fila o columna, y sus filas y columnas se añaden con las barras «+» y se mueven arrastrando su asa.
-- **Bloques de código** en su propia caja, con selector de lenguaje y botón de copiar.
-- **Cuentas**: una tabla de gastos con precio, periodo (mes, año…) y botón Activo / Inactivo. Abajo muestra el total al año y la media al mes, contando solo lo activo.
-- **Un «+» y una flecha en cada línea**, al pasar el ratón: el «+» abre una línea debajo; la flecha se arrastra para mover la línea, o se pulsa para eliminar, duplicar, convertir o dar color. ⌘⇧↑ / ⌘⇧↓ mueven la línea.
-- **Cada página decide cómo se ve**, desde el menú ··· de arriba a la derecha: ancho completo o columna, y bloqueada o no. Las páginas pueden llevar una imagen de icono y una portada.
-- **Navegación**: atrás y adelante (⌘[ ⌘]), y arrastrar páginas en la barra lateral para reordenarlas o meterlas dentro de otras.
-- **Archivo**: al eliminar algo va al Archivo, desde donde se puede restaurar o borrar para siempre (con confirmación).
-- **Historial** de cada página, para volver a cualquier versión anterior.
-- **Búsqueda** en todo el cuaderno con ⌘K.
-- **Inicio**: lo que tienes hoy, un mes en pequeño, tus enlaces, tus inversiones, tus páginas como carpetas y lo último editado. Los bloques se reordenan arrastrándolos y se pueden encoger.
-- **Pestañas y ruta**, como en Notion: varias pestañas abiertas (⌘T) y la ruta de la página arriba para saltar a cualquiera de sus páginas padre.
-- **Subpáginas dentro de la página**: aparecen como una fila con su icono y su título (`/página` crea una).
-- **Calendario**, con vista de mes (se cambia con las flechas) y de semana.
-  - Usa los calendarios que ya tiene tu Mac (Google, iCloud, Outlook…): lo que escribes en AlvidiNote va a esa cuenta y de ahí a tu teléfono, con sus avisos; y al revés.
-  - Cada calendario hace de etiqueta, con su color. Eventos que se repiten, avisos, copiar y pegar con el botón derecho.
-  - Los eventos no se guardan en `data/`: viven en tu cuenta de calendario.
-- **Enlaces**: tus webs guardadas como si fueran apps, con su icono; se abren en tu navegador. Se guardan en `data/enlaces.json`. Para conseguir el icono, la app se lo pide a esa web.
-- **Inversiones**: una lista de seguimiento (acciones, índices, criptomonedas, fondos por su ISIN) con precio y gráfica, y carteras donde apuntas cuánto tienes y cuánto pagaste para ver lo que vale hoy.
-  - No se conecta con ningún banco ni cuenta: solo consulta precios públicos (Yahoo Finance). Lo que apuntas se guarda en `data/inversiones.json`.
-- **Importar de Notion**: `engine/Tools/importar_notion.py` pasa una exportación de Notion en HTML (páginas, iconos, portadas, tablas con colores, bases de datos, imágenes y PDFs) a tu carpeta de datos.
-- **MCP**: un asistente de IA compatible (por ejemplo Claude, ChatGPT para Mac o Codex) puede buscar, leer y escribir en tu cuaderno, con respuestas cortas en Markdown. Se conecta con un botón desde **Opciones**.
+- **Notas**: páginas dentro de páginas, con un editor tipo Notion (títulos, listas, tareas, tablas, código, imágenes).
+- **Bases de datos**: en tabla o en tablero; cada fila es también una página.
+- **Calendario**: usa las cuentas que ya tiene tu Mac (Google, iCloud, Outlook…).
+- **Enlaces web**: tus webs guardadas como si fueran apps.
+- **Enlaces locales**: las carpetas de tus proyectos, a un clic del Finder.
+- **Inversiones**: precios y carteras, sin conectar ningún banco.
+- **Nada se pierde**: archivo, historial de versiones y búsqueda con ⌘K.
+- **Importa de Notion** y, si quieres, **se conecta con una IA** (MCP).
 
 ## Estructura del proyecto
 
@@ -144,8 +119,10 @@ Lo que la IA lee viaja a ella como parte de la conversación. AlvidiNote no abre
 - [ ] Leer desde el móvil
 - [ ] Versiones firmadas para descargar
 
-## Licencia
+## Uso y licencia
 
-Todavía sin licencia definida (proyecto en desarrollo).
+AlvidiNote es **gratis**: cualquiera puede descargarla y usarla.
 
-La carpeta `referencias/` contiene material de terceros con su propia licencia, incluida dentro de ella.
+No se puede **vender**, **redistribuir** ni **publicar versiones modificadas** sin permiso de su autor. El código está a la vista para que se vea cómo funciona y para compilarla uno mismo, no para reutilizarlo en otros productos.
+
+Las condiciones completas están en [`LICENSE`](LICENSE) y dentro de la app, en **Opciones → Uso y licencia**.

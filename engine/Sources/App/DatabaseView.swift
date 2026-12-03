@@ -342,7 +342,7 @@ struct DatabaseView: View {
                     .frame(width: 9)
                     .contentShape(Rectangle())
                     .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                    .gesture(DragGesture(minimumDistance: 1)
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { v in
                             if dragStart[def.id] == nil { dragStart[def.id] = width(def) }
                             liveWidths[def.id] = max(80, (dragStart[def.id] ?? 160) + v.translation.width)

@@ -11,9 +11,9 @@ struct HomeScreen: View {
     @AppStorage("inicioEncogidos") private var collapsedRaw = ""
     @AppStorage("inicioAncho") private var wide = false
 
-    private static let all = ["hoy", "enlaces", "inversiones", "paginas", "recientes"]
+    private static let all = ["hoy", "enlaces", "locales", "inversiones", "paginas", "recientes"]
     private static let titles: [String: (String, String)] = [
-        "hoy": ("Calendario", "calendar"), "enlaces": ("Enlaces", "link"),
+        "hoy": ("Calendario", "calendar"), "enlaces": ("Enlaces web", "link"), "locales": ("Enlaces locales", "folder"),
         "inversiones": ("Inversiones", "chart.line.uptrend.xyaxis"),
         "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
     ]
@@ -27,7 +27,8 @@ struct HomeScreen: View {
     /// Hay bloques que solo salen si tienen algo que enseñar.
     private func isAvailable(_ id: String) -> Bool {
         switch id {
-        case "enlaces": return !links.links.isEmpty
+        case "enlaces": return !links.web.isEmpty
+        case "locales": return !links.local.isEmpty
         case "inversiones": return !market.data.watch.isEmpty
         case "paginas": return !model.sidebarChildren(of: nil).isEmpty
         default: return true
@@ -74,7 +75,8 @@ struct HomeScreen: View {
     private func block(_ id: String) -> some View {
         switch id {
         case "hoy": TodayEvents().homeBlock()
-        case "enlaces": HomeLinks()
+        case "enlaces": HomeLinks(local: false)
+        case "locales": HomeLinks(local: true)
         case "inversiones": HomeMarkets()
         case "paginas":
             VStack(alignment: .leading, spacing: 10) {
@@ -151,7 +153,9 @@ struct HomeScreen: View {
                         .shadow(color: .black.opacity(dragId == id ? 0.35 : 0), radius: 14, y: 6)
                         .zIndex(dragId == id ? 1 : 0)
                         .transaction { if dragId == id { $0.animation = nil } }
-                        .gesture(DragGesture(minimumDistance: 10)
+                        // En coordenadas de la ventana: si se midiera respecto al propio bloque, cada cambio de sitio
+                        // movería la referencia y el bloque saltaría de un lado a otro.
+                        .gesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
                             .onChanged { value in dragChanged(id, value.translation.height, within: shown) }
                             .onEnded { _ in
                                 withAnimation(.easeOut(duration: 0.18)) { dragOffset = 0 }

@@ -9,6 +9,7 @@ struct OptionsScreen: View {
         Form {
             AgentsOptions()
             DataOptions()
+            LicenseOptions()
         }
         .formStyle(.grouped)
         .frame(maxWidth: 760)
@@ -219,6 +220,77 @@ struct DataOptions: View {
                 }
             }
             if !message.isEmpty { Text(message).font(.callout).foregroundStyle(Theme.green) }
+        }
+    }
+}
+
+// MARK: Uso y licencia
+
+/// Las condiciones de uso. Es el mismo texto que el archivo LICENSE del proyecto.
+enum License {
+    static let summary = "AlvidiNote es gratis: cualquiera puede usarla. No se puede vender, redistribuir ni publicar versiones modificadas sin permiso de su autor."
+    static let text = """
+AlvidiNote — Condiciones de uso
+
+Copyright © 2026 Alvidi. Todos los derechos reservados.
+
+1. Uso gratuito
+Cualquier persona puede descargar, compilar y usar AlvidiNote sin pagar nada, para sus cosas personales o para su trabajo.
+
+2. Lo que no se puede hacer sin permiso escrito del autor
+- Venderla, alquilarla o cobrar por ella, sola o dentro de otro producto o servicio.
+- Redistribuirla: repartir o publicar copias del programa o de su código, modificadas o no.
+- Publicar programas derivados de ella o usar partes de su código en otros proyectos.
+- Usar el nombre «AlvidiNote» o su logo para otro producto.
+
+3. El código está a la vista
+El código se publica para que se pueda ver cómo funciona y para que cada uno compile la app en su Mac. Que esté a la vista no da más derechos que los de este texto. Puedes hacer cambios para tu propio uso, siempre que no los repartas.
+
+4. Tus datos son tuyos
+Lo que escribes se guarda en tu ordenador. El autor no lo recibe ni puede verlo.
+
+5. Sin garantía
+AlvidiNote se ofrece tal cual, sin garantía de ningún tipo. El autor no responde de pérdidas de datos ni de otros daños derivados de su uso. Haz copias de tu carpeta de datos.
+
+6. Pedir permiso
+Para cualquier uso que no esté permitido aquí, escribe al autor: https://github.com/Alvidi
+
+7. Cambios
+Estas condiciones pueden cambiar en versiones futuras. A cada versión se le aplican las que la acompañan.
+"""
+}
+
+struct LicenseOptions: View {
+    @State private var showing = false
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
+
+    var body: some View {
+        Section("Uso y licencia") {
+            Text(License.summary).font(.callout)
+            HStack {
+                Button("Leer las condiciones") { showing = true }
+                Spacer()
+                if !version.isEmpty { Text("Versión \(version)").font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .sheet(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    Text(License.text)
+                        .font(.callout)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(24)
+                }
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Cerrar") { showing = false }.keyboardShortcut(.defaultAction)
+                }
+                .padding(14)
+            }
+            .frame(width: 540, height: 520)
         }
     }
 }

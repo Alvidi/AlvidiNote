@@ -1,17 +1,30 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
-// MARK: - Enlaces: webs guardadas que se abren en el navegador
+// MARK: - Enlaces: webs que se abren en el navegador, y carpetas o archivos del Mac que se abren en el Finder
 
 struct LinkItem: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var title: String
     var url: String
+
+    /// Una carpeta o un archivo de este Mac (su dirección empieza por file://), no una web.
+    var isLocal: Bool { url.hasPrefix("file://") }
+    var path: String { URL(string: url)?.path ?? url }
+    var exists: Bool { FileManager.default.fileExists(atPath: path) }
+    /// Dónde está, abreviado: «~/Desktop/SoftwareDep».
+    var whereText: String {
+        let parent = (path as NSString).deletingLastPathComponent
+        return (parent as NSString).abbreviatingWithTildeInPath
+    }
 }
 
 @MainActor
 final class LinkStore: ObservableObject {
     @Published private(set) var links: [LinkItem] = []
+    var web: [LinkItem] { links.filter { !$0.isLocal } }
+    var local: [LinkItem] { links.filter { $0.isLocal } }
     /// Sube cuando llega un icono nuevo, para que se repinte.
     @Published private(set) var iconRevision = 0
     private var root: URL?
@@ -25,7 +38,7 @@ final class LinkStore: ObservableObject {
         guard let file, let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([LinkItem].self, from: data) else { links = []; return }
         links = saved
-        for link in links where icon(for: link) == nil { fetchIcon(for: link) }
+        for link in links where !link.isLocal && icon(for: link) == nil { fetchIcon(for: link) }
     }
 
     private func persist() {
@@ -51,7 +64,9 @@ final class LinkStore: ObservableObject {
 
     func save(_ link: LinkItem) {
         var item = link
-        if item.title.trimmingCharacters(in: .whitespaces).isEmpty { item.title = Self.shortHost(item.url) }
+        if item.title.trimmingCharacters(in: .whitespaces).isEmpty {
+            item.title = item.isLocal ? (item.path as NSString).lastPathComponent : Self.shortHost(item.url)
+        }
         if let i = links.firstIndex(where: { $0.id == item.id }) {
             let changedSite = URL(string: links[i].url)?.host != URL(string: item.url)?.host
             links[i] = item
@@ -60,7 +75,15 @@ final class LinkStore: ObservableObject {
             links.append(item)
         }
         persist()
-        if icon(for: item) == nil { fetchIcon(for: item) }
+        if !item.isLocal, icon(for: item) == nil { fetchIcon(for: item) }
+    }
+
+    /// Guarda una carpeta o un archivo del Mac. Si ya estaba, no lo repite.
+    func addLocal(_ file: URL) {
+        let url = file.standardizedFileURL.absoluteString
+        guard file.isFileURL, !links.contains(where: { $0.url == url }) else { return }
+        links.append(LinkItem(title: file.lastPathComponent, url: url))
+        persist()
     }
 
     func delete(_ id: String) {
@@ -71,14 +94,21 @@ final class LinkStore: ObservableObject {
 
     func move(_ id: String, by delta: Int) {
         guard let i = links.firstIndex(where: { $0.id == id }) else { return }
-        let j = i + delta
+        // Se mueve entre los de su mismo tipo: una web no salta por encima de las carpetas.
+        var j = i + delta
+        while links.indices.contains(j), links[j].isLocal != links[i].isLocal { j += delta }
         guard links.indices.contains(j) else { return }
         links.swapAt(i, j)
         persist()
     }
 
+    /// Una web se abre en el navegador; una carpeta, en el Finder; un archivo, con su programa.
     func open(_ link: LinkItem) {
         if let url = URL(string: link.url) { NSWorkspace.shared.open(url) }
+    }
+
+    func reveal(_ link: LinkItem) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: link.path)])
     }
 
     // Iconos
@@ -86,6 +116,8 @@ final class LinkStore: ObservableObject {
     private func iconFile(for link: LinkItem) -> URL? { iconsDir?.appendingPathComponent(link.id) }
 
     func icon(for link: LinkItem) -> NSImage? {
+        // Carpetas y archivos llevan el mismo icono que en el Finder.
+        if link.isLocal { return NSWorkspace.shared.icon(forFile: link.path) }
         guard let file = iconFile(for: link), let image = NSImage(contentsOf: file), image.isValid else { return nil }
         return image
     }
@@ -156,38 +188,97 @@ final class LinkStore: ObservableObject {
 // MARK: - Pantalla
 
 struct LinksScreen: View {
+    /// false: las webs. true: las carpetas y archivos de este Mac.
+    let local: Bool
     @EnvironmentObject var store: LinkStore
     @State private var editing: LinkDraft?
-    @AppStorage("enlacesAncho") private var wide = false
+    @State private var dropping = false
+    @AppStorage("enlacesAncho") private var wideWeb = false
+    @AppStorage("localesAncho") private var wideLocal = false
+
+    private var wide: Binding<Bool> { local ? $wideLocal : $wideWeb }
+    private var items: [LinkItem] { local ? store.local : store.web }
+    private var title: String { local ? "Enlaces locales" : "Enlaces web" }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Enlaces").font(.system(size: 34, weight: .bold))
+                    Text(title).font(.system(size: 34, weight: .bold))
                     Spacer()
-                    Button { editing = LinkDraft(link: LinkItem(title: "", url: ""), isNew: true) } label: { Label("Añadir enlace", systemImage: "plus") }
-                        .buttonStyle(.borderedProminent).tint(Theme.green)
+                    Button {
+                        if local { pickLocal() } else { editing = LinkDraft(link: LinkItem(title: "", url: ""), isNew: true) }
+                    } label: {
+                        Label(local ? "Añadir carpeta" : "Añadir web", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent).tint(Theme.green)
                 }
                 .padding(.top, 48)
-                Text("Tus webs a mano. Al pulsar una se abre en tu navegador.")
+                Text(local ? "Las carpetas de tus proyectos. Al pulsar una se abre en el Finder. Para añadirlas, arrástralas aquí."
+                           : "Tus webs a mano. Al pulsar una se abre en tu navegador.")
                     .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
-                if store.links.isEmpty {
-                    Text("Todavía no hay ninguno. Añade el primero, por ejemplo tu correo.").foregroundStyle(.tertiary)
+                if items.isEmpty {
+                    Text(local ? "Todavía no hay ninguna. Arrastra aquí la carpeta de un proyecto desde el Finder."
+                               : "Todavía no hay ninguna. Añade la primera, por ejemplo tu correo.").foregroundStyle(.tertiary)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
-                    ForEach(store.links) { link in
+                    ForEach(items) { link in
                         LinkTile(link: link, onEdit: { editing = LinkDraft(link: link, isNew: false) })
                     }
                 }
             }
-            .frame(maxWidth: wide ? .infinity : 860, alignment: .leading)
+            .frame(maxWidth: wide.wrappedValue ? .infinity : 860, alignment: .leading)
             .padding(.horizontal, 48).padding(.bottom, 40)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 400, alignment: .top)
         }
-        .navigationTitle("Enlaces")
-        .toolbar { ToolbarItem { WidthButton(wide: $wide) } }
+        .overlay {
+            if dropping { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.green, lineWidth: 2).padding(10).allowsHitTesting(false) }
+        }
+        .onDrop(of: local ? [UTType.fileURL] : [], isTargeted: $dropping) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in store.addLocal(url) }
+                }
+            }
+            return true
+        }
+        .navigationTitle(title)
+        .toolbar { ToolbarItem { WidthButton(wide: wide) } }
         .sheet(item: $editing) { LinkEditor(draft: $0).environmentObject(store) }
+    }
+
+    private func pickLocal() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Añadir"
+        panel.message = "Elige las carpetas (o archivos) que quieres tener a mano."
+        guard panel.runModal() == .OK else { return }
+        panel.urls.forEach { store.addLocal($0) }
+    }
+}
+
+/// El icono de un enlace: el de la web, el del Finder, o la inicial sobre el verde de la app.
+private struct LinkIcon: View {
+    let link: LinkItem
+    let size: CGFloat
+    @EnvironmentObject var store: LinkStore
+
+    var body: some View {
+        Group {
+            if let image = store.icon(for: link) {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+            } else {
+                ZStack {
+                    Theme.green.opacity(0.85)
+                    Text(String(link.title.prefix(1)).uppercased()).font(.system(size: size * 0.46, weight: .bold)).foregroundStyle(.white)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: link.isLocal ? 0 : size * 0.23))
     }
 }
 
@@ -198,26 +289,22 @@ private struct LinkTile: View {
     @EnvironmentObject var store: LinkStore
     @State private var hover = false
 
+    /// La carpeta ya no está donde se guardó (se movió o se borró).
+    private var missing: Bool { link.isLocal && !link.exists }
+    private var subtitle: String {
+        if missing { return "No se encuentra" }
+        return link.isLocal ? link.whereText : LinkStore.shortHost(link.url)
+    }
+
     var body: some View {
         let _ = store.iconRevision
         Button { store.open(link) } label: {
             VStack(spacing: 8) {
-                Group {
-                    if let image = store.icon(for: link) {
-                        Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-                    } else {
-                        // Sin icono: la inicial sobre el verde de la app.
-                        ZStack {
-                            Theme.green.opacity(0.85)
-                            Text(String(link.title.prefix(1)).uppercased()).font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
-                        }
-                    }
-                }
-                .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 13))
+                LinkIcon(link: link, size: 56)
                 Text(link.title).font(.callout.weight(.medium)).lineLimit(1)
-                Text(LinkStore.shortHost(link.url)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(missing ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary)).lineLimit(1).truncationMode(.head)
             }
+            .opacity(missing ? 0.6 : 1)
             .padding(12)
             .frame(maxWidth: .infinity)
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
@@ -225,67 +312,68 @@ private struct LinkTile: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help(link.url)
+        .help(link.isLocal ? link.path : link.url)
         .contextMenu {
-            Button { store.open(link) } label: { Label("Abrir en el navegador", systemImage: "safari") }
-            Button { onEdit() } label: { Label("Editar", systemImage: "pencil") }
+            if link.isLocal {
+                Button { store.open(link) } label: { Label("Abrir", systemImage: "folder") }
+                Button { store.reveal(link) } label: { Label("Mostrar en el Finder", systemImage: "magnifyingglass") }
+                Button { onEdit() } label: { Label("Cambiar el nombre", systemImage: "pencil") }
+            } else {
+                Button { store.open(link) } label: { Label("Abrir en el navegador", systemImage: "safari") }
+                Button { onEdit() } label: { Label("Editar", systemImage: "pencil") }
+            }
             Button {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(link.url, forType: .string)
-            } label: { Label("Copiar la dirección", systemImage: "doc.on.doc") }
-            Button { store.refreshIcon(for: link) } label: { Label("Actualizar icono", systemImage: "arrow.clockwise") }
+                NSPasteboard.general.setString(link.isLocal ? link.path : link.url, forType: .string)
+            } label: { Label(link.isLocal ? "Copiar la ruta" : "Copiar la dirección", systemImage: "doc.on.doc") }
+            if !link.isLocal { Button { store.refreshIcon(for: link) } label: { Label("Actualizar icono", systemImage: "arrow.clockwise") } }
             Divider()
             Button { store.move(link.id, by: -1) } label: { Label("Mover antes", systemImage: "arrow.left") }
             Button { store.move(link.id, by: 1) } label: { Label("Mover después", systemImage: "arrow.right") }
             Divider()
-            Button(role: .destructive) { store.delete(link.id) } label: { Label("Eliminar", systemImage: "trash") }
+            Button(role: .destructive) { store.delete(link.id) } label: { Label(link.isLocal ? "Quitar de aquí" : "Eliminar", systemImage: "trash") }
         }
     }
 }
 
 /// Los enlaces en Inicio: una fila de iconos para abrirlos de un clic.
 struct HomeLinks: View {
+    let local: Bool
     @EnvironmentObject var store: LinkStore
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         let _ = store.iconRevision
-        if !store.links.isEmpty {
+        let items = local ? store.local : store.web
+        if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Enlaces").font(.headline).foregroundStyle(.secondary)
+                    Text(local ? "Enlaces locales" : "Enlaces web").font(.headline).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Ver todos") { model.route = .links }.buttonStyle(.borderless)
+                    Button("Ver todos") { model.route = local ? .localLinks : .links }.buttonStyle(.borderless)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
-                    ForEach(store.links) { link in
-                        Button { store.open(link) } label: {
-                            VStack(spacing: 6) {
-                                Group {
-                                    if let image = store.icon(for: link) {
-                                        Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-                                    } else {
-                                        ZStack {
-                                            Theme.green.opacity(0.85)
-                                            Text(String(link.title.prefix(1)).uppercased()).font(.system(size: 20, weight: .bold)).foregroundStyle(.white)
-                                        }
-                                    }
-                                }
-                                .frame(width: 42, height: 42)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                Text(link.title).font(.caption).lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(link.url)
-                    }
-                }
+                row(items)
             }
             .homeBlock()
+        }
+    }
+
+    private func row(_ items: [LinkItem]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+            ForEach(items) { link in
+                Button { store.open(link) } label: {
+                    VStack(spacing: 6) {
+                        LinkIcon(link: link, size: 42)
+                        Text(link.title).font(.caption).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(link.isLocal ? link.path : link.url)
+            }
         }
     }
 }
@@ -304,16 +392,26 @@ private struct LinkEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(draft.isNew ? "Añadir enlace" : "Editar enlace").font(.title2.weight(.semibold))
-            Form {
-                TextField("Dirección", text: $draft.link.url, prompt: Text("mail.google.com"))
-                TextField("Nombre", text: $draft.link.title, prompt: Text("Si lo dejas vacío, se usa el de la web"))
+            if draft.link.isLocal {
+                Text("Cambiar el nombre").font(.title2.weight(.semibold))
+                Form {
+                    TextField("Nombre", text: $draft.link.title, prompt: Text("Si lo dejas vacío, se usa el de la carpeta"))
+                }
+                Text(draft.link.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text("Solo cambia el nombre que se ve aquí, no el de la carpeta.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(draft.isNew ? "Añadir web" : "Editar web").font(.title2.weight(.semibold))
+                Form {
+                    TextField("Dirección", text: $draft.link.url, prompt: Text("mail.google.com"))
+                    TextField("Nombre", text: $draft.link.title, prompt: Text("Si lo dejas vacío, se usa el de la web"))
+                }
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Theme.red) }
             HStack {
                 Spacer()
                 Button("Cancelar") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Guardar") {
+                    if draft.link.isLocal { store.save(draft.link); dismiss(); return }
                     guard let url = LinkStore.normalized(draft.link.url) else {
                         message = "Esa dirección no parece una web. Prueba con algo como «gmail.com»."
                         return
