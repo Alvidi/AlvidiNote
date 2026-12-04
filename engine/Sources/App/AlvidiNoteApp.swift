@@ -11,6 +11,7 @@ struct AlvidiNoteApp: App {
     @StateObject private var calendar = CalendarStore()
     @StateObject private var links = LinkStore()
     @StateObject private var markets = MarketStore()
+    @StateObject private var stickies = StickyStore()
 
     var body: some Scene {
         Window("AlvidiNote", id: "main") {
@@ -19,9 +20,10 @@ struct AlvidiNoteApp: App {
                 .environmentObject(calendar)
                 .environmentObject(links)
                 .environmentObject(markets)
+                .environmentObject(stickies)
                 .tint(Theme.green)
                 .frame(minWidth: 860, minHeight: 540)
-                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root) }
+                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root) }
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -33,6 +35,10 @@ struct AlvidiNoteApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(model.needsSetup)
                 Button("Nuevas cuentas") { model.createPage(budget: true) }
+                    .disabled(model.needsSetup)
+                Button("Nuevas tareas") { model.createPage(tasks: true) }
+                    .disabled(model.needsSetup)
+                Button("Nueva pizarra") { model.createPage(whiteboard: true) }
                     .disabled(model.needsSetup)
             }
             CommandGroup(after: .textEditing) {
@@ -63,10 +69,33 @@ struct AlvidiNoteApp: App {
                 .environmentObject(calendar)
                 .environmentObject(links)
                 .environmentObject(markets)
+                .environmentObject(stickies)
                 .tint(Theme.green)
                 .frame(width: 640, height: 620)
         }
     }
+}
+
+/// Deja la barra de la ventana limpia: sin el título repetido y sin la raya de debajo.
+private struct WindowChrome: NSViewRepresentable {
+    final class Probe: NSView {
+        private var watch: NSKeyValueObservation?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            // SwiftUI vuelve a mostrar el título cada vez que cambia de pantalla: se vuelve a ocultar.
+            watch = window?.observe(\.titleVisibility, options: [.new]) { window, _ in
+                if window.titleVisibility != .hidden { DispatchQueue.main.async { window.titleVisibility = .hidden } }
+            }
+        }
+        func apply() {
+            guard let window else { return }
+            if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.apply() }
 }
 
 struct RootView: View {
@@ -82,11 +111,15 @@ struct RootView: View {
                         .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 360)
                 } detail: {
                     VStack(spacing: 0) {
-                        TabBar()
                         if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
                         detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                         .animation(.easeOut(duration: 0.14), value: model.route)
+                        .background(GeometryReader { geo in
+                            Color.clear.onChange(of: geo.size.width, initial: true) { _, w in
+                                if abs(LayoutMetrics.shared.detailWidth - w) > 1 { LayoutMetrics.shared.detailWidth = w }
+                            }
+                        })
                         .toolbar {
                             ToolbarItemGroup(placement: .navigation) {
                                 Button { model.goBack() } label: { Image(systemName: "chevron.left") }
@@ -96,8 +129,13 @@ struct RootView: View {
                                     .disabled(!model.canGoForward)
                                     .help("Adelante (⌘])")
                             }
+                            // Las pestañas van en la propia barra de la ventana, en una sola fila (como en Notion).
+                            ToolbarItem(placement: .navigation) { TabBar() }
+                            // Empuja el menú ··· de cada pantalla al borde derecho.
+                            ToolbarItem { Spacer() }
                         }
                 }
+                .background(WindowChrome())
                 .sheet(isPresented: $model.showSearch) { SearchSheet().environmentObject(model) }
             }
         }

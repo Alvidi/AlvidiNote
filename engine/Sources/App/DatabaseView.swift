@@ -226,6 +226,12 @@ struct DatabaseView: View {
     @State private var sortBy: String?
     @State private var ascending = true
     @State private var renaming: PropDef?
+    /// Tablero: el nombre de la columna que se está creando (nil = no se está creando ninguna).
+    @State private var newColumn: String?
+
+    /// Las «Tareas» son siempre un tablero: no enseñan la opción de verlas como tabla.
+    private var isTasks: Bool { schema.contains { $0.id == "tarea" && $0.type == .title } }
+    private var showsBoard: Bool { isTasks || view.kind == "board" }
     @State private var newName = ""
 
     private var schema: [PropDef] { doc.page?.meta.schema ?? [] }
@@ -253,9 +259,11 @@ struct DatabaseView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
-                tab("table", "Tabla", "tablecells")
-                tab("board", "Tablero", "rectangle.split.3x1")
-                if view.kind == "board" {
+                if !isTasks {
+                    tab("table", "Tabla", "tablecells")
+                    tab("board", "Tablero", "rectangle.split.3x1")
+                }
+                if showsBoard {
                     let selects = schema.filter { $0.type == .select }
                     if selects.count > 1 {
                         Picker("Agrupar por", selection: Binding(get: { groupDef?.id ?? "" }, set: { var v = view; v.groupBy = $0; doc.setView(v) })) {
@@ -267,6 +275,12 @@ struct DatabaseView: View {
                     }
                 }
                 Spacer()
+                // Siempre a la vista, aunque el tablero no quepa entero: crear otra columna.
+                if showsBoard, groupDef != nil {
+                    Button { newColumn = "" } label: { Label("Columna", systemImage: "plus") }
+                        .controlSize(compact ? .small : .regular)
+                        .help("Añadir una columna al tablero, por ejemplo «Bloqueado»")
+                }
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Buscar", text: $filter)
@@ -283,12 +297,17 @@ struct DatabaseView: View {
             .padding(.bottom, 4)
             .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
 
-            if view.kind == "board" {
+            if showsBoard {
                 board
             } else {
                 table
                 if let cfg = view.budget { BudgetSummary(rows: visibleRows, cfg: cfg) }
             }
+        }
+        .alert("Nueva columna", isPresented: Binding(get: { newColumn != nil }, set: { if !$0 { newColumn = nil } })) {
+            TextField("Nombre, por ejemplo Bloqueado", text: Binding(get: { newColumn ?? "" }, set: { newColumn = $0 }))
+            Button("Añadir") { if let g = groupDef { commitColumn(g) } }
+            Button("Cancelar", role: .cancel) { newColumn = nil }
         }
         .alert("Renombrar propiedad", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Nombre", text: $newName)
@@ -487,9 +506,11 @@ struct DatabaseView: View {
                                         onAdd: {
                                             if let id = doc.addRow(props: col.key.isEmpty ? nil : [g.id: .text(col.key)]) { model.route = .page(id) }
                                         },
-                                        onDelete: { doc.archiveRow($0) })
+                                        onDelete: { doc.archiveRow($0) },
+                                        onRemoveColumn: col.key.isEmpty ? nil : { removeColumn(col.key, from: g) })
                         }
                     }
+                    addColumn(to: g)
                 }
                 .padding(.bottom, 8)
             }
@@ -502,6 +523,43 @@ struct DatabaseView: View {
             .padding(30)
             .background(RoundedRectangle(cornerRadius: 10).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(.quaternary))
         }
+    }
+}
+
+private extension DatabaseView {
+    static let columnColors = ["red", "orange", "yellow", "purple", "pink", "brown", "blue", "green", "gray"]
+
+    /// Al final del tablero: un «+» para crear otra columna (por ejemplo «Bloqueado»).
+    @ViewBuilder
+    func addColumn(to g: PropDef) -> some View {
+        Button { newColumn = "" } label: {
+            Label("Nueva columna", systemImage: "plus")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(10)
+                .frame(width: 220, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4])).foregroundStyle(Color.primary.opacity(0.18)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    func commitColumn(_ g: PropDef) {
+        guard let raw = newColumn else { return }
+        newColumn = nil
+        let name = raw.trimmingCharacters(in: .whitespaces)
+        var options = g.options ?? []
+        guard !name.isEmpty, !options.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return }
+        let used = Set(options.map(\.color))
+        let color = Self.columnColors.first { !used.contains($0) } ?? "gray"
+        options.append(SelectOption(name: name, color: color))
+        doc.updateSchema(schema.map { $0.id == g.id ? PropDef(id: $0.id, name: $0.name, type: $0.type, options: options) : $0 })
+    }
+
+    /// Quita la columna. Sus tarjetas no se pierden: pasan a «Sin estado».
+    func removeColumn(_ name: String, from g: PropDef) {
+        for row in doc.rows where (row.props?[g.id]?.display ?? "") == name { doc.setValue(row: row.id, def: g, value: nil) }
+        let options = (g.options ?? []).filter { $0.name != name }
+        doc.updateSchema(schema.map { $0.id == g.id ? PropDef(id: $0.id, name: $0.name, type: $0.type, options: options) : $0 })
     }
 }
 
@@ -623,6 +681,7 @@ struct BoardColumn: View {
     let onDrop: (String) -> Void
     let onAdd: () -> Void
     var onDelete: ((String) -> Void)? = nil
+    var onRemoveColumn: (() -> Void)? = nil
     @State private var targeted = false
 
     var body: some View {
@@ -630,8 +689,13 @@ struct BoardColumn: View {
             HStack {
                 OptionChip(name: title, color: color)
                 Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+            .contextMenu {
+                if let onRemoveColumn { Button("Quitar esta columna", role: .destructive, action: onRemoveColumn) }
+            }
             ForEach(rows) { row in
                 Button { onOpen(row.id) } label: { card(row) }
                     .buttonStyle(.plain)

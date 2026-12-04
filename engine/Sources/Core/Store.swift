@@ -165,7 +165,7 @@ struct PageMeta: Codable, Hashable, Identifiable {
     var title: String = ""
     var icon: String?
     var parent: String?
-    var type: String = "page"          // "page" | "database"
+    var type: String = "page"          // "page" | "database" | "pizarra"
     var order: Double = 0
     var archived: Bool = false
     var created: String
@@ -182,6 +182,8 @@ struct PageMeta: Codable, Hashable, Identifiable {
     var wide: Bool?
 
     var isDatabase: Bool { type == "database" }
+    /// Una pizarra para dibujar: su contenido son los trazos.
+    var isWhiteboard: Bool { type == "pizarra" }
     var isLocked: Bool { locked == true }
     /// El icono puede ser un emoji o una imagen de adjuntos ("adjunto:nombre.png").
     var iconFile: String? { icon.flatMap { $0.hasPrefix("adjunto:") ? String($0.dropFirst(8)) : nil } }
@@ -242,6 +244,19 @@ func uniquePropId(_ schema: [PropDef], _ name: String) -> String {
 func nextColor(_ used: [String]) -> String {
     optionColors.first { $0 != "gray" && !used.contains($0) } ?? optionColors[(used.count + 1) % optionColors.count]
 }
+
+/// Tareas: un tablero tipo Trello, con una columna por estado.
+func tasksSchema() -> [PropDef] {
+    [PropDef(id: "tarea", name: "Tarea", type: .title),
+     PropDef(id: "estado", name: "Estado", type: .select, options: [
+        SelectOption(name: "Por hacer", color: "gray"),
+        SelectOption(name: "En curso", color: "blue"),
+        SelectOption(name: "Hecho", color: "green")]),
+     PropDef(id: "fecha", name: "Fecha", type: .date),
+     PropDef(id: "etiquetas", name: "Etiquetas", type: .multiSelect, options: [])]
+}
+
+let tasksView = DbView(kind: "board", groupBy: "estado")
 
 func defaultSchema() -> [PropDef] {
     [PropDef(id: "nombre", name: "Nombre", type: .title),

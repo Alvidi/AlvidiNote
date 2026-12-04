@@ -19,6 +19,9 @@ AlvidiNote junta en una sola app de Mac lo que suele estar repartido en varias: 
 
 - **Notas**: páginas dentro de páginas, con un editor tipo Notion (títulos, listas, tareas, tablas, código, imágenes).
 - **Bases de datos**: en tabla o en tablero; cada fila es también una página.
+- **Tareas**: un tablero tipo Trello, con sus columnas Por hacer, En curso y Hecho.
+- **Pizarra**: una página para dibujar a mano.
+- **Notas rápidas**: pósits en Inicio para apuntar algo y tirarlo después.
 - **Calendario**: usa las cuentas que ya tiene tu Mac (Google, iCloud, Outlook…).
 - **Enlaces web**: tus webs guardadas como si fueran apps.
 - **Enlaces locales**: las carpetas de tus proyectos, a un clic del Finder.

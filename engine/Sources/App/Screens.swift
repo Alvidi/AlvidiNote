@@ -7,20 +7,23 @@ struct HomeScreen: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var links: LinkStore
     @EnvironmentObject var market: MarketStore
+    @EnvironmentObject var stickies: StickyStore
     @AppStorage("inicioOrden") private var orderRaw = ""
     @AppStorage("inicioEncogidos") private var collapsedRaw = ""
     @AppStorage("inicioAncho") private var wide = false
 
-    private static let all = ["hoy", "enlaces", "locales", "inversiones", "paginas", "recientes"]
+    private static let all = ["notas", "hoy", "enlaces", "locales", "inversiones", "paginas", "recientes"]
     private static let titles: [String: (String, String)] = [
-        "hoy": ("Calendario", "calendar"), "enlaces": ("Enlaces web", "link"), "locales": ("Enlaces locales", "folder"),
+        "notas": ("Notas rápidas", "note.text"), "hoy": ("Calendario", "calendar"), "enlaces": ("Enlaces web", "link"), "locales": ("Enlaces locales", "folder"),
         "inversiones": ("Inversiones", "chart.line.uptrend.xyaxis"),
         "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
     ]
 
     private var order: [String] {
         let saved = orderRaw.split(separator: ",").map(String.init).filter { Self.all.contains($0) }
-        return saved + Self.all.filter { !saved.contains($0) }
+        // Las notas rápidas, si no tenían sitio guardado, van arriba del todo.
+        let fresh = Self.all.filter { !saved.contains($0) }
+        return fresh.filter { $0 == "notas" } + saved + fresh.filter { $0 != "notas" }
     }
     private var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
 
@@ -75,6 +78,7 @@ struct HomeScreen: View {
     private func block(_ id: String) -> some View {
         switch id {
         case "hoy": TodayEvents().homeBlock()
+        case "notas": HomeStickies()
         case "enlaces": HomeLinks(local: false)
         case "locales": HomeLinks(local: true)
         case "inversiones": HomeMarkets()
@@ -132,6 +136,8 @@ struct HomeScreen: View {
                         .buttonStyle(.borderedProminent).tint(Theme.green).fixedSize()
                     Button { model.createPage(database: true) } label: { Label("Nueva base de datos", systemImage: "tablecells") }.fixedSize()
                     Button { model.createPage(budget: true) } label: { Label("Nuevas cuentas", systemImage: "eurosign.circle") }.fixedSize()
+                    Button { model.createPage(tasks: true) } label: { Label("Nuevas tareas", systemImage: "checklist") }.fixedSize()
+                    Button { model.createPage(whiteboard: true) } label: { Label("Nueva pizarra", systemImage: "scribble.variable") }.fixedSize()
                 }
                 .controlSize(.large)
                 .padding(.vertical, 24)
@@ -171,7 +177,7 @@ struct HomeScreen: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Inicio")
-        .toolbar { ToolbarItem { WidthButton(wide: $wide) } }
+        .toolbar { ToolbarItem(placement: .primaryAction) { WidthButton(wide: $wide) } }
     }
 }
 

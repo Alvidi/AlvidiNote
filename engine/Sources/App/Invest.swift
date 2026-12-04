@@ -445,7 +445,7 @@ struct InvestScreen: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Inversiones")
-        .toolbar { ToolbarItem { WidthButton(wide: $wide) } }
+        .toolbar { ToolbarItem(placement: .primaryAction) { WidthButton(wide: $wide) } }
         .onAppear { market.ensureAll() }
         // Mientras la pantalla está abierta, los precios se refrescan solos cada cinco minutos.
         .task {

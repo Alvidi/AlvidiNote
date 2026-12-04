@@ -253,7 +253,14 @@ struct PageScreen: View {
             .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
             // El contenido va fuera de la columna estrecha: empieza un margen antes (el «+» y la flecha de cada línea)
             // y las tablas anchas pueden llegar hasta el borde derecho de la ventana.
-            if !isDb {
+            if page.meta.isWhiteboard {
+                // Alineada con el título y con el mismo aire a los dos lados.
+                WhiteboardView(doc: doc, locked: locked)
+                    .padding(.top, 14)
+                    .padding(.leading, MarkdownTextView.gutter)
+                    .padding(.trailing, page.meta.wide == true ? MarkdownTextView.gutter - 14 : 0)
+                    .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+            } else if !isDb {
                 PageBlocks(doc: doc, locked: locked)
                     .padding(.top, 14)
                     .environment(\.pageColumn, column)
@@ -270,12 +277,12 @@ struct PageScreen: View {
         .navigationTitle(page.meta.displayTitle)
         .navigationSubtitle(model.path(of: id).map(\.displayTitle).joined(separator: " › "))
         .toolbar {
-            ToolbarItem { Text(doc.status).font(.caption).foregroundStyle(.secondary) }
-            ToolbarItem {
+            ToolbarItem(placement: .primaryAction) { Text(doc.status).font(.caption).foregroundStyle(.secondary) }
+            ToolbarItem(placement: .primaryAction) {
                 Button { showHistory = true } label: { Label("Historial", systemImage: "clock.arrow.circlepath") }
                     .help("Versiones anteriores de esta página")
             }
-            ToolbarItem {
+            ToolbarItem(placement: .primaryAction) {
                 Menu {
                     // Cómo se ve esta página (cada página guarda lo suyo), con interruptores como en Notion.
                     Toggle(isOn: Binding(get: { page.meta.wide == true },
@@ -290,6 +297,8 @@ struct PageScreen: View {
                         Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
                         Button("Nueva base de datos dentro") { doc.flush(); model.createPage(parent: id, database: true) }
                         Button("Nuevas cuentas dentro") { doc.flush(); model.createPage(parent: id, budget: true) }
+                        Button("Nuevas tareas dentro") { doc.flush(); model.createPage(parent: id, tasks: true) }
+                        Button("Nueva pizarra dentro") { doc.flush(); model.createPage(parent: id, whiteboard: true) }
                         if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
                             Button("Convertir en base de datos") {
                                 doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }

@@ -187,12 +187,18 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func createPage(parent: String? = nil, database: Bool = false, budget: Bool = false, navigate: Bool = true) -> String? {
+    func createPage(parent: String? = nil, database: Bool = false, budget: Bool = false, tasks: Bool = false, whiteboard: Bool = false, navigate: Bool = true) -> String? {
         guard let store else { return nil }
         var id: String?
         perform {
             if budget {
                 id = try store.create(title: "Cuentas", parent: parent, database: true, icon: "💶", schema: budgetSchema(), view: budgetView).meta.id
+            } else if whiteboard {
+                let page = try store.create(title: "Pizarra", parent: parent, icon: "🎨")
+                // Una pizarra pide sitio: nace a todo lo ancho (se cambia en el menú ···).
+                id = try store.update(page.meta.id) { $0.meta.type = "pizarra"; $0.meta.wide = true }.meta.id
+            } else if tasks {
+                id = try store.create(title: "Tareas", parent: parent, database: true, icon: "✅", schema: tasksSchema(), view: tasksView).meta.id
             } else {
                 id = try store.create(parent: parent, database: database).meta.id
             }

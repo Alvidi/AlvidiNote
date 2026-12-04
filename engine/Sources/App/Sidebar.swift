@@ -24,12 +24,26 @@ struct Sidebar: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
+                // El buscador, arriba del todo y con forma de campo (como en Notion).
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 12))
+                    Text("Buscar")
+                    Spacer(minLength: 0)
+                    Text("⌘K").font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
+                .contentShape(Rectangle())
+                .onTapGesture { model.showSearch = true }
+                .help("Buscar en el cuaderno (⌘K)")
+                .padding(.bottom, 8)
                 NavRow(title: "Inicio", symbol: "house", selected: model.route == .home) { model.route = .home }
                 NavRow(title: "Calendario", symbol: "calendar", selected: model.route == .calendar) { model.route = .calendar }
                 NavRow(title: "Enlaces web", symbol: "link", selected: model.route == .links) { model.route = .links }
                 NavRow(title: "Enlaces locales", symbol: "folder", selected: model.route == .localLinks) { model.route = .localLinks }
                 NavRow(title: "Inversiones", symbol: "chart.line.uptrend.xyaxis", selected: model.route == .invest) { model.route = .invest }
-                NavRow(title: "Buscar", symbol: "magnifyingglass", selected: false) { model.showSearch = true }
 
                 Text("Páginas").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     .padding(.leading, 10).padding(.top, 14).padding(.bottom, 4)
@@ -54,6 +68,8 @@ struct Sidebar: View {
                     Button("Nueva página") { model.createPage() }
                     Button("Nueva base de datos") { model.createPage(database: true) }
                     Button("Nuevas cuentas") { model.createPage(budget: true) }
+                    Button("Nuevas tareas") { model.createPage(tasks: true) }
+                    Button("Nueva pizarra") { model.createPage(whiteboard: true) }
                 } label: { Label("Nueva", systemImage: "square.and.pencil") }
                 primaryAction: { model.createPage() }
                 .help("Nueva página")
@@ -226,6 +242,8 @@ struct TreeRow: View {
                 Button("Nueva subpágina") { model.createPage(parent: page.id) }
                 Button("Nueva base de datos dentro") { model.createPage(parent: page.id, database: true) }
                 Button("Nuevas cuentas dentro") { model.createPage(parent: page.id, budget: true) }
+                Button("Nuevas tareas dentro") { model.createPage(parent: page.id, tasks: true) }
+                Button("Nueva pizarra dentro") { model.createPage(parent: page.id, whiteboard: true) }
                 Divider()
             }
             Button("Subir") { model.shift(page.id, by: -1) }

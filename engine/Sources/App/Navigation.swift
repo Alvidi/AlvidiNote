@@ -24,8 +24,9 @@ struct HScroll<Content: View>: NSViewRepresentable {
         let sv = PassScrollView()
         sv.hasHorizontalScroller = true
         sv.hasVerticalScroller = false
+        // La barra se ve siempre que haya algo fuera de la vista: así se sabe que se puede deslizar.
         sv.autohidesScrollers = true
-        sv.scrollerStyle = .overlay
+        sv.scrollerStyle = .legacy
         sv.drawsBackground = false
         sv.verticalScrollElasticity = .none
         sv.horizontalScrollElasticity = .automatic
@@ -43,6 +44,7 @@ struct HScroll<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ sv: PassScrollView, context: Context) {
         (sv.documentView as? NSHostingView<AnyView>)?.rootView = AnyView(content().environmentObject(model))
+        if sv.scrollerStyle != .legacy { sv.scrollerStyle = .legacy }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView sv: PassScrollView, context: Context) -> CGSize? {
@@ -103,29 +105,40 @@ struct RowDropDelegate: DropDelegate {
 
 // MARK: - Pestañas y ruta de la página (como en Notion)
 
+/// El ancho de la zona de contenido, para que las pestañas se estrechen cuando la ventana encoge.
+final class LayoutMetrics: ObservableObject {
+    static let shared = LayoutMetrics()
+    @Published var detailWidth: CGFloat = 900
+}
+
 struct TabBar: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var metrics = LayoutMetrics.shared
+
+    /// Lo que queda para las pestañas quitando flechas, «+» y los botones de la derecha.
+    private var tabWidth: CGFloat {
+        let room = metrics.detailWidth - 250
+        return min(190, max(46, room / CGFloat(max(model.tabs.count, 1))))
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(Array(model.tabs.enumerated()), id: \.offset) { index, route in
-                TabItem(index: index, route: route)
+                TabItem(index: index, route: route, width: tabWidth)
             }
             Button { model.newTab() } label: {
-                Image(systemName: "plus").frame(width: 34, height: 30).contentShape(Rectangle())
+                Image(systemName: "plus").font(.system(size: 11, weight: .medium)).frame(width: 30, height: 28).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(.secondary).help("Nueva pestaña (⌘T)")
-            Spacer(minLength: 0)
         }
-        .frame(height: 30)
-        .background(Color.black.opacity(0.18))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 1) }
+        .padding(.leading, 6)
     }
 }
 
 private struct TabItem: View {
     let index: Int
     let route: Route
+    let width: CGFloat
     @EnvironmentObject var model: AppModel
     @State private var hover = false
 
@@ -137,21 +150,42 @@ private struct TabItem: View {
             else { Image(systemName: label.symbol).font(.system(size: 11)).foregroundStyle(.secondary) }
             Text(label.title).font(.callout).lineLimit(1)
             Spacer(minLength: 0)
-            if model.tabs.count > 1 {
-                Button { model.closeTab(index) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
+            // Cuando la pestaña es muy estrecha, la «x» solo sale al pasar el ratón.
+            if model.tabs.count > 1, width > 80 || hover {
+                TabClose { model.closeTab(index) }
                     .opacity(hover || active ? 1 : 0)
-                    .help("Cerrar pestaña")
             }
         }
-        .padding(.horizontal, 10)
-        .frame(minWidth: 90, maxWidth: 200, maxHeight: .infinity)
+        .padding(.leading, 10).padding(.trailing, 4)
+        // Con muchas pestañas, o con la ventana estrecha, se encogen hasta quedarse en el icono (como en Notion).
+        .frame(width: width, height: 28)
         .foregroundStyle(active ? Color.primary : Color.secondary)
-        .background(active ? Color.primary.opacity(0.09) : (hover ? Color.primary.opacity(0.04) : Color.clear))
-        .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1) }
+        // Cuadradas y pegadas, con una raya entre una y otra; la abierta se ve más clara (como en Notion).
+        .background(RoundedRectangle(cornerRadius: 3).fill(active ? Color.primary.opacity(0.14) : (hover ? Color.primary.opacity(0.06) : Color.clear)))
+        .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1).padding(.vertical, 5) }
         .contentShape(Rectangle())
         .onTapGesture { model.selectTab(index) }
         .onHover { hover = $0 }
+    }
+}
+
+/// La «x» de una pestaña: pequeña a la vista, pero con una zona amplia para acertar a la primera.
+private struct TabClose: View {
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(hover ? Color.primary : Color.secondary)
+                .frame(width: 20, height: 20)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(hover ? 0.16 : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Cerrar pestaña")
     }
 }
 

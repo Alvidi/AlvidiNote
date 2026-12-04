@@ -244,7 +244,7 @@ struct LinksScreen: View {
             return true
         }
         .navigationTitle(title)
-        .toolbar { ToolbarItem { WidthButton(wide: wide) } }
+        .toolbar { ToolbarItem(placement: .primaryAction) { WidthButton(wide: wide) } }
         .sheet(item: $editing) { LinkEditor(draft: $0).environmentObject(store) }
     }
 
