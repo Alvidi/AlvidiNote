@@ -383,7 +383,10 @@ struct DatabaseView: View {
     // MARK: Tabla
 
     private var table: some View {
-        HScroll {
+        // Filtrar, ordenar y medir se hace una vez por pintado, no una vez por fila.
+        let rows = visibleRows
+        let widths = Dictionary(uniqueKeysWithValues: schema.map { ($0.id, width($0)) })
+        return HScroll {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
                     ForEach(schema) { def in
@@ -414,8 +417,8 @@ struct DatabaseView: View {
                 }
                 .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
 
-                ForEach(visibleRows) { row in
-                    DbTableRow(row: row, schema: schema, widths: Dictionary(uniqueKeysWithValues: schema.map { ($0.id, width($0)) }),
+                ForEach(rows) { row in
+                    DbTableRow(row: row, schema: schema, widths: widths,
                                budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
                 }
 
@@ -428,7 +431,7 @@ struct DatabaseView: View {
 
                 HStack(spacing: 4) {
                     Text("Recuento").foregroundStyle(.tertiary)
-                    Text("\(visibleRows.count)").foregroundStyle(.secondary)
+                    Text("\(rows.count)").foregroundStyle(.secondary)
                 }
                 .font(.caption)
                 .padding(.horizontal, 8).padding(.top, 6)
@@ -495,10 +498,12 @@ struct DatabaseView: View {
     private var board: some View {
         if let g = groupDef {
             let columns: [BoardCol] = (g.options ?? []).map { BoardCol(key: $0.name, color: $0.color) } + [BoardCol(key: "", color: "gray")]
+            // Las tarjetas se reparten por columnas de una pasada, en vez de filtrar toda la lista por cada columna.
+            let grouped = Dictionary(grouping: visibleRows) { $0.props?[g.id]?.display ?? "" }
             HScroll {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(columns, id: \.key) { col in
-                        let items = visibleRows.filter { ($0.props?[g.id]?.display ?? "") == col.key }
+                        let items = grouped[col.key] ?? []
                         if !(col.key.isEmpty && items.isEmpty && !(g.options ?? []).isEmpty) {
                             BoardColumn(title: col.key.isEmpty ? "Sin \(g.name.lowercased())" : col.key, color: col.color, rows: items, schema: schema, group: g,
                                         onOpen: { model.route = .page($0) },

@@ -22,6 +22,7 @@ struct Sidebar: View {
     private static let space = "barraLateral"
 
     var body: some View {
+        let _ = Perf.hit("Barra")
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
                 // El buscador, arriba del todo y con forma de campo (como en Notion).
@@ -40,15 +41,17 @@ struct Sidebar: View {
                 .help("Buscar en el cuaderno (⌘K)")
                 .padding(.bottom, 8)
                 NavRow(title: "Inicio", symbol: "house", selected: model.route == .home) { model.route = .home }
-                NavRow(title: "Calendario", symbol: "calendar", selected: model.route == .calendar) { model.route = .calendar }
-                NavRow(title: "Enlaces web", symbol: "link", selected: model.route == .links) { model.route = .links }
-                NavRow(title: "Enlaces locales", symbol: "folder", selected: model.route == .localLinks) { model.route = .localLinks }
-                NavRow(title: "Inversiones", symbol: "chart.line.uptrend.xyaxis", selected: model.route == .invest) { model.route = .invest }
+                NavRow(title: "Calendario", symbol: "calendar", selected: model.route == .calendar, block: "hoy") { model.route = .calendar }
+                NavRow(title: "Enlaces web", symbol: "link", selected: model.route == .links, block: "enlaces") { model.route = .links }
+                NavRow(title: "Enlaces locales", symbol: "folder", selected: model.route == .localLinks, block: "locales") { model.route = .localLinks }
+                NavRow(title: "Inversiones", symbol: "chart.line.uptrend.xyaxis", selected: model.route == .invest, block: "inversiones") { model.route = .invest }
+                NavRow(title: "Notas rápidas", symbol: "note.text", selected: model.route == .notes, block: "notas") { model.route = .notes }
+                NavRow(title: "Prensa", symbol: "newspaper", selected: model.route == .news, block: "prensa") { model.route = .news }
 
                 Text("Páginas").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     .padding(.leading, 10).padding(.top, 14).padding(.bottom, 4)
                 ForEach(model.sidebarChildren(of: nil)) { page in
-                    TreeRow(page: page, depth: 0, dragId: dragId, onDrag: dragChanged, onDrop: dragEnded)
+                    TreeRow(page: page, depth: 0, dragId: dragId, drag: model.drag, onDrag: dragChanged, onDrop: dragEnded)
                 }
                 if toRootEnd { Capsule().fill(Theme.green).frame(height: 2.5).padding(.horizontal, 8) }
                 NavRow(title: "Nueva página", symbol: "plus", selected: false, dimmed: true) { model.createPage() }
@@ -99,22 +102,23 @@ struct Sidebar: View {
 
     /// Según por dónde va el puntero, decide si la página iría encima, dentro o debajo de una fila.
     private func dragChanged(_ id: String, _ point: CGPoint) {
-        if dragId == nil { model.dragging = id }
+        if dragId == nil { model.drag.dragging = id }
         dragId = id
         dragPoint = point
-        let rows = frames.filter { model.byId[$0.key] != nil }
+        let known = model.byId
+        let rows = frames.filter { known[$0.key] != nil }
         if let hit = rows.first(where: { point.y >= $0.value.minY - 0.5 && point.y <= $0.value.maxY + 0.5 }),
            let target = model.byId[hit.key] {
             toRootEnd = false
-            guard hit.key != id, !model.isDescendant(hit.key, of: id) else { model.dropTarget = nil; return }
+            guard hit.key != id, !model.isDescendant(hit.key, of: id) else { model.drag.dropTarget = nil; return }
             let t = (point.y - hit.value.minY) / max(1, hit.value.height)
             let zone: DropZone
             if target.isDatabase { zone = t < 0.5 ? .before : .after }
             else { zone = t < 0.3 ? .before : (t > 0.7 ? .after : .inside) }
             let drop = SidebarDrop(id: hit.key, zone: zone)
-            if model.dropTarget != drop { model.dropTarget = drop }
+            if model.drag.dropTarget != drop { model.drag.dropTarget = drop }
         } else {
-            model.dropTarget = nil
+            model.drag.dropTarget = nil
             // Por debajo de la última página: al final de la raíz.
             toRootEnd = point.y > (rows.values.map(\.maxY).max() ?? 0)
         }
@@ -122,15 +126,15 @@ struct Sidebar: View {
 
     private func dragEnded(_ id: String) {
         withAnimation(.easeOut(duration: 0.16)) {
-            if let drop = model.dropTarget {
+            if let drop = model.drag.dropTarget {
                 model.place(id, relativeTo: drop.id, zone: drop.zone)
                 if drop.zone == .inside { model.setExpanded(drop.id, true) }
             } else if toRootEnd {
                 model.move(id, into: nil)
             }
         }
-        model.dropTarget = nil
-        model.dragging = nil
+        model.drag.dropTarget = nil
+        model.drag.dragging = nil
         dragId = nil
         toRootEnd = false
     }
@@ -152,10 +156,20 @@ private struct NavRow: View {
     let symbol: String
     let selected: Bool
     var dimmed = false
+    /// El bloque de Inicio al que corresponde: arrastrando la fila hasta Inicio, el bloque vuelve a salir allí.
+    var block: String? = nil
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
+        if let block {
+            row.onDrag { NSItemProvider(object: (HomeBlocks.dragPrefix + block) as NSString) }
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 8) {
             Image(systemName: symbol).frame(width: 18).foregroundStyle(selected ? Theme.green : Color.secondary)
             Text(title).lineLimit(1).foregroundStyle(dimmed ? Color.secondary : Color.primary)
@@ -175,18 +189,20 @@ struct TreeRow: View {
     let page: PageMeta
     let depth: Int
     let dragId: String?
+    @ObservedObject var drag: SidebarDragState
     let onDrag: (String, CGPoint) -> Void
     let onDrop: (String) -> Void
     @EnvironmentObject var model: AppModel
     @State private var hover = false
 
     var body: some View {
+        let _ = Perf.hit("FilaBarra")
         let kids = model.sidebarChildren(of: page.id)
         let open = model.expanded.contains(page.id)
         VStack(alignment: .leading, spacing: 1) {
             row(hasKids: !kids.isEmpty, open: open)
             if open {
-                ForEach(kids) { TreeRow(page: $0, depth: depth + 1, dragId: dragId, onDrag: onDrag, onDrop: onDrop) }
+                ForEach(kids) { TreeRow(page: $0, depth: depth + 1, dragId: dragId, drag: drag, onDrag: onDrag, onDrop: onDrop) }
             }
         }
     }
@@ -197,7 +213,7 @@ struct TreeRow: View {
 
     private func row(hasKids: Bool, open: Bool) -> some View {
         let selected = model.route == .page(page.id)
-        let target = model.dropTarget
+        let target = drag.dropTarget
         return HStack(spacing: 4) {
             // Flecha para desplegar: con zona de clic amplia.
             Image(systemName: "chevron.right")

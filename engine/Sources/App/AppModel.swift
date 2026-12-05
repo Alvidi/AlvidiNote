@@ -1,8 +1,17 @@
 import SwiftUI
 import AppKit
+import Combine
+
+/// Lo que pasa mientras se arrastra una página en la barra lateral. Va aparte del modelo para que
+/// mover el ratón solo repinte la barra lateral, no la página abierta ni el resto de la app.
+@MainActor
+final class SidebarDragState: ObservableObject {
+    @Published var dragging: String?
+    @Published var dropTarget: SidebarDrop?
+}
 
 enum Route: Hashable {
-    case home, archive, calendar, links, localLinks, invest, settings
+    case home, archive, calendar, links, localLinks, invest, notes, news, settings
     case page(String)
 }
 
@@ -10,7 +19,18 @@ enum Route: Hashable {
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var store: Store?
-    @Published private(set) var pages: [PageMeta] = []
+    /// Todas las páginas. No es @Published a propósito: `refresh()` decide cuándo merece repintar.
+    private(set) var pages: [PageMeta] = []
+    // Índices que se rehacen una vez por cambio, en vez de recalcularse en cada fila que se pinta.
+    private(set) var byId: [String: PageMeta] = [:]
+    private var childIndex: [String: [PageMeta]] = [:]
+    private var rootPages: [PageMeta] = []
+    private var hiddenIds: Set<String> = []
+    /// Páginas a la vista (ni archivadas ni dentro de algo archivado), de la más reciente a la más antigua.
+    private(set) var recentPages: [PageMeta] = []
+    let drag = SidebarDragState()
+    /// Avisa de que algo cambió en disco. Las páginas abiertas lo escuchan para recargarse sin repintar nada más.
+    let diskChanged = PassthroughSubject<Void, Never>()
     @Published var route: Route? = .home {
         didSet {
             if let r = route, tabs.indices.contains(activeTab) { tabs[activeTab] = r }
@@ -53,6 +73,8 @@ final class AppModel: ObservableObject {
         case .links: return ("link", nil, "Enlaces web")
         case .localLinks: return ("folder", nil, "Enlaces locales")
         case .invest: return ("chart.line.uptrend.xyaxis", nil, "Inversiones")
+        case .notes: return ("note.text", nil, "Notas rápidas")
+        case .news: return ("newspaper", nil, "Prensa")
         case .settings: return ("gearshape", nil, "Opciones")
         case .page(let id):
             guard let meta = byId[id] else { return ("doc.text", nil, "Página") }
@@ -65,11 +87,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var history: [Route] = [.home]
     @Published private(set) var historyIndex = 0
     private var walkingHistory = false
-    // Arrastrar páginas en la barra lateral
-    @Published var dragging: String?
-    @Published var dropTarget: SidebarDrop?
-    /// Sube cada vez que algo cambia en disco (por la app o desde fuera, p. ej. una IA por MCP).
-    @Published private(set) var revision = 0
     @Published var showSearch = false
     @Published var errorMessage: String?
     @Published var expanded: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "expanded") ?? [])
@@ -78,6 +95,9 @@ final class AppModel: ObservableObject {
     private var pendingRefresh: DispatchWorkItem?
 
     init() {
+        Perf.start()
+        ScrollRouter.shared.install()
+        Perf.selfTestIfAsked()
         if let dir = AppSettings.dataDir { open(dir) }
         // Para pruebas y capturas: «-abrir <id>» abre directamente esa página.
         if let id = UserDefaults.standard.string(forKey: "abrir"), !id.isEmpty { route = .page(id) }
@@ -90,6 +110,7 @@ final class AppModel: ObservableObject {
             store = try Store(root: dir)
             PageIcon.filesDir = store?.filesDir
             AppSettings.dataDir = dir
+            PrefsMirror.attach(dir)
             refresh()
             watch()
         } catch {
@@ -98,8 +119,49 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() {
-        pages = store?.list() ?? []
-        revision += 1
+        let fresh = store?.list() ?? []
+        defer { diskChanged.send() }
+        guard fresh != pages else { return }
+        // Mientras escribes, cada guardado solo cambia la fecha de «modificado» de esa página. Eso no altera
+        // nada de lo que se ve con una página abierta, así que no se repinta la app entera por ello.
+        let onlyStamps = fresh.count == pages.count && zip(fresh, pages).allSatisfy { a, b in
+            var c = a
+            c.updated = b.updated
+            return c == b
+        }
+        var quiet = false
+        if onlyStamps, case .page = route { quiet = true }
+        if !quiet { objectWillChange.send() }
+        pages = fresh
+        reindex()
+    }
+
+    private func reindex() {
+        byId = Dictionary(pages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var hidden = Set<String>()
+        for page in pages {
+            var cur: String? = page.id
+            var seen = Set<String>()
+            while let c = cur, !seen.contains(c), let p = byId[c] {
+                if p.archived || hidden.contains(c) { hidden.insert(page.id); break }
+                seen.insert(c)
+                cur = p.parent
+            }
+        }
+        hiddenIds = hidden
+        var children: [String: [PageMeta]] = [:]
+        var roots: [PageMeta] = []
+        // `pages` ya viene ordenada, así que cada lista de hijos sale en su orden.
+        for page in pages where !page.archived {
+            if let parent = page.parent, let owner = byId[parent] {
+                if !owner.isDatabase { children[parent, default: []].append(page) }
+            } else {
+                roots.append(page)
+            }
+        }
+        childIndex = children
+        rootPages = roots
+        recentPages = pages.filter { !hidden.contains($0.id) }.sorted { $0.updated > $1.updated }
     }
 
     private func watch() {
@@ -144,31 +206,14 @@ final class AppModel: ObservableObject {
 
     // MARK: Consultas
 
-    var byId: [String: PageMeta] { Dictionary(pages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
-
     /// Hijos visibles en la barra lateral (sin archivadas ni filas de bases de datos).
     func sidebarChildren(of id: String?) -> [PageMeta] {
-        let map = byId
-        if let id, map[id]?.isDatabase == true { return [] }
-        return pages.filter { p in
-            guard !p.archived else { return false }
-            let parent = p.parent.flatMap { map[$0] != nil ? $0 : nil }
-            return parent == id
-        }.sorted { $0.order != $1.order ? $0.order < $1.order : $0.created < $1.created }
+        guard let id else { return rootPages }
+        return childIndex[id] ?? []
     }
 
-    func isHidden(_ id: String) -> Bool {
-        let map = byId
-        var cur: String? = id
-        var seen = Set<String>()
-        while let c = cur, !seen.contains(c) {
-            seen.insert(c)
-            guard let p = map[c] else { return false }
-            if p.archived { return true }
-            cur = p.parent
-        }
-        return false
-    }
+    /// Archivada, o dentro de algo archivado.
+    func isHidden(_ id: String) -> Bool { hiddenIds.contains(id) }
 
     func path(of id: String) -> [PageMeta] {
         let map = byId

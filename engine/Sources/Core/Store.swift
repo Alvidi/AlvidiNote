@@ -96,12 +96,16 @@ enum Budget {
         return (sum, n)
     }
 
-    static func euros(_ v: Double) -> String {
+    private static let euroFormatter: NumberFormatter = {
         let f = NumberFormatter()
         f.numberStyle = .currency
         f.currencyCode = "EUR"
         f.locale = Locale(identifier: "es_ES")
-        return f.string(from: NSNumber(value: v)) ?? String(format: "%.2f €", v)
+        return f
+    }()
+
+    static func euros(_ v: Double) -> String {
+        euroFormatter.string(from: NSNumber(value: v)) ?? String(format: "%.2f €", v)
     }
 }
 
@@ -205,19 +209,21 @@ struct StoreError: LocalizedError {
 
 let optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]
 
-func nowISO() -> String {
+// Crear un formateador de fechas es caro: se hacen una vez y se reutilizan.
+private let isoFractional: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return f.string(from: Date())
-}
-
-func parseISO(_ s: String) -> Date? {
+    return f
+}()
+private let isoPlain: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f.date(from: s) { return d }
     f.formatOptions = [.withInternetDateTime]
-    return f.date(from: s)
-}
+    return f
+}()
+
+func nowISO() -> String { isoFractional.string(from: Date()) }
+
+func parseISO(_ s: String) -> Date? { isoFractional.date(from: s) ?? isoPlain.date(from: s) }
 
 func newId(_ length: Int = 10) -> String {
     let alphabet = Array("abcdefghijkmnopqrstuvwxyz23456789")
@@ -320,6 +326,8 @@ final class Store {
     let historyDir: URL
     let filesDir: URL
     private var cache: [String: (mtime: Date, meta: PageMeta)] = [:]
+    /// Texto de cada página ya limpio para buscar. Se rehace solo cuando el archivo cambia.
+    private var searchCache: [String: (mtime: Date, flat: String, normalized: String)] = [:]
     private let fm = FileManager.default
 
     private static let encoder: JSONEncoder = {
@@ -410,7 +418,7 @@ final class Store {
             cache[id] = (mtime, meta)
             out.append(meta)
         }
-        for id in cache.keys where !seen.contains(id) { cache[id] = nil }
+        for id in cache.keys where !seen.contains(id) { cache[id] = nil; searchCache[id] = nil }
         return out.sorted { $0.order != $1.order ? $0.order < $1.order : $0.created < $1.created }
     }
 
@@ -572,12 +580,11 @@ final class Store {
             let title = norm(meta.title)
             var score: Double = title.contains(q) ? (title.hasPrefix(q) ? 3 : 2) : 0
             var snippet = ""
-            if let page = try? get(meta.id) {
-                let body = Store.plainText(page.content) + " " + (meta.props?.values.map(\.display).joined(separator: " ") ?? "")
-                let flat = body.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                if let r = norm(flat).range(of: q) {
+            if let text = searchText(meta) {
+                let flat = text.flat
+                let n = text.normalized
+                if let r = n.range(of: q) {
                     score += 1
-                    let n = norm(flat)
                     let pos = n.distance(from: n.startIndex, to: r.lowerBound)
                     let chars = Array(flat)
                     let start = max(0, pos - 50), end = min(chars.count, pos + q.count + 70)
@@ -587,6 +594,20 @@ final class Store {
             if score > 0 { hits.append((Hit(meta: meta, snippet: snippet), score - (meta.archived ? 2.5 : 0))) }
         }
         return hits.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.meta.updated > $1.0.meta.updated }.prefix(limit).map(\.0)
+    }
+
+    /// El texto de una página preparado para buscar. Leer y limpiar cada archivo a cada tecla era lo lento del buscador.
+    private func searchText(_ meta: PageMeta) -> (flat: String, normalized: String)? {
+        guard let mtime = cache[meta.id]?.mtime else { return nil }
+        if let hit = searchCache[meta.id], hit.mtime == mtime { return (hit.flat, hit.normalized) }
+        guard let page = try? get(meta.id) else { return nil }
+        // Una pizarra guarda trazos, no texto: no hay nada que buscar dentro.
+        let content = meta.isWhiteboard ? "" : Store.plainText(page.content)
+        let body = content + " " + (meta.props?.values.map(\.display).joined(separator: " ") ?? "")
+        let flat = body.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        let normalized = norm(flat)
+        searchCache[meta.id] = (mtime, flat, normalized)
+        return (flat, normalized)
     }
 
     // MARK: Adjuntos

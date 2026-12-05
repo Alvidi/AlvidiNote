@@ -65,46 +65,6 @@ struct SidebarDrop: Equatable {
     let zone: DropZone
 }
 
-/// Decide si al soltar la página va encima, dentro o debajo de la fila, según la altura del puntero.
-struct RowDropDelegate: DropDelegate {
-    let page: PageMeta
-    let model: AppModel
-    var rowHeight: CGFloat = 26
-
-    private func zone(_ info: DropInfo) -> DropZone {
-        let y = info.location.y
-        if page.isDatabase { return y < rowHeight / 2 ? .before : .after }
-        if y < rowHeight * 0.34 { return .before }
-        if y > rowHeight * 0.66 { return .after }
-        return .inside
-    }
-
-    func validateDrop(info: DropInfo) -> Bool {
-        guard let dragging = model.dragging else { return false }
-        return dragging != page.id && !model.isDescendant(page.id, of: dragging)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard validateDrop(info: info) else { return DropProposal(operation: .forbidden) }
-        let d = SidebarDrop(id: page.id, zone: zone(info))
-        if model.dropTarget != d { model.dropTarget = d }
-        return DropProposal(operation: .move)
-    }
-
-    func dropExited(info: DropInfo) {
-        if model.dropTarget?.id == page.id { model.dropTarget = nil }
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        defer { model.dropTarget = nil; model.dragging = nil }
-        guard let dragging = model.dragging, validateDrop(info: info) else { return false }
-        withAnimation(.easeOut(duration: 0.18)) { model.place(dragging, relativeTo: page.id, zone: zone(info)) }
-        return true
-    }
-}
-
-// MARK: - Pestañas y ruta de la página (como en Notion)
-
 /// El ancho de la zona de contenido, para que las pestañas se estrechen cuando la ventana encoge.
 final class LayoutMetrics: ObservableObject {
     static let shared = LayoutMetrics()
@@ -122,6 +82,7 @@ struct TabBar: View {
     }
 
     var body: some View {
+        let _ = Perf.hit("Pestanas")
         HStack(spacing: 0) {
             ForEach(Array(model.tabs.enumerated()), id: \.offset) { index, route in
                 TabItem(index: index, route: route, width: tabWidth)
@@ -215,22 +176,5 @@ struct Breadcrumb: View {
             .font(.callout)
             .padding(.horizontal, 14).padding(.vertical, 6)
         }
-    }
-}
-
-
-// MARK: - Menú «···» de arriba a la derecha (como en Notion): cómo se ve esta pantalla
-
-/// En las pantallas que no son páginas, el menú solo lleva la opción de ancho.
-struct WidthButton: View {
-    @Binding var wide: Bool
-
-    var body: some View {
-        Menu {
-            Toggle(isOn: $wide) { Label("Ancho completo", systemImage: "arrow.left.and.right") }
-        } label: {
-            Label("Más", systemImage: "ellipsis.circle")
-        }
-        .help("Opciones de esta pantalla")
     }
 }

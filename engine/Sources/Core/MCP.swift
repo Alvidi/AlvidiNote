@@ -3,15 +3,18 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.3.0"
+    static let version = "0.5.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
-    AlvidiNote es el cuaderno personal del usuario (como Notion), guardado en su Mac. Las páginas son Markdown.
-    1. Para ver qué hay: `outline`. Para encontrar algo concreto: `search`.
-    2. Para leer: `read_page` (vale también para bases de datos: devuelve sus filas).
-    3. Para escribir: `create_page` y `update_page`. En bases de datos: `upsert_row`.
-    Donde se pide un id puedes dar el título exacto de la página. Nada se borra: `archive_page` solo oculta y se puede deshacer. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta.
+    AlvidiNote es la app personal del usuario (como Notion), en su Mac. Tiene varias secciones; usa la herramienta de la sección que toque:
+    - CALENDARIO («apúntame», cita, viaje, cumpleaños, recordatorio con fecha): `calendar_save_event`. Para ver qué hay: `calendar_events`. No crees páginas ni bases de datos para esto. Los calendarios hacen de etiquetas: elige por su nombre el que encaje con el tema (un viaje, en el de vacaciones; algo personal, en el de diario) y no lo dejes en el de por defecto si otro encaja mejor. `calendar_list` te los enseña.
+    - NOTAS RÁPIDAS (sticky notes, pósits, «apunta esto»): `notes_add`. Para verlas: `notes_list`. Para cambiar una: `notes_update`.
+    - ENLACES (webs guardadas y carpetas del Mac): `links_list`, `links_add`, `links_remove`.
+    - PRENSA (los periódicos que lee el usuario): `press_sources` para ver cuáles tiene, `press_add` y `press_remove` para ponerle o quitarle uno, `press_news` para leer los titulares.
+    - IMÁGENES en una página: `add_image` (la copia a los datos del usuario; no pegues direcciones de internet en el texto, que caducan).
+    - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos.
+    Fechas: «2027-03-20» para un día entero, «2027-03-20T19:00» para una hora (hora local del Mac). Donde se pide el id de una página vale su título exacto. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta. No hace falta tocar la pantalla del usuario para nada de esto. Todo se guarda solo en el Mac del usuario: no apuntes sus cosas en ningún otro sitio. Si una herramienta dice que la app no responde, díselo al usuario tal cual.
     """
 
     static func run() -> Never {
@@ -39,7 +42,7 @@ enum MCPServer {
                     "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
                     "capabilities": ["tools": ["listChanged": false]],
                     "serverInfo": ["name": "alvidinote", "version": version],
-                    "instructions": MCPServer.guide,
+                    "instructions": MCPServer.guide + "\n" + AgentDate.today(),
                 ])
             case "ping":
                 send(id: id, result: [:])
@@ -121,11 +124,74 @@ struct Tools {
                  "Crea una fila (sin `row_id`) o edita una existente. `values` usa nombres de propiedad: {\"Nombre\": \"…\", \"Estado\": \"Hecho\", \"Etiquetas\": [\"a\",\"b\"]}. Las opciones nuevas se crean solas.",
                  ["database": s("id o título de la base de datos"), "row_id": str, "values": ["type": "object"], "content": s("Markdown del cuerpo de la fila (sustituye)")],
                  required: ["database", "values"]),
+
+            tool("about", "Qué es AlvidiNote", "Explica en pocas líneas qué secciones tiene la app y qué herramienta usar para cada cosa. Llámala si dudas.", [:], readOnly: true),
+
+            tool("calendar_list", "Calendario: ver calendarios",
+                 "Sección Calendario. Lista los calendarios del usuario (hacen de etiquetas: Trabajo, Vacaciones…), cuál es el de por defecto y cuáles son de solo lectura.",
+                 [:], readOnly: true),
+            tool("calendar_events", "Calendario: ver eventos",
+                 "Sección Calendario. Eventos entre dos fechas, con su id. Sin fechas: los próximos 30 días (o, si das `text`, desde hace un mes hasta dentro de dos años). Los que se repiten salen una sola vez.",
+                 ["from": s("desde: 2027-03-01 (por defecto, hoy)"), "to": s("hasta, incluido: 2027-03-31 (por defecto, 30 días después)"),
+                  "text": s("solo los que contengan este texto"), "calendar": s("solo los de este calendario (nombre)"), "limit": n("máximo de eventos (50)"),
+                  "all": ["type": "boolean", "description": "incluye también festivos y cumpleaños (calendarios de solo lectura)"] as [String: Any],
+                  "expand": ["type": "boolean", "description": "enseña cada repetición por separado"] as [String: Any]],
+                 readOnly: true),
+            tool("calendar_save_event", "Calendario: crear o cambiar evento",
+                 "Sección Calendario. Crea un evento (sin `id`) o cambia uno existente (con `id`; solo cambia lo que mandes). Va al calendario del Mac y de ahí al iPhone del usuario. Ejemplo de viaje de varios días: {\"title\": \"Viaje a Lisboa\", \"start\": \"2027-03-20\", \"end\": \"2027-03-27\"}. Ejemplo con hora: {\"title\": \"Dentista\", \"start\": \"2027-01-12T17:30\"} (dura una hora si no das `end`).",
+                 ["id": s("id del evento a cambiar (vacío = crear uno nuevo)"), "title": str,
+                  "start": s("2027-03-20 (día entero) o 2027-03-20T19:00 (con hora)"), "end": s("último día o hora de fin, mismo formato; opcional"),
+                  "all_day": ["type": "boolean", "description": "todo el día; se deduce solo si la fecha no lleva hora"] as [String: Any],
+                  "calendar": s("nombre del calendario que encaje con el tema (ver calendar_list); sin él va al de por defecto"),
+                  "place": s("lugar"), "notes": s("notas del evento"),
+                  "alert_minutes": n("avisar tantos minutos antes (0 = a la hora, -1 = sin aviso)"),
+                  "repeat": ["type": "string", "enum": ["no", "dia", "semana", "mes", "año"]] as [String: Any]]),
+            tool("calendar_delete_event", "Calendario: eliminar evento",
+                 "Sección Calendario. Elimina un evento por su id (lo da calendar_events). Hazlo solo si el usuario lo pide. Si el evento se repite, se elimina la serie entera y hace falta series=true.",
+                 ["id": s("id del evento"), "series": ["type": "boolean", "description": "obligatorio para eliminar un evento que se repite: quita todas sus repeticiones"] as [String: Any]], required: ["id"]),
+
+            tool("notes_list", "Notas rápidas: ver", "Sección Notas rápidas (los pósits o sticky notes de Inicio). Lista las notas con su id.", [:], readOnly: true),
+            tool("notes_add", "Notas rápidas: crear",
+                 "Sección Notas rápidas (sticky notes, pósits). Crea una nota corta que el usuario ve en Inicio. Para textos largos o que haya que guardar, usa `create_page`.",
+                 ["text": s("lo que dice la nota"), "color": ["type": "string", "enum": ["amarillo", "rosa", "verde", "azul"]] as [String: Any]], required: ["text"]),
+            tool("notes_delete", "Notas rápidas: tirar",
+                 "Sección Notas rápidas. Tira una nota por su id (lo da notes_list). Para cambiar una nota: tírala y crea otra.",
+                 ["id": s("id de la nota")], required: ["id"]),
+
+            tool("notes_update", "Notas rápidas: cambiar",
+                 "Sección Notas rápidas. Cambia el texto o el color de una nota por su id (lo da notes_list).",
+                 ["id": s("id de la nota"), "text": s("el texto nuevo (sustituye al anterior)"),
+                  "color": ["type": "string", "enum": ["amarillo", "rosa", "verde", "azul"]] as [String: Any]], required: ["id"]),
+
+            tool("press_sources", "Prensa: ver periódicos", "Sección Prensa. Los periódicos y webs de noticias que sigue el usuario.", [:], readOnly: true),
+            tool("press_news", "Prensa: leer titulares",
+                 "Sección Prensa. Los últimos titulares, del más reciente al más antiguo, con su enlace.",
+                 ["source": s("solo los de este periódico (nombre)"), "limit": n("máximo de titulares (15)")], readOnly: true),
+            tool("press_add", "Prensa: añadir periódico",
+                 "Sección Prensa. Añade un periódico o web de noticias: basta su dirección principal (marca.com). AlvidiNote busca sola dónde publica los titulares; puede tardar unos segundos.",
+                 ["url": s("dirección de la web, por ejemplo marca.com")], required: ["url"]),
+            tool("press_remove", "Prensa: quitar periódico", "Sección Prensa. Quita un periódico por su nombre (ver press_sources).",
+                 ["name": s("nombre del periódico")], required: ["name"]),
+
+            tool("add_image", "Páginas: añadir imagen",
+                 "Añade una imagen al final de una página. La imagen se copia a los datos del usuario en su Mac, así que no depende de enlaces que caducan. `path` es la ruta completa de un archivo de este Mac o una dirección https.",
+                 ["id": pid, "path": s("/Users/…/captura.png o https://…/imagen.png"), "width": n("ancho en puntos con el que se ve (opcional)")],
+                 required: ["id", "path"]),
+
+            tool("links_remove", "Enlaces: quitar",
+                 "Quita un enlace guardado, por su dirección, su ruta o su nombre exacto (ver links_list). No borra la carpeta ni la web: solo el acceso.",
+                 ["url": s("dirección, ruta o nombre del enlace")], required: ["url"]),
+
+            tool("links_list", "Enlaces: ver", "Secciones Enlaces web y Enlaces locales: las webs guardadas y las carpetas del Mac del usuario.",
+                 ["kind": ["type": "string", "enum": ["web", "local"]] as [String: Any]], readOnly: true),
+            tool("links_add", "Enlaces: guardar",
+                 "Guarda un enlace web (gmail.com, https://…) o, si empieza por / o ~, una carpeta del Mac en Enlaces locales.",
+                 ["url": s("dirección web o ruta de una carpeta del Mac"), "title": s("nombre (opcional)")], required: ["url"]),
         ]
     }()
 
     /// Herramientas que no cambian nada: las únicas disponibles en modo solo lectura.
-    static let readOnlyNames: Set<String> = ["outline", "search", "read_page", "query_database"]
+    static let readOnlyNames: Set<String> = ["outline", "search", "read_page", "query_database", "about", "calendar_list", "calendar_events", "notes_list", "links_list", "press_sources", "press_news"]
 
     /// Las páginas bloqueadas por el usuario no se tocan.
     func checkUnlocked(_ id: String) throws {
@@ -389,6 +455,54 @@ struct Tools {
                 saved = try store.create(title: title, parent: dbId, content: content ?? "", props: props)
             }
             return "\(row == nil ? "Fila creada" : "Fila actualizada"): \(saved.meta.displayTitle) [\(saved.meta.id)]"
+
+        case "about":
+            return AgentDate.today() + "\n\n" + MCPServer.guide
+
+        // Calendario, notas rápidas y enlaces los atiende la app abierta (ver AgentBridge).
+        case "calendar_list":
+            return AgentDate.today() + "\n" + (try AgentBridge.ask(root: store.root, op: "calendars", args: a, queueable: false))
+        case "calendar_events":
+            return AgentDate.today() + "\n" + (try AgentBridge.ask(root: store.root, op: "events", args: a, queueable: false))
+        case "calendar_save_event":
+            return try AgentBridge.ask(root: store.root, op: "event_save", args: a, queueable: str("id") == nil)
+        case "calendar_delete_event":
+            return try AgentBridge.ask(root: store.root, op: "event_delete", args: ["id": try need("id"), "series": (a["series"] as? Bool) ?? false], queueable: false)
+        case "notes_list":
+            return try AgentBridge.ask(root: store.root, op: "notes", args: a, queueable: false)
+        case "notes_add":
+            return try AgentBridge.ask(root: store.root, op: "note_add", args: ["text": try need("text"), "color": str("color") ?? ""], queueable: true)
+        case "notes_delete":
+            return try AgentBridge.ask(root: store.root, op: "note_delete", args: ["id": try need("id")], queueable: false)
+        case "notes_update":
+            var args: [String: Any] = ["id": try need("id"), "color": str("color") ?? ""]
+            if let text = a["text"] as? String { args["text"] = text }
+            return try AgentBridge.ask(root: store.root, op: "note_update", args: args, queueable: false)
+        case "press_sources":
+            return try AgentBridge.ask(root: store.root, op: "news_sources", args: [:], queueable: false)
+        case "press_news":
+            return try AgentBridge.ask(root: store.root, op: "news", args: a, queueable: false)
+        case "press_add":
+            return try AgentBridge.ask(root: store.root, op: "news_add", args: ["url": try need("url")], queueable: false)
+        case "press_remove":
+            return try AgentBridge.ask(root: store.root, op: "news_remove", args: ["name": try need("name")], queueable: false)
+        case "links_remove":
+            return try AgentBridge.ask(root: store.root, op: "link_remove", args: ["url": try need("url")], queueable: false)
+        case "add_image":
+            let id = try page("id")
+            try checkUnlocked(id)
+            // La app guarda la imagen con los datos y devuelve dónde ha quedado; aquí se apunta en la página.
+            let saved = try AgentBridge.ask(root: store.root, op: "attach", args: ["path": try need("path")], queueable: false)
+            let width = int("width", 0)
+            let line = "![" + (width >= 16 ? "|\(width)" : "") + "](" + saved + ")"
+            let p = try store.update(id) { page in
+                page.content = (page.content.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + line).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return "Imagen añadida al final de \(label(p.meta)) [\(id)]."
+        case "links_list":
+            return try AgentBridge.ask(root: store.root, op: "links", args: a, queueable: false)
+        case "links_add":
+            return try AgentBridge.ask(root: store.root, op: "link_add", args: ["url": try need("url"), "title": str("title") ?? ""], queueable: true)
 
         default:
             throw StoreError("No existe la herramienta «\(name)». Las que hay: " + Tools.definitions.compactMap { $0["name"] as? String }.joined(separator: ", "))

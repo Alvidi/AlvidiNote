@@ -12,6 +12,7 @@ struct AlvidiNoteApp: App {
     @StateObject private var links = LinkStore()
     @StateObject private var markets = MarketStore()
     @StateObject private var stickies = StickyStore()
+    @StateObject private var news = NewsStore()
 
     var body: some Scene {
         Window("AlvidiNote", id: "main") {
@@ -21,9 +22,10 @@ struct AlvidiNoteApp: App {
                 .environmentObject(links)
                 .environmentObject(markets)
                 .environmentObject(stickies)
+                .environmentObject(news)
                 .tint(Theme.green)
                 .frame(minWidth: 860, minHeight: 540)
-                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root) }
+                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root); AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, model: model) }
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -70,6 +72,7 @@ struct AlvidiNoteApp: App {
                 .environmentObject(links)
                 .environmentObject(markets)
                 .environmentObject(stickies)
+                .environmentObject(news)
                 .tint(Theme.green)
                 .frame(width: 640, height: 620)
         }
@@ -102,6 +105,7 @@ struct RootView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        let _ = Perf.hit("Raiz")
         Group {
             if model.needsSetup {
                 WelcomeScreen()
@@ -156,9 +160,12 @@ struct RootView: View {
                     case .links: LinksScreen(local: false)
                     case .localLinks: LinksScreen(local: true)
                     case .invest: InvestScreen()
+                    case .notes: StickiesScreen()
+                    case .news: NewsScreen()
                     case .settings: OptionsScreen()
                     case .page(let id): PageScreen(id: id, store: model.store).id(id).transition(.opacity)
                     }
         }
+        .modifier(NewsReaderHost())
     }
 }

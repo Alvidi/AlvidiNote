@@ -57,6 +57,12 @@ enum Segments {
         var table: [String] = []
         var inFence = false
         func flushText() {
+            // Tres o más líneas en blanco entre dos bloques son un hueco puesto a propósito: una línea vacía.
+            if text.count >= 3, !out.isEmpty, text.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                out.append(.text(id: UUID(), ""))
+                text = []
+                return
+            }
             // Las líneas en blanco pegadas a un bloque (tabla, enlace…) no se enseñan: solo separan en el archivo.
             while let f = text.first, f.trimmingCharacters(in: .whitespaces).isEmpty { text.removeFirst() }
             while let l = text.last, l.trimmingCharacters(in: .whitespaces).isEmpty { text.removeLast() }
@@ -132,11 +138,13 @@ enum Segments {
 
     static func serialize(_ segs: [Segment]) -> String {
         var parts: [String] = []
-        for s in segs {
+        for (index, s) in segs.enumerated() {
             switch s {
             case .text(_, let t):
                 let trimmed = t.trimmingCharacters(in: .newlines)
                 if !trimmed.isEmpty { parts.append(trimmed) }
+                // Una línea vacía entre dos bloques (un hueco dejado a propósito) se conserva.
+                else if index > 0, index < segs.count - 1 { parts.append("") }
             case .table(_, let rows):
                 guard let head = rows.first else { continue }
                 var lines = ["| " + head.map(escape).joined(separator: " | ") + " |",
@@ -182,41 +190,45 @@ struct PageBlocks: View {
                         saveImage: { [weak store = model.store] data, name in try? store?.saveAttachment(data: data, name: name) },
                         onInsertBlock: { kind, location in insert(kind, in: id, at: location) },
                         onMoveOut: { line, direction in moveOut(line, from: id, direction: direction) },
-                        editable: !locked
+                        editable: !locked,
+                        compactWhenEmpty: segments.count > 1 && segments.first?.id == id,
+                        // Un hueco vacío entre dos bloques se quita borrando. El primero y el último se quedan:
+                        // son el sitio para escribir antes y después.
+                        onDeleteEmpty: (segments.first?.id == id || segments.last?.id == id) ? nil : { remove(id) }
                     )
                     .frame(maxWidth: column + MarkdownTextView.gutter * 2, alignment: .leading)
                     .id(id)
                 case .table(let id, let rows):
-                    BlockChrome(deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
+                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
                         SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
                     }
                     .padding(.vertical, 6)
-                    .padding(.leading, MarkdownTextView.gutter - 24 - TableGridView.marginX)
+                    .padding(.leading, MarkdownTextView.gutter - 40 - TableGridView.marginX)
                     .disabled(locked)
                 case .database(let id, let dbId):
-                    BlockChrome(deleteTitle: "Eliminar base de datos (va al Archivo)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Eliminar base de datos (va al Archivo)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
                                 onDelete: { remove(id); model.setArchived(dbId, true) }) {
                         InlineDatabase(dbId: dbId, onRemove: { remove(id) })
                     }
                     .padding(.vertical, 8)
-                    .padding(.leading, MarkdownTextView.gutter - 24)
+                    .padding(.leading, MarkdownTextView.gutter - 40)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
                     .disabled(locked)
                 case .code(let id, let lang, let text):
-                    BlockChrome(deleteTitle: "Eliminar bloque de código", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
+                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Eliminar bloque de código", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
                         CodeBlock(lang: lang, text: text, editable: !locked) { newLang, newText in
                             update(id, .code(id: id, lang: newLang, text: newText))
                         }
                     }
                     .padding(.vertical, 6)
-                    .padding(.leading, MarkdownTextView.gutter - 24)
+                    .padding(.leading, MarkdownTextView.gutter - 40)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
                 case .pageLink(let id, let pageId):
-                    BlockChrome(deleteTitle: "Quitar el enlace (la página no se borra)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Quitar el enlace (la página no se borra)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
                                 onDelete: { remove(id) }) {
                         PageLinkRow(pageId: pageId)
                     }
-                    .padding(.leading, MarkdownTextView.gutter - 24)
+                    .padding(.leading, MarkdownTextView.gutter - 40)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
                 }
             }
@@ -238,6 +250,18 @@ struct PageBlocks: View {
     private func update(_ id: UUID, _ new: Segment) {
         guard let i = segments.firstIndex(where: { $0.id == id }), segments[i] != new else { return }
         segments[i] = new
+        commit()
+    }
+
+    /// Abre una línea vacía justo debajo de un bloque, para escribir ahí o dejar un hueco.
+    private func addLine(after id: UUID) {
+        guard let i = segments.firstIndex(where: { $0.id == id }) else { return }
+        if segments.indices.contains(i + 1), case .text(_, let t) = segments[i + 1] {
+            // Ya hay texto debajo: la línea nueva se abre al principio de ese texto (si ya está vacío, es esa).
+            if !t.isEmpty { segments[i + 1] = .text(id: UUID(), "\n" + t) }
+        } else {
+            segments.insert(.text(id: UUID(), ""), at: i + 1)
+        }
         commit()
     }
 
@@ -283,6 +307,10 @@ struct PageBlocks: View {
             let empty = t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // Identificador nuevo: así ese trozo se vuelve a pintar con la línea dentro.
             segments[j] = .text(id: UUID(), empty ? line : (direction > 0 ? line + "\n" + t : t + "\n" + line))
+        } else if case .text(_, let t) = segments[i], !segments.indices.contains(i + direction) {
+            // No hay nada más allá en esa dirección: la línea se queda en este mismo texto, al final (o al principio).
+            let empty = t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            segments[i] = .text(id: UUID(), empty ? line : (direction > 0 ? t + "\n" + line : line + "\n" + t))
         } else {
             segments.insert(.text(id: UUID(), line), at: direction > 0 ? segments.count : 0)
         }
@@ -313,7 +341,10 @@ struct PageBlocks: View {
         case .code:
             block = .code(id: UUID(), lang: "", text: "")
         }
-        segments.replaceSubrange(i...i, with: [.text(id: UUID(), before), block, .text(id: UUID(), after)])
+        var pieces: [Segment] = [block]
+        if !before.isEmpty { pieces.insert(.text(id: UUID(), before), at: 0) }
+        if !after.isEmpty { pieces.append(.text(id: UUID(), after)) }
+        segments.replaceSubrange(i...i, with: pieces)
         segments = Segments.normalized(segments)
         commit()
         model.refresh()
@@ -323,6 +354,8 @@ struct PageBlocks: View {
 // MARK: - Asa ⋮⋮ de los bloques (tablas y bases de datos)
 
 struct BlockChrome<Content: View>: View {
+    /// Añade una línea vacía debajo del bloque (el «+», como en las líneas de texto).
+    var onAdd: (() -> Void)? = nil
     let deleteTitle: String
     let onUp: () -> Void
     let onDown: () -> Void
@@ -332,22 +365,44 @@ struct BlockChrome<Content: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 4) {
+            Button { onAdd?() } label: {
+                Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                    .frame(width: 12, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(hover && onAdd != nil ? 1 : 0)
+            .allowsHitTesting(onAdd != nil)
+            .help("Añadir una línea debajo")
             Menu {
                 Button { onUp() } label: { Label("Subir", systemImage: "arrow.up") }
                 Button { onDown() } label: { Label("Bajar", systemImage: "arrow.down") }
                 Divider()
                 Button(role: .destructive) { onDelete() } label: { Label(deleteTitle, systemImage: "trash") }
             } label: {
-                Image(systemName: "circle.grid.2x3.fill").font(.system(size: 9)).foregroundStyle(.tertiary)
+                // La zona que se pulsa; la flechita se dibuja debajo, igual que la de las líneas de texto.
+                Image(systemName: "circle.grid.2x3.fill").font(.system(size: 11)).foregroundStyle(.clear)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .frame(width: 20, height: 24)
+            .background(BlockArrow().fill(Theme.green.opacity(0.85)).frame(width: 9, height: 12).allowsHitTesting(false))
             .opacity(hover ? 1 : 0)
             .help("Mover o eliminar")
             content()
         }
         .onHover { hover = $0 }
+    }
+}
+
+/// La flechita de los bloques: la misma que señala cada línea de texto.
+struct BlockArrow: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + 1, y: rect.minY + 1))
+        p.addLine(to: CGPoint(x: rect.maxX - 1, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.minX + 1, y: rect.maxY - 1))
+        p.closeSubpath()
+        return p.strokedPath(StrokeStyle(lineWidth: 2, lineJoin: .round)).union(p)
     }
 }
 
@@ -955,7 +1010,7 @@ struct InlineDatabase: View {
             Text("No se borra: sigue como subpágina y puedes abrirla cuando quieras.")
         }
         .onAppear { if let s = model.store { doc.load(s, dbId) } }
-        .onChange(of: model.revision) { doc.reloadFromDisk() }
+        .onReceive(model.diskChanged) { doc.reloadFromDisk() }
     }
 }
 
@@ -970,13 +1025,15 @@ struct CodeBlock: View {
     @State private var hover = false
     @State private var copied = false
 
-    static let languages = ["Texto", "Bash", "C", "C++", "C#", "CSS", "Go", "HTML", "Java", "JavaScript", "JSON", "Kotlin",
-                            "Lua", "Markdown", "PHP", "Python", "Ruby", "Rust", "SQL", "Swift", "TypeScript", "XML", "YAML"]
+    static let languages = ["Automático", "Texto", "Bash", "C", "C++", "C#", "CSS", "Go", "HTML", "Java", "JavaScript", "JSON", "Kotlin",
+                            "Lua", "Markdown", "Nuke", "PHP", "Python", "Ruby", "Rust", "SQL", "Swift", "TypeScript", "XML", "YAML"]
 
     /// El nombre que se enseña para lo que haya escrito tras las comillas («swift» → «Swift»).
     private var shown: String {
         let clean = lang.trimmingCharacters(in: .whitespaces)
-        if clean.isEmpty { return "Texto" }
+        // Sin lenguaje puesto se adivina; si no está claro, queda como texto.
+        if clean.isEmpty { return CodeHighlighter.detectedName(text).map { "Auto · " + $0 } ?? "Automático" }
+        if clean.lowercased() == "texto" { return "Texto" }
         return Self.languages.first { $0.lowercased() == clean.lowercased() } ?? clean
     }
 
@@ -985,7 +1042,7 @@ struct CodeBlock: View {
             HStack(spacing: 8) {
                 Menu {
                     ForEach(Self.languages, id: \.self) { name in
-                        Button(name) { onChange(name == "Texto" ? "" : name.lowercased(), text) }
+                        Button(name) { onChange(name == "Automático" ? "" : name.lowercased(), text) }
                     }
                 } label: {
                     HStack(spacing: 3) {
@@ -1009,7 +1066,7 @@ struct CodeBlock: View {
                 .opacity(hover || copied ? 1 : 0)
             }
             .padding(.horizontal, 12).padding(.top, 8)
-            CodeEditor(text: text, editable: editable) { onChange(lang, $0) }
+            CodeEditor(text: text, lang: lang, editable: editable) { onChange(lang, $0) }
                 .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1022,6 +1079,7 @@ struct CodeBlock: View {
 /// El texto del código: letra de ancho fijo, sin formato, y tan alto como lo que tiene dentro.
 struct CodeEditor: NSViewRepresentable {
     let text: String
+    let lang: String
     let editable: Bool
     let onChange: (String) -> Void
 
@@ -1056,6 +1114,8 @@ struct CodeEditor: NSViewRepresentable {
         tv.delegate = context.coordinator
         tv.string = text
         tv.isEditable = editable
+        tv.lang = lang
+        tv.highlight()
         return tv
     }
 
@@ -1063,7 +1123,10 @@ struct CodeEditor: NSViewRepresentable {
         context.coordinator.parent = self
         if tv.isEditable != editable { tv.isEditable = editable }
         // Solo se pisa el texto si viene de fuera (no mientras se escribe aquí).
-        if tv.string != text, tv.window?.firstResponder !== tv { tv.string = text }
+        var changed = false
+        if tv.string != text, tv.window?.firstResponder !== tv { tv.string = text; changed = true }
+        if tv.lang != lang { tv.lang = lang; changed = true }
+        if changed { tv.highlight() }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: CodeTextView, context: Context) -> CGSize? {
@@ -1077,6 +1140,7 @@ struct CodeEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? CodeTextView else { return }
             tv.invalidateIntrinsicContentSize()
+            tv.highlight()
             parent.onChange(tv.string)
         }
     }
@@ -1084,6 +1148,16 @@ struct CodeEditor: NSViewRepresentable {
 
 final class CodeTextView: NSTextView {
     static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    /// El lenguaje del bloque (vacío: se adivina).
+    var lang = ""
+
+    /// Vuelve a pintar el código con los colores de su lenguaje.
+    func highlight() {
+        // Mientras se compone un carácter (acentos, emojis) no se toca el texto.
+        guard let storage = textStorage, !hasMarkedText() else { return }
+        CodeHighlighter.apply(to: storage, lang: lang)
+        typingAttributes = [.font: CodeTextView.codeFont, .foregroundColor: NSColor.labelColor]
+    }
 
     func height(forWidth width: CGFloat) -> CGFloat {
         guard let lm = layoutManager, let tc = textContainer else { return 20 }

@@ -16,4 +16,7 @@ do {
     }
 }
 
+// La organización guardada con los datos se aplica antes de que arranque nada: así todo nace ya en su sitio.
+if let dir = AppSettings.dataDir { PrefsMirror.attach(dir) }
+
 AlvidiNoteApp.main()

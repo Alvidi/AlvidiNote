@@ -63,7 +63,15 @@ final class BoardTools: ObservableObject {
 
 /// El lienzo. Va en AppKit para que el trazo siga al puntero sin retraso.
 final class BoardCanvas: NSView {
-    var strokes: [BoardStroke] = [] { didSet { let empty = strokes.isEmpty; DispatchQueue.main.async { [weak self] in self?.tools?.isEmpty = empty } } }
+    var strokes: [BoardStroke] = [] {
+        didSet {
+            // El hueco que ocupa cada trazo se mide al cambiar el dibujo, no en cada repintado.
+            frames = strokes.map { Self.frame(of: $0) }
+            let empty = strokes.isEmpty
+            DispatchQueue.main.async { [weak self] in self?.tools?.isEmpty = empty }
+        }
+    }
+    private var frames: [NSRect] = []
     var tools: BoardTools?
     var locked = false
     /// Avisa cuando cambia el dibujo, para guardarlo.
@@ -167,11 +175,11 @@ final class BoardCanvas: NSView {
     // Dibujo
 
     override func draw(_ dirtyRect: NSRect) {
-        for stroke in strokes where bounds(of: stroke).intersects(dirtyRect) { draw(stroke) }
+        for (i, stroke) in strokes.enumerated() where frames[i].intersects(dirtyRect) { draw(stroke) }
         if let current { draw(current) }
     }
 
-    private func bounds(of stroke: BoardStroke) -> NSRect {
+    private static func frame(of stroke: BoardStroke) -> NSRect {
         var minX = CGFloat.greatestFiniteMagnitude, minY = minX, maxX = -minX, maxY = -minX
         for p in stroke.points { minX = min(minX, p.x); minY = min(minY, p.y); maxX = max(maxX, p.x); maxY = max(maxY, p.y) }
         return NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).insetBy(dx: -stroke.width - 2, dy: -stroke.width - 2)
@@ -302,152 +310,5 @@ struct WhiteboardView: View {
         } message: {
             Text("Si te arrepientes, puedes recuperarlo con Deshacer o desde el historial de la página.")
         }
-    }
-}
-
-// MARK: - Notas rápidas: los pósits de Inicio
-
-struct StickyNote: Identifiable, Codable, Equatable {
-    var id: String = UUID().uuidString
-    var text: String = ""
-    var color: String = "amarillo"
-}
-
-@MainActor
-final class StickyStore: ObservableObject {
-    @Published private(set) var notes: [StickyNote] = []
-    /// La nota recién creada, para poner ahí el cursor.
-    @Published var focus: String?
-    private var root: URL?
-    private var saveWork: DispatchWorkItem?
-
-    static let colors = ["amarillo", "rosa", "verde", "azul"]
-    static func color(_ name: String) -> Color {
-        switch name {
-        case "rosa": return Color(red: 1.0, green: 0.72, blue: 0.80)
-        case "verde": return Color(red: 0.72, green: 0.90, blue: 0.66)
-        case "azul": return Color(red: 0.68, green: 0.84, blue: 1.0)
-        default: return Color(red: 1.0, green: 0.88, blue: 0.45)
-        }
-    }
-
-    private var file: URL? { root?.appendingPathComponent("notas.json") }
-
-    func load(root: URL?) {
-        saveNow()
-        self.root = root
-        guard let file, let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([StickyNote].self, from: data) else { notes = []; return }
-        notes = saved
-    }
-
-    private func saveNow() {
-        saveWork?.cancel()
-        saveWork = nil
-        guard let file else { return }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try? encoder.encode(notes).write(to: file, options: .atomic)
-    }
-
-    /// Al escribir se guarda con un poco de retardo, para no escribir en disco a cada tecla.
-    private func saveSoon() {
-        saveWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in Task { @MainActor in self?.saveNow() } }
-        saveWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
-    }
-
-    func add() {
-        let note = StickyNote()
-        notes.insert(note, at: 0)
-        focus = note.id
-        saveNow()
-    }
-
-    func setText(_ id: String, _ text: String) {
-        guard let i = notes.firstIndex(where: { $0.id == id }), notes[i].text != text else { return }
-        notes[i].text = text
-        saveSoon()
-    }
-
-    func setColor(_ id: String, _ color: String) {
-        guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
-        notes[i].color = color
-        saveNow()
-    }
-
-    func delete(_ id: String) {
-        notes.removeAll { $0.id == id }
-        saveNow()
-    }
-}
-
-/// El bloque de Inicio con las notas. Sin notas se queda en una sola línea: el nombre y «Nueva».
-struct HomeStickies: View {
-    @EnvironmentObject var store: StickyStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Notas rápidas").font(.headline).foregroundStyle(.secondary)
-                Spacer()
-                Button { store.add() } label: { Label("Nueva", systemImage: "plus") }.buttonStyle(.borderless)
-            }
-            if !store.notes.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
-                    ForEach(store.notes) { note in StickyCard(note: note) }
-                }
-            }
-        }
-        .homeBlock()
-    }
-}
-
-private struct StickyCard: View {
-    let note: StickyNote
-    @EnvironmentObject var store: StickyStore
-    @State private var text = ""
-    @State private var hover = false
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        TextEditor(text: $text)
-            .font(.callout)
-            .scrollContentBackground(.hidden)
-            .focused($focused)
-            .padding(.horizontal, 6).padding(.top, 20).padding(.bottom, 6)
-            .frame(height: 130)
-            .background(RoundedRectangle(cornerRadius: 6).fill(StickyStore.color(note.color)))
-            .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
-            // El papel es claro siempre: el texto y el cursor van en oscuro aunque la app esté en modo oscuro.
-            .environment(\.colorScheme, .light)
-            .overlay(alignment: .topTrailing) {
-                HStack(spacing: 5) {
-                    ForEach(StickyStore.colors, id: \.self) { name in
-                        Button { store.setColor(note.id, name) } label: {
-                            Circle().fill(StickyStore.color(name)).frame(width: 11, height: 11)
-                                .overlay(Circle().strokeBorder(Color.black.opacity(0.3)))
-                                .frame(width: 16, height: 18).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Button { store.delete(note.id) } label: {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.black.opacity(0.65))
-                            .frame(width: 20, height: 18).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Tirar la nota")
-                }
-                .padding(.trailing, 3).padding(.top, 2)
-                .opacity(hover ? 1 : 0)
-            }
-            .onHover { hover = $0 }
-            .onAppear {
-                text = note.text
-                if store.focus == note.id { focused = true; store.focus = nil }
-            }
-            .onChange(of: text) { _, new in store.setText(note.id, new) }
-            .onChange(of: note.text) { _, new in if new != text { text = new } }
     }
 }

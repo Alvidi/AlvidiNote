@@ -13,6 +13,11 @@ struct MarkdownEditor: NSViewRepresentable {
     var onMoveOut: ((String, Int) -> Void)? = nil
     /// Con la página bloqueada el texto se puede leer y seleccionar, pero no cambiar.
     var editable = true
+    /// El hueco para escribir antes del primer bloque de la página: vacío y sin el cursor dentro se queda
+    /// en una franja fina, para que el primer bloque suba hasta el título (como en Notion). Al pulsarla se abre.
+    var compactWhenEmpty = false
+    /// Borrar en un trozo de texto ya vacío (un hueco entre dos bloques): quien lo monta decide si lo quita.
+    var onDeleteEmpty: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -23,8 +28,10 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.saveImage = saveImage
         tv.onInsertBlock = onInsertBlock
         tv.onMoveOut = onMoveOut
+        tv.onDeleteEmpty = onDeleteEmpty
         tv.setMarkdown(text)
         tv.isEditable = editable
+        tv.compactWhenEmpty = compactWhenEmpty
         context.coordinator.lastToken = reloadToken
         return tv
     }
@@ -35,7 +42,9 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.saveImage = saveImage
         tv.onInsertBlock = onInsertBlock
         tv.onMoveOut = onMoveOut
+        tv.onDeleteEmpty = onDeleteEmpty
         if tv.isEditable != editable { tv.isEditable = editable }
+        if tv.compactWhenEmpty != compactWhenEmpty { tv.compactWhenEmpty = compactWhenEmpty; tv.invalidateIntrinsicContentSize() }
         if context.coordinator.lastToken != reloadToken {
             context.coordinator.lastToken = reloadToken
             if tv.string != text { tv.setMarkdown(text) }
@@ -67,7 +76,11 @@ final class MarkdownTextView: NSTextView {
     /// Una línea arrastrada fuera de este trozo de texto: (la línea, -1 hacia arriba / 1 hacia abajo).
     var onMoveOut: ((String, Int) -> Void)?
     private var imageCache: [String: NSImage] = [:]
+    var compactWhenEmpty = false
+    var onDeleteEmpty: (() -> Void)?
     private var images: [(range: NSRange, url: URL, size: CGSize)] = []
+    /// El ancho con el que se calculó por última vez el tamaño de las imágenes.
+    private var styledWidth: CGFloat = 0
     private var checkboxes: [(range: NSRange, checked: Bool)] = []
     private var decor = MarkdownStyler.Decorations()
     private var lastWidth: CGFloat = 0
@@ -129,10 +142,11 @@ final class MarkdownTextView: NSTextView {
     func restyle() {
         guard let storage = textStorage else { return }
         let width = max(200, (textContainer?.size.width ?? 680))
+        styledWidth = width
         let ns = string as NSString
         activeLine = focused ? ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0)) : nil
         lastInlineKey = inlineKey()
-        let result = MarkdownStyler.apply(storage, maxImageWidth: min(width, 620), activeLine: activeLine,
+        let result = MarkdownStyler.apply(storage, maxImageWidth: width, activeLine: activeLine,
                                           selection: focused ? selectedRange() : nil,
                                           loadImage: { [weak self] path in self?.image(for: path) })
         images = result.images
@@ -145,6 +159,7 @@ final class MarkdownTextView: NSTextView {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok { focused = true; DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if ok, compactWhenEmpty { invalidateIntrinsicContentSize() }
         return ok
     }
 
@@ -152,6 +167,7 @@ final class MarkdownTextView: NSTextView {
         let ok = super.resignFirstResponder()
         if ok, FormatBar.shared.owner === self { FormatBar.shared.hide() }
         if ok { focused = false; DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if ok, compactWhenEmpty { invalidateIntrinsicContentSize() }
         return ok
     }
 
@@ -205,7 +221,14 @@ final class MarkdownTextView: NSTextView {
     }
 
     /// Borrar al principio de un título, una lista o una cita lo convierte en texto normal.
+    override func deleteForward(_ sender: Any?) {
+        if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
+        super.deleteForward(sender)
+    }
+
     override func deleteBackward(_ sender: Any?) {
+        // Borrar en un hueco vacío entre dos bloques lo quita, como en Notion.
+        if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
         let sel = selectedRange()
         if sel.length == 0, let zone = prefixZone(at: sel.location), sel.location == NSMaxRange(zone) {
             if shouldChangeText(in: zone, replacementString: "") {
@@ -238,8 +261,12 @@ final class MarkdownTextView: NSTextView {
     // no llegaban a esta vista, y por eso ni el «+» ni arrastrar la flecha hacían nada.
     private var clickMonitor: Any?
 
+    /// Todos los trozos de texto vivos, para poder soltar una línea en otro trozo de la misma página.
+    private static let live = NSHashTable<MarkdownTextView>.weakObjects()
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { Self.live.add(self) } else { Self.live.remove(self) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         guard window != nil else { return }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
@@ -318,6 +345,7 @@ final class MarkdownTextView: NSTextView {
     }
 
     func height(forWidth proposed: CGFloat) -> CGFloat {
+        if compactWhenEmpty, !focused, string.isEmpty { return 10 }
         guard let lm = layoutManager, let tc = textContainer else { return 200 }
         // SwiftUI a veces pregunta con anchos diminutos para tantear: no se toman en serio,
         // o el texto se quedaría en una columna de una letra.
@@ -328,7 +356,12 @@ final class MarkdownTextView: NSTextView {
             if abs(lastWidth - width) > 40 { lastWidth = width; restyle() }
         }
         lm.ensureLayout(for: tc)
-        let used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
+        var used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
+        // Una imagen se dibuja en el hueco que deja debajo de su línea. Si es la última línea del texto, ese hueco
+        // no cuenta en la medida del texto y lo siguiente (un enlace, una tabla) se montaba encima de la imagen.
+        if let last = images.max(by: { $0.range.location < $1.range.location }), NSMaxRange(last.range) >= (string as NSString).length {
+            used += last.size.height + 16
+        }
         // Si esto era solo un tanteo con otro ancho, al terminar se vuelve al ancho real de la vista;
         // si no, el texto se quedaba estrecho, en una columna.
         if bounds.width >= 160, abs(bounds.width - width) > 0.5 {
@@ -346,6 +379,11 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        needsLayout = true
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         syncContainerToBounds()
@@ -359,6 +397,13 @@ final class MarkdownTextView: NSTextView {
         if abs(tc.size.width - target) > 0.5 {
             tc.size = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
             needsDisplay = true
+        }
+        // Las imágenes se ajustan al ancho de la página: si se midieron con otro ancho (al abrir la página
+        // o al cambiar el tamaño de la ventana), se vuelven a calcular.
+        // Mientras se arrastra el borde de la ventana no, para no recalcular en cada fotograma: al soltar.
+        if !images.isEmpty, !inLiveResize, abs(max(200, target) - styledWidth) > 1 {
+            restyle()
+            invalidateIntrinsicContentSize()
         }
     }
 
@@ -648,39 +693,106 @@ final class MarkdownTextView: NSTextView {
     private func handleMouseDown(_ event: NSEvent, line: Int) {
         let start = convert(event.locationInWindow, from: nil)
         var dragging = false
-        var last = start
-        while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-            let p = convert(ev.locationInWindow, from: nil)
-            last = p
+        var target: MarkdownTextView?
+        // Un pulso periódico mantiene el arrastre vivo aunque el ratón esté quieto: así la página sigue
+        // deslizándose cuando llevas la línea al borde, en vez de quedarse parada hasta que mueves el ratón.
+        NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.016)
+        defer { NSEvent.stopPeriodicEvents() }
+        while let ev = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic]) {
+            let inWindow = ev.type == .periodic ? (window?.mouseLocationOutsideOfEventStream ?? .zero) : ev.locationInWindow
+            if ev.type == .periodic {
+                guard dragging, edgeScroll(mouseInWindow: inWindow) else { continue }
+            }
+            let p = convert(inWindow, from: nil)
             if ev.type == .leftMouseUp { break }
             if !dragging && hypot(p.x - start.x, p.y - start.y) > 3 { dragging = true; NSCursor.closedHand.set() }
             if dragging {
-                if let i = lineIndex(atPoint: p), let r = rectForLine(i) {
-                    dropBoundary = p.y > r.midY ? i + 1 : i
-                }
-                autoscroll(with: ev)
+                // El destino puede ser este texto u otro de la misma página (al otro lado de una tabla, de un código…).
+                let hit = dropTarget(windowPoint: inWindow)
+                if target !== hit?.view { target?.dropBoundary = nil }
+                target = hit?.view
+                if let hit, hit.view.dropBoundary != hit.boundary { hit.view.dropBoundary = hit.boundary }
             }
         }
-        if Self.debug { FileHandle.standardError.write(Data("DEPURAR fin arrastre=\(dragging) linea=\(line) destino=\(String(describing: dropBoundary)) lineas=\(lines.count)\n".utf8)) }
         NSCursor.arrow.set()
-        // Soltada por encima o por debajo de este trozo de texto: la línea cruza la tabla (o el bloque que haya) y sigue al otro lado.
-        if dragging, let out = onMoveOut, last.y < -4 || last.y > bounds.height + 4, lines.indices.contains(line) {
-            dropBoundary = nil
-            var ls = lines
-            let text = ls.remove(at: line)
-            if ls.isEmpty { ls = [""] }
-            let direction = last.y < 0 ? -1 : 1
-            replaceAll(ls, caretLine: max(0, min(line, ls.count - 1)))
-            DispatchQueue.main.async { out(text, direction) }
+        let boundary = target?.dropBoundary
+        target?.dropBoundary = nil
+        dropBoundary = nil
+        guard dragging else { showLineMenu(line, at: start); return }
+        guard let target, let boundary, lines.indices.contains(line) else { return }
+        if target === self {
+            moveLine(line, toBoundary: boundary)
+        } else {
+            // A otro trozo: primero se pone allí y luego se quita de aquí.
+            let text = lines[line]
+            target.insertLine(text, atBoundary: boundary)
+            var rest = lines
+            rest.remove(at: line)
+            if rest.isEmpty { rest = [""] }
+            replaceAll(rest, caretLine: max(0, min(line, rest.count - 1)))
+            target.window?.makeFirstResponder(target)
+        }
+    }
+
+    /// El trozo de texto de esta página más cercano al puntero, y entre qué líneas caería lo que se suelte.
+    private func dropTarget(windowPoint: NSPoint) -> (view: MarkdownTextView, boundary: Int)? {
+        var best: (view: MarkdownTextView, boundary: Int, distance: CGFloat)?
+        for view in Self.live.allObjects where view.window === window && view.enclosingScrollView === enclosingScrollView
+            && view.isEditable && !view.isHiddenOrHasHiddenAncestor {
+            let p = view.convert(windowPoint, from: nil)
+            let distance: CGFloat
+            let boundary: Int
+            if p.y < 0 {
+                distance = -p.y; boundary = 0
+            } else if p.y > view.bounds.height {
+                distance = p.y - view.bounds.height; boundary = view.lines.count
+            } else {
+                distance = 0
+                if let i = view.lineIndex(atPoint: p), let r = view.rectForLine(i) { boundary = p.y > r.midY ? i + 1 : i } else { boundary = view.lines.count }
+            }
+            if best == nil || distance < best!.distance { best = (view, boundary, distance) }
+        }
+        return best.map { ($0.view, $0.boundary) }
+    }
+
+    /// Recibe una línea arrastrada desde otro trozo de texto.
+    private func insertLine(_ text: String, atBoundary boundary: Int) {
+        var ls = lines
+        // Un trozo vacío (solo una línea en blanco) se queda con la línea, sin dejar el hueco.
+        if ls.count == 1, ls[0].trimmingCharacters(in: .whitespaces).isEmpty {
+            ls = [text]
+            replaceAll(ls, caretLine: 0)
             return
         }
-        if dragging, let b = dropBoundary {
-            dropBoundary = nil
-            moveLine(line, toBoundary: b)
-        } else {
-            dropBoundary = nil
-            showLineMenu(line, at: start)
-        }
+        let at = max(0, min(boundary, ls.count))
+        ls.insert(text, at: at)
+        replaceAll(ls, caretLine: at)
+    }
+
+    /// Desliza la página cuando el puntero se acerca al borde de arriba o de abajo de lo visible, más rápido
+    /// cuanto más cerca. Devuelve si se ha movido algo. (El deslizamiento automático de AppKit solo actúa al
+    /// salir de la ventana, y con la ventana pegada al borde de la pantalla eso no se puede.)
+    private func edgeScroll(mouseInWindow: NSPoint) -> Bool {
+        guard let scroll = enclosingScrollView, let doc = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        let p = clip.convert(mouseInWindow, from: nil)
+        let bounds = clip.bounds
+        let zone: CGFloat = 56
+        // Distancia al borde de arriba y al de abajo tal como se ven en pantalla.
+        let toTop = clip.isFlipped ? p.y - bounds.minY : bounds.maxY - p.y
+        let toBottom = clip.isFlipped ? bounds.maxY - p.y : p.y - bounds.minY
+        var step: CGFloat = 0
+        if toBottom < zone { step = min(26, (zone - toBottom) * 0.35 + 2) }
+        else if toTop < zone { step = -min(26, (zone - toTop) * 0.35 + 2) }
+        guard step != 0 else { return false }
+        var origin = bounds.origin
+        origin.y += clip.isFlipped ? step : -step
+        let limit = max(0, doc.frame.height - bounds.height)
+        origin.y = min(max(0, origin.y), limit)
+        guard abs(origin.y - bounds.origin.y) > 0.5 else { return false }
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+        return true
     }
 
     private func replaceAll(_ newLines: [String], caretLine: Int) {
@@ -1254,9 +1366,19 @@ enum MarkdownStyler {
                 storage.addAttributes([.foregroundColor: marker, .font: NSFont.systemFont(ofSize: 11)], range: lineRange)
                 if let pair = loadImage(path), pair.0.size.width > 0 {
                     let img = pair.0, url = pair.1
-                    let w = min(img.size.width, maxImageWidth)
-                    let h = min(w * img.size.height / img.size.width, 460)
-                    let size = CGSize(width: h < w * img.size.height / img.size.width ? h * img.size.width / img.size.height : w, height: h)
+                    // «![texto|640](…)»: la imagen se ve con ese ancho (como en Notion), sin pasar del ancho de la página.
+                    // Sin ancho declarado, a su tamaño, con un tope para que una foto enorme no se coma la página.
+                    let alt = (line as NSString).substring(with: m.range(at: 1))
+                    let declared: CGFloat? = alt.contains("|") ? alt.split(separator: "|").last.flatMap { Double($0) }.map { CGFloat($0) } : nil
+                    let size: CGSize
+                    if let declared, declared >= 16 {
+                        let w = min(declared, maxImageWidth)
+                        size = CGSize(width: w, height: w * img.size.height / img.size.width)
+                    } else {
+                        let w = min(img.size.width, min(maxImageWidth, 620))
+                        let h = min(w * img.size.height / img.size.width, 460)
+                        size = CGSize(width: h < w * img.size.height / img.size.width ? h * img.size.width / img.size.height : w, height: h)
+                    }
                     result.images.append((abs(local), url, size))
                     hide(local)
                     para.paragraphSpacing = size.height + 16

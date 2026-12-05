@@ -75,11 +75,64 @@ struct PageIcon: View {
     }
 }
 
-func relativeDate(_ iso: String) -> String {
-    guard let d = parseISO(iso) else { return "" }
+/// Rejilla que reparte sus piezas en columnas iguales según el ancho, como `LazyVGrid(.adaptive)`, pero
+/// montándolas todas de una vez. En Inicio hay pocas piezas por bloque, y montarlas al vuelo mientras
+/// se desliza es lo que daba tirones.
+struct AdaptiveGrid: Layout {
+    var minimum: CGFloat
+    var maximum: CGFloat = .infinity
+    var spacing: CGFloat = 12
+
+    private func cellWidth(in width: CGFloat) -> CGFloat {
+        guard width.isFinite, width > 0 else { return minimum }
+        let count = max(1, Int((width + spacing) / (minimum + spacing)))
+        return min(maximum, (width - spacing * CGFloat(count - 1)) / CGFloat(count))
+    }
+
+    /// Dónde va cada pieza (en una pasada): columnas iguales, y cada fila tan alta como su pieza más alta.
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], height: CGFloat) {
+        let cell = cellWidth(in: width)
+        let perRow = max(1, Int((width + spacing) / (cell + spacing) + 0.001))
+        var frames: [CGRect] = []
+        var y: CGFloat = 0
+        var index = 0
+        while index < subviews.count {
+            let row = Array(subviews[index..<min(index + perRow, subviews.count)])
+            let sizes = row.map { $0.sizeThatFits(ProposedViewSize(width: cell, height: nil)) }
+            let rowHeight = sizes.map(\.height).max() ?? 0
+            for (i, size) in sizes.enumerated() {
+                frames.append(CGRect(x: CGFloat(i) * (cell + spacing), y: y, width: cell, height: size.height))
+            }
+            y += rowHeight + spacing
+            index += perRow
+        }
+        return (frames, max(0, y - spacing))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // Sin ancho propuesto (o infinito), todas en una fila a su ancho mínimo.
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? max(minimum, CGFloat(subviews.count) * (minimum + spacing) - spacing)
+        return CGSize(width: width, height: arrange(subviews, width: width).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(subviews, width: bounds.width).frames
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
+    }
+}
+
+private let relativeFormatter: RelativeDateTimeFormatter = {
     let f = RelativeDateTimeFormatter()
     f.locale = Locale(identifier: "es_ES")
     f.unitsStyle = .short
+    return f
+}()
+
+func relativeDate(_ iso: String) -> String {
+    guard let d = parseISO(iso) else { return "" }
     if Date().timeIntervalSince(d) < 60 { return "ahora" }
-    return f.localizedString(for: d, relativeTo: Date())
+    return relativeFormatter.localizedString(for: d, relativeTo: Date())
 }

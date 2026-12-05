@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import AppKit
 
 /// Una página abierta: carga, guarda con retardo y recarga si cambia desde fuera.
@@ -170,6 +171,7 @@ struct PageScreen: View {
     }
 
     var body: some View {
+        let _ = Perf.hit("Pagina")
         Group {
             if doc.missing {
                 ContentUnavailableView("Esta página ya no existe", systemImage: "doc.questionmark")
@@ -181,26 +183,21 @@ struct PageScreen: View {
         }
         .onAppear { if doc.page == nil, let s = model.store { doc.load(s, id) } }
         .onDisappear { doc.flush() }
-        .onChange(of: model.revision) { doc.reloadFromDisk() }
+        .onReceive(model.diskChanged) { doc.reloadFromDisk() }
         .sheet(isPresented: $showHistory) {
             HistorySheet(pageId: id) { if let s = model.store { doc.load(s, id) }; model.refresh() }
                 .environmentObject(model)
         }
     }
 
-    /// Ancho de la columna de texto, centrada en la ventana.
-    private func columnWidth(wide: Bool, database: Bool) -> CGFloat {
-        let room = max(320, fullWidth - 96)
-        // «Ancho completo» ocupa toda la ventana; lo normal es una columna cómoda de leer.
-        if wide { return room }
-        return min(database ? 1100 : 740, room)
-    }
+    /// Ancho del contenido: todas las páginas ocupan la ventana entera.
+    private var columnWidth: CGFloat { max(320, fullWidth - 96) }
 
     @ViewBuilder
     private func content(_ page: Page) -> some View {
         let isDb = page.meta.isDatabase
         let locked = page.meta.isLocked
-        let column = columnWidth(wide: page.meta.wide == true, database: isDb)
+        let column = columnWidth
         ScrollView {
             // Portada, a todo lo ancho.
             if let file = page.meta.coverFile, let image = PageIcon.image(named: file) {
@@ -258,7 +255,7 @@ struct PageScreen: View {
                 WhiteboardView(doc: doc, locked: locked)
                     .padding(.top, 14)
                     .padding(.leading, MarkdownTextView.gutter)
-                    .padding(.trailing, page.meta.wide == true ? MarkdownTextView.gutter - 14 : 0)
+                    .padding(.trailing, MarkdownTextView.gutter - 14)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
             } else if !isDb {
                 PageBlocks(doc: doc, locked: locked)
@@ -284,11 +281,6 @@ struct PageScreen: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    // Cómo se ve esta página (cada página guarda lo suyo), con interruptores como en Notion.
-                    Toggle(isOn: Binding(get: { page.meta.wide == true },
-                                         set: { value in doc.flush(); doc.update { $0.meta.wide = value ? true : nil } })) {
-                        Label("Ancho completo", systemImage: "arrow.left.and.right")
-                    }
                     Toggle(isOn: Binding(get: { locked }, set: { setLocked($0) })) {
                         Label("Bloquear página", systemImage: "lock")
                     }
@@ -345,9 +337,27 @@ struct PageScreen: View {
         .padding(.top, 16)
     }
 
+    /// Usa una imagen del Mac como icono de la página (se copia a la carpeta de datos).
+    private func uploadIcon() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Usar como icono"
+        guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url),
+              let saved = try? model.store?.saveAttachment(data: data, name: url.lastPathComponent) else { return }
+        doc.setIcon("adjunto:" + (saved as NSString).lastPathComponent)
+        model.refresh()
+    }
+
     private func iconButton(_ page: Page) -> some View {
         Button {
-            showIcons = true
+            // Como en Notion: «Añadir icono» pone uno al azar; pulsando sobre el icono se elige otro.
+            if page.meta.icon == nil, let lucky = EmojiGroup.all.dropLast().flatMap(\.items).randomElement() {
+                doc.setIcon(lucky.emoji)
+                model.refresh()
+            } else {
+                showIcons = true
+            }
         } label: {
             if page.meta.iconFile != nil {
                 PageIcon(meta: page.meta, size: 56)
@@ -359,11 +369,14 @@ struct PageScreen: View {
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showIcons, arrowEdge: .bottom) {
-            EmojiPicker { e in
+            EmojiPicker(onPick: { e in
                 doc.setIcon(e)
                 model.refresh()
                 showIcons = false
-            }
+            }, onUpload: {
+                showIcons = false
+                uploadIcon()
+            })
         }
     }
 }
@@ -429,25 +442,146 @@ struct RowProperties: View {
     }
 }
 
-struct EmojiPicker: View {
-    let onPick: (String?) -> Void
-    @State private var custom = ""
-    private let emojis = "📄 📝 📁 🗂️ 📚 📖 📌 📎 ✅ ☑️ 💡 ⭐ 🔥 🎯 🧠 🗓️ ⏰ 🏠 💼 💰 🛒 🍽️ 🍳 🥗 🏋️ ⚽ 🎮 🎲 🎨 🎬 🎵 📷 ✈️ 🗾 🚗 🐶 🌱 ❤️ 👨‍👩‍👧 🧾 🔒 🛠️ 💻 📱 🧪 📈 🏆 ⚔️ 🛡️ 🐉 🧙 🗺️ 🏰 🎁 ☕ 🌙 ☀️ 🌊 🍷 📦 🧩".split(separator: " ").map(String.init)
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 4), count: 8), spacing: 4) {
-                ForEach(emojis, id: \.self) { e in
-                    Button { onPick(e) } label: { Text(e).font(.system(size: 20)).frame(width: 30, height: 30) }
-                        .buttonStyle(.plain)
-                }
-            }
-            HStack {
-                TextField("Otro emoji", text: $custom).onSubmit { if !custom.isEmpty { onPick(custom) } }
-                Button("Todos…") { NSApp.orderFrontCharacterPalette(nil) }
-                Button("Quitar") { onPick(nil) }
+/// Un grupo de emojis («Animales y naturaleza») con las palabras por las que se encuentra cada uno.
+struct EmojiGroup: Identifiable {
+    struct Item: Identifiable {
+        let emoji: String
+        let words: String
+        var id: String { emoji }
+    }
+    let name: String
+    var items: [Item]
+    var id: String { name }
+
+    static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
+
+    /// Todos los emojis, leídos una sola vez.
+    static let all: [EmojiGroup] = {
+        var groups: [EmojiGroup] = []
+        for line in EmojiData.raw.split(separator: "\n") {
+            if line.hasPrefix("#") {
+                groups.append(EmojiGroup(name: String(line.dropFirst()), items: []))
+            } else if let bar = line.firstIndex(of: "|"), !groups.isEmpty {
+                groups[groups.count - 1].items.append(Item(emoji: String(line[..<bar]), words: fold(String(line[line.index(after: bar)...]))))
             }
         }
-        .padding(12)
-        .frame(width: 290)
+        return groups
+    }()
+}
+
+/// Elegir el icono de una página, como en Notion: buscador, recientes, todos los emojis por grupos,
+/// uno al azar, subir una imagen propia y quitar el icono.
+struct EmojiPicker: View {
+    let onPick: (String?) -> Void
+    /// Si se da, aparece «Subir imagen» para usar una imagen propia como icono.
+    var onUpload: (() -> Void)? = nil
+    @State private var query = ""
+    @AppStorage("emojisRecientes") private var recentRaw = ""
+    @FocusState private var searching: Bool
+
+    private static let columns = Array(repeating: GridItem(.fixed(32), spacing: 2), count: 11)
+    private var recents: [String] { recentRaw.split(separator: " ").map(String.init) }
+
+    private func choose(_ emoji: String) {
+        var list = recents.filter { $0 != emoji }
+        list.insert(emoji, at: 0)
+        recentRaw = list.prefix(22).joined(separator: " ")
+        onPick(emoji)
+    }
+
+    private var results: [EmojiGroup.Item] {
+        let words = EmojiGroup.fold(query).split(separator: " ")
+        guard !words.isEmpty else { return [] }
+        var out: [EmojiGroup.Item] = []
+        for group in EmojiGroup.all {
+            for item in group.items where words.allSatisfy({ item.words.contains($0) }) { out.append(item) }
+        }
+        return out
+    }
+
+    private func grid(_ emojis: [String]) -> some View {
+        LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 2) {
+            ForEach(emojis, id: \.self) { e in EmojiCell(emoji: e) { choose(e) } }
+        }
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.top, 8).padding(.bottom, 2)
+    }
+
+    var body: some View {
+        let found = results
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                Text("Emoji").font(.callout.weight(.semibold))
+                if let onUpload { Button("Subir imagen", action: onUpload) }
+                Spacer()
+                Button("Quitar") { onPick(nil) }
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
+            Divider()
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Filtrar…", text: $query)
+                        .textFieldStyle(.plain)
+                        .focused($searching)
+                        .onSubmit { if let first = found.first { choose(first.emoji) } }
+                }
+                .padding(.horizontal, 8).frame(height: 28)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                Button {
+                    let pool = EmojiGroup.all.dropLast().flatMap(\.items)
+                    if let lucky = pool.randomElement() { choose(lucky.emoji) }
+                } label: {
+                    Image(systemName: "shuffle").frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Uno al azar")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        if found.isEmpty {
+                            Text("Ningún emoji con ese nombre.").font(.callout).foregroundStyle(.secondary).padding(.top, 12)
+                        } else {
+                            title("Resultados")
+                            grid(found.map(\.emoji))
+                        }
+                    } else {
+                        if !recents.isEmpty {
+                            title("Recientes")
+                            grid(recents)
+                        }
+                        ForEach(EmojiGroup.all) { group in
+                            title(group.name)
+                            grid(group.items.map(\.emoji))
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.bottom, 12)
+            }
+        }
+        .frame(width: 404, height: 400)
+        .onAppear { searching = true }
+    }
+}
+
+private struct EmojiCell: View {
+    let emoji: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Text(emoji)
+            .font(.system(size: 22))
+            .frame(width: 32, height: 32)
+            .background(Color.primary.opacity(hover ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .onHover { hover = $0 }
     }
 }

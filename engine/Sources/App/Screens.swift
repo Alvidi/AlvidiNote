@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Inicio
 
@@ -7,17 +8,36 @@ struct HomeScreen: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var links: LinkStore
     @EnvironmentObject var market: MarketStore
-    @EnvironmentObject var stickies: StickyStore
+    @EnvironmentObject var news: NewsStore
+    @AppStorage("inicioQuitados") private var removedRaw = ""
+    @State private var dropping = false
     @AppStorage("inicioOrden") private var orderRaw = ""
     @AppStorage("inicioEncogidos") private var collapsedRaw = ""
-    @AppStorage("inicioAncho") private var wide = false
 
-    private static let all = ["notas", "hoy", "enlaces", "locales", "inversiones", "paginas", "recientes"]
-    private static let titles: [String: (String, String)] = [
-        "notas": ("Notas rápidas", "note.text"), "hoy": ("Calendario", "calendar"), "enlaces": ("Enlaces web", "link"), "locales": ("Enlaces locales", "folder"),
-        "inversiones": ("Inversiones", "chart.line.uptrend.xyaxis"),
-        "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
-    ]
+    private static let all = HomeBlocks.all
+    private static let titles = HomeBlocks.titles
+    private var removed: Set<String> { Set(removedRaw.split(separator: ",").map(String.init)) }
+
+    /// Quita un bloque de Inicio. Su apartado sigue en la barra lateral, y se puede volver a poner.
+    private func remove(_ id: String) {
+        var set = removed
+        set.insert(id)
+        withAnimation(.easeOut(duration: 0.18)) { removedRaw = set.sorted().joined(separator: ",") }
+    }
+
+    /// Vuelve a poner un bloque en Inicio, arriba del todo para que se vea.
+    private func restore(_ id: String) {
+        guard Self.all.contains(id) else { return }
+        var set = removed
+        set.remove(id)
+        var list = order
+        list.removeAll { $0 == id }
+        list.insert(id, at: 0)
+        withAnimation(.easeOut(duration: 0.18)) {
+            removedRaw = set.sorted().joined(separator: ",")
+            orderRaw = list.joined(separator: ",")
+        }
+    }
 
     private var order: [String] {
         let saved = orderRaw.split(separator: ",").map(String.init).filter { Self.all.contains($0) }
@@ -29,7 +49,9 @@ struct HomeScreen: View {
 
     /// Hay bloques que solo salen si tienen algo que enseñar.
     private func isAvailable(_ id: String) -> Bool {
+        if removed.contains(id) { return false }
         switch id {
+        case "prensa": return !news.sources.isEmpty
         case "enlaces": return !links.web.isEmpty
         case "locales": return !links.local.isEmpty
         case "inversiones": return !market.data.watch.isEmpty
@@ -79,6 +101,7 @@ struct HomeScreen: View {
         switch id {
         case "hoy": TodayEvents().homeBlock()
         case "notas": HomeStickies()
+        case "prensa": HomeNews()
         case "enlaces": HomeLinks(local: false)
         case "locales": HomeLinks(local: true)
         case "inversiones": HomeMarkets()
@@ -93,7 +116,7 @@ struct HomeScreen: View {
     }
 
     private var recentBlock: some View {
-        let recent = model.pages.filter { !model.isHidden($0.id) }.sorted { $0.updated > $1.updated }.prefix(8)
+        let recent = model.recentPages.prefix(8)
         return VStack(alignment: .leading, spacing: 4) {
             Text("Editado hace poco").font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
             if recent.isEmpty {
@@ -122,6 +145,7 @@ struct HomeScreen: View {
     }
 
     var body: some View {
+        let _ = Perf.hit("Inicio")
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
@@ -147,16 +171,23 @@ struct HomeScreen: View {
                     let shown = order.filter(isAvailable)
                     ForEach(shown, id: \.self) { id in
                         HomeItem(title: Self.titles[id]?.0 ?? id, symbol: Self.titles[id]?.1 ?? "square",
-                                 collapsed: collapsed.contains(id), onToggle: { toggle(id) }) {
+                                 collapsed: collapsed.contains(id), onToggle: { toggle(id) }, onRemove: { remove(id) }) {
                             block(id)
                         }
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(key: HomeHeights.self, value: [id: geo.size.height])
-                        })
+                        // Los bloques solo se miden mientras se arrastra uno. Medirlos siempre hacía que cada
+                        // fotograma del deslizamiento recalculase todas las medidas de Inicio.
+                        .background {
+                            if dragId != nil {
+                                GeometryReader { geo in
+                                    Color.clear.preference(key: HomeHeights.self, value: [id: geo.size.height])
+                                }
+                            }
+                        }
                         // Se coge el bloque por cualquier hueco libre y se arrastra arriba o abajo.
                         .offset(y: dragId == id ? dragOffset : 0)
                         .scaleEffect(dragId == id ? 1.01 : 1)
-                        .shadow(color: .black.opacity(dragId == id ? 0.35 : 0), radius: 14, y: 6)
+                        // La sombra solo existe mientras se arrastra: tenerla siempre (aunque invisible) frenaba el deslizamiento.
+                        .shadow(color: .black.opacity(dragId == id ? 0.35 : 0), radius: dragId == id ? 14 : 0, y: dragId == id ? 6 : 0)
                         .zIndex(dragId == id ? 1 : 0)
                         .transaction { if dragId == id { $0.animation = nil } }
                         // En coordenadas de la ventana: si se midiera respecto al propio bloque, cada cambio de sitio
@@ -172,12 +203,44 @@ struct HomeScreen: View {
                 .onPreferenceChange(HomeHeights.self) { heights = $0 }
                 .padding(.bottom, 40)
             }
-            .frame(maxWidth: wide ? .infinity : 740, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 48)
             .frame(maxWidth: .infinity)
         }
+        .overlay {
+            if dropping { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.green, lineWidth: 2).padding(10).allowsHitTesting(false) }
+        }
+        // Arrastrando un apartado desde la barra lateral hasta aquí, su bloque vuelve a Inicio.
+        .onDrop(of: [UTType.text], isTargeted: $dropping) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: NSString.self) { value, _ in
+                    guard let text = value as? String, text.hasPrefix(HomeBlocks.dragPrefix) else { return }
+                    let id = String(text.dropFirst(HomeBlocks.dragPrefix.count))
+                    Task { @MainActor in restore(id) }
+                }
+            }
+            return true
+        }
         .navigationTitle("Inicio")
-        .toolbar { ToolbarItem(placement: .primaryAction) { WidthButton(wide: $wide) } }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    let hidden = Self.all.filter { removed.contains($0) }
+                    Section("Volver a poner en Inicio") {
+                        if hidden.isEmpty {
+                            Text("No has quitado ningún bloque")
+                        } else {
+                            ForEach(hidden, id: \.self) { id in
+                                Button { restore(id) } label: { Label(Self.titles[id]?.0 ?? id, systemImage: Self.titles[id]?.1 ?? "square") }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Más", systemImage: "ellipsis.circle")
+                }
+                .help("Opciones de Inicio")
+            }
+        }
     }
 }
 
@@ -188,50 +251,77 @@ private struct HomeItem<Content: View>: View {
     let symbol: String
     let collapsed: Bool
     let onToggle: () -> Void
+    let onRemove: () -> Void
     @ViewBuilder var content: () -> Content
     @State private var hover = false
 
     var body: some View {
+        let _ = Perf.hit("BloqueInicio")
         Group {
             if collapsed {
+                // Encogido queda solo el nombre, en el mismo sitio y con la misma letra que cuando está abierto.
                 Button(action: onToggle) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                        Image(systemName: symbol)
-                        Text(title).font(.headline)
-                        Spacer()
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09)))
-                    .contentShape(Rectangle())
+                    Text(title).font(.headline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09)))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Mostrar \(title)")
             } else {
                 content()
             }
         }
-        // Un único botón, arriba a la derecha y solo al pasar el ratón: encoger el bloque.
+        // La flechita va siempre en el mismo sitio, a la izquierda del nombre: abre y cierra el bloque.
+        .overlay(alignment: .topLeading) {
+            Button(action: onToggle) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .rotationEffect(.degrees(collapsed ? 0 : 90))
+                    .frame(width: 16, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tertiary)
+            .padding(.top, 14)
+            .help(collapsed ? "Mostrar \(title)" : "Encoger \(title)")
+        }
+        // Arriba a la derecha, solo al pasar el ratón: quitar el bloque de Inicio.
         .overlay(alignment: .topTrailing) {
-            if !collapsed {
-                Button(action: onToggle) {
-                    Image(systemName: "minus").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 20).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
-                .overlay(Circle().stroke(Color.primary.opacity(0.18)))
+            corner("xmark", "Quitar \(title) de Inicio", onRemove)
                 .offset(x: 7, y: -7)
                 .opacity(hover ? 1 : 0)
                 .allowsHitTesting(hover)
-                .help("Encoger \(title)")
-            }
         }
         .onHover { hover = $0 }
     }
+}
+
+extension HomeItem {
+    fileprivate func corner(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 9, weight: .bold)).frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(Circle().stroke(Color.primary.opacity(0.18)))
+        .help(help)
+    }
+}
+
+/// Los bloques que puede tener Inicio.
+enum HomeBlocks {
+    static let all = ["notas", "hoy", "prensa", "enlaces", "locales", "inversiones", "paginas", "recientes"]
+    static let titles: [String: (String, String)] = [
+        "notas": ("Notas rápidas", "note.text"), "hoy": ("Calendario", "calendar"), "prensa": ("Prensa", "newspaper"),
+        "enlaces": ("Enlaces web", "link"), "locales": ("Enlaces locales", "folder"),
+        "inversiones": ("Inversiones", "chart.line.uptrend.xyaxis"),
+        "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
+    ]
+    /// Lo que lleva un apartado de la barra lateral cuando se arrastra hacia Inicio.
+    static let dragPrefix = "alvidinote-bloque:"
 }
 
 private struct HomeHeights: PreferenceKey {
@@ -269,7 +359,8 @@ struct FolderGrid: View {
     @State private var target: SidebarDrop?
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+        let _ = Perf.hit("Carpetas")
+        AdaptiveGrid(minimum: 220, spacing: 12) {
             ForEach(roots) { page in
                 FolderCard(page: page)
                     .opacity(dragId == page.id ? 0.35 : 1)
@@ -279,9 +370,14 @@ struct FolderGrid: View {
                     .overlay(alignment: .trailing) {
                         if target == SidebarDrop(id: page.id, zone: .after) { Capsule().fill(Theme.green).frame(width: 3).offset(x: 7) }
                     }
-                    .background(GeometryReader { geo in
-                        Color.clear.preference(key: CardFrames.self, value: [page.id: geo.frame(in: .named("carpetas"))])
-                    })
+                    // Igual aquí: las carpetas solo se miden mientras se arrastra una.
+                    .background {
+                        if dragId != nil {
+                            GeometryReader { geo in
+                                Color.clear.preference(key: CardFrames.self, value: [page.id: geo.frame(in: .named("carpetas"))])
+                            }
+                        }
+                    }
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6, coordinateSpace: .named("carpetas"))
                             .onChanged { value in
@@ -324,6 +420,31 @@ struct FolderGrid: View {
 }
 
 /// Una página de la raíz vista como una carpeta: su nombre y lo que tiene dentro.
+/// El menú del botón derecho de una página, igual en Inicio que en la barra lateral.
+private struct PageMenu: ViewModifier {
+    let page: PageMeta
+    @EnvironmentObject var model: AppModel
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            Button("Abrir") { model.route = .page(page.id) }
+            if !page.isDatabase {
+                Button("Nueva subpágina") { model.createPage(parent: page.id) }
+            }
+            Divider()
+            Button("Subir") { model.shift(page.id, by: -1) }
+            Button("Bajar") { model.shift(page.id, by: 1) }
+            if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
+            Divider()
+            Button("Eliminar (va al Archivo)") { model.setArchived(page.id, true) }
+        }
+    }
+}
+
+extension View {
+    func pageMenu(_ page: PageMeta) -> some View { modifier(PageMenu(page: page)) }
+}
+
 struct FolderCard: View {
     let page: PageMeta
     @EnvironmentObject var model: AppModel
@@ -344,6 +465,7 @@ struct FolderCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pageMenu(page)
             if !children.isEmpty {
                 Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
                 VStack(alignment: .leading, spacing: 0) {
@@ -358,6 +480,7 @@ struct FolderCard: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .pageMenu(child)
                     }
                     if children.count > shown.count {
                         Text("y \(children.count - shown.count) más").font(.caption).foregroundStyle(.tertiary)
@@ -412,9 +535,8 @@ struct ArchiveScreen: View {
                     Divider()
                 }
             }
-            .frame(maxWidth: 740, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 48)
-            .frame(maxWidth: .infinity)
         }
         .navigationTitle("Archivo")
         .confirmationDialog("¿Eliminar «\(toDelete?.displayTitle ?? "")» para siempre?",
@@ -494,7 +616,7 @@ struct SearchSheet: View {
 
     private var results: [Store.Hit] {
         if !query.trimmingCharacters(in: .whitespaces).isEmpty { return hits }
-        return model.pages.filter { !model.isHidden($0.id) }.sorted { $0.updated > $1.updated }.prefix(8).map { Store.Hit(meta: $0, snippet: "") }
+        return model.recentPages.prefix(8).map { Store.Hit(meta: $0, snippet: "") }
     }
 
     private func run() {

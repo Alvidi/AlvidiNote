@@ -23,9 +23,42 @@ struct Portfolio: Identifiable, Codable, Equatable {
     var holdings: [Holding] = []
 }
 
+/// Un apunte de una inversión sencilla: dinero que se mete (o se saca, en negativo) y/o lo que vale todo ese día.
+struct MoneyEntry: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    /// Día del apunte, como «2026-12-04».
+    var date: String
+    var added: Double?
+    var value: Double?
+}
+
+/// Inversión sencilla: sin productos ni precios. Solo cuánto has metido y cuánto vale, apuntado a mano.
+struct SimpleInvestment: Identifiable, Codable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var entries: [MoneyEntry] = []
+
+    private var ordered: [MoneyEntry] { entries.sorted { $0.date < $1.date } }
+    /// Todo lo que se ha metido, menos lo retirado.
+    var contributed: Double { entries.reduce(0) { $0 + ($1.added ?? 0) } }
+    /// Lo que vale después de cada apunte: manda el último valor apuntado; el dinero añadido después se le suma.
+    var history: [Double] {
+        var current = 0.0
+        return ordered.map { entry in
+            if let value = entry.value { current = value } else { current += entry.added ?? 0 }
+            return current
+        }
+    }
+    var value: Double { history.last ?? 0 }
+    var gain: Double { value - contributed }
+    /// El día del último valor apuntado a mano.
+    var lastValued: String? { ordered.last { $0.value != nil }?.date }
+}
+
 struct InvestData: Codable, Equatable {
     var watch: [Holding] = []
     var portfolios: [Portfolio] = []
+    var simple: [SimpleInvestment]?
 }
 
 struct Quote: Equatable, Sendable {
@@ -147,6 +180,38 @@ final class MarketStore: ObservableObject {
         persist()
     }
 
+    // MARK: Inversiones sencillas (dinero metido y valor, a mano)
+
+    var simple: [SimpleInvestment] { data.simple ?? [] }
+
+    func addSimple(named name: String) {
+        let clean = name.trimmingCharacters(in: .whitespaces)
+        guard !clean.isEmpty else { return }
+        data.simple = simple + [SimpleInvestment(name: clean)]
+        persist()
+    }
+
+    func removeSimple(_ id: String) {
+        data.simple = simple.filter { $0.id != id }
+        persist()
+    }
+
+    func addEntry(_ entry: MoneyEntry, to id: String) {
+        var all = simple
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        all[i].entries.append(entry)
+        data.simple = all
+        persist()
+    }
+
+    func removeEntry(_ entryId: String, from id: String) {
+        var all = simple
+        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
+        all[i].entries.removeAll { $0.id == entryId }
+        data.simple = all
+        persist()
+    }
+
     // MARK: Precios
 
     private func key(_ symbol: String) -> String { symbol + "|" + range.rawValue }
@@ -184,12 +249,16 @@ final class MarketStore: ObservableObject {
         ensureAll()
     }
 
-    var updatedText: String {
-        guard let lastUpdate else { return "Precios sin cargar todavía" }
+    private static let clock: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "es_ES")
         f.dateFormat = "HH:mm"
-        return "Precios actualizados a las " + f.string(from: lastUpdate)
+        return f
+    }()
+
+    var updatedText: String {
+        guard let lastUpdate else { return "Precios sin cargar todavía" }
+        return "Precios actualizados a las " + Self.clock.string(from: lastUpdate)
     }
 
     func ensureAll() {
@@ -314,13 +383,24 @@ enum MarketAPI {
 // MARK: - Formato de números
 
 enum Money {
+    /// Un formateador por moneda y precisión, hecho una vez: se pintan decenas de precios cada vez.
+    private static var formatters: [String: NumberFormatter] = [:]
+
     static func price(_ value: Double, _ currency: String) -> String {
-        let f = NumberFormatter()
-        f.locale = Locale(identifier: "es_ES")
-        f.numberStyle = .currency
-        f.currencyCode = currency
-        f.maximumFractionDigits = value < 10 ? 4 : 2
-        f.minimumFractionDigits = 2
+        let digits = value < 10 ? 4 : 2
+        let key = "\(currency)|\(digits)"
+        let f: NumberFormatter
+        if let cached = formatters[key] {
+            f = cached
+        } else {
+            f = NumberFormatter()
+            f.locale = Locale(identifier: "es_ES")
+            f.numberStyle = .currency
+            f.currencyCode = currency
+            f.maximumFractionDigits = digits
+            f.minimumFractionDigits = 2
+            formatters[key] = f
+        }
         return f.string(from: NSNumber(value: value)) ?? String(format: "%.2f %@", value, currency)
     }
 
@@ -333,35 +413,47 @@ enum Money {
 
 // MARK: - Gráfica
 
+/// La línea de una gráfica, como forma: recibe su hueco directamente, sin medirlo aparte.
+/// (Medirlo con un lector de geometría obligaba a rehacer la gráfica en cada fotograma al deslizar.)
+private struct SparkShape: Shape {
+    let points: [Double]
+    /// Cerrada por abajo, para rellenarla.
+    var closed = false
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard !points.isEmpty else { return path }
+        let lo = points.min() ?? 0
+        let span = max((points.max() ?? 1) - lo, 0.0000001)
+        let step = rect.width / CGFloat(max(points.count - 1, 1))
+        for (i, value) in points.enumerated() {
+            let point = CGPoint(x: rect.minX + CGFloat(i) * step, y: rect.minY + rect.height * (1 - CGFloat((value - lo) / span)))
+            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        if closed {
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
 struct Sparkline: View {
     let points: [Double]
     var filled = false
 
     var body: some View {
+        let _ = Perf.hit("Grafica")
         let up = (points.last ?? 0) >= (points.first ?? 0)
         let color = up ? Theme.green : Theme.red
-        GeometryReader { geo in
-            let lo = points.min() ?? 0
-            let span = max((points.max() ?? 1) - lo, 0.0000001)
-            let step = geo.size.width / CGFloat(max(points.count - 1, 1))
-            let line = Path { path in
-                for (i, value) in points.enumerated() {
-                    let point = CGPoint(x: CGFloat(i) * step, y: geo.size.height * (1 - CGFloat((value - lo) / span)))
-                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                }
-            }
-            ZStack {
-                if filled, points.count > 1 {
-                    Path { path in
-                        path.addPath(line)
-                        path.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
-                        path.addLine(to: CGPoint(x: 0, y: geo.size.height))
-                        path.closeSubpath()
-                    }
+        ZStack {
+            if filled, points.count > 1 {
+                SparkShape(points: points, closed: true)
                     .fill(LinearGradient(colors: [color.opacity(0.28), color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
-                }
-                line.stroke(color, style: StrokeStyle(lineWidth: filled ? 2 : 1.6, lineCap: .round, lineJoin: .round))
             }
+            SparkShape(points: points)
+                .stroke(color, style: StrokeStyle(lineWidth: filled ? 2 : 1.6, lineCap: .round, lineJoin: .round))
         }
     }
 }
@@ -425,7 +517,8 @@ struct InvestScreen: View {
     @State private var detail: Holding?
     @State private var naming = false
     @State private var newName = ""
-    @AppStorage("inversionesAncho") private var wide = false
+    @State private var namingSimple = false
+    @State private var noting: SimpleInvestment?
 
     private let columns = [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 14)]
 
@@ -435,17 +528,18 @@ struct InvestScreen: View {
                 header
                 summary
                 watchSection
-                portfolioSection
+                simpleSection
+                // Las carteras por productos solo salen si ya hay alguna creada: lo normal es usar «Mis inversiones».
+                if !market.data.portfolios.isEmpty { portfolioSection }
                 Text("Los precios salen de Yahoo Finance, sin cuenta y sin conexión con tu banco. Las acciones llevan unos minutos de retraso y los fondos publican un valor al día. Lo que apuntas aquí se guarda solo en tu carpeta de datos.")
                     .font(.caption).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 36).padding(.bottom, 60)
-            .frame(maxWidth: wide ? .infinity : 1100, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Inversiones")
-        .toolbar { ToolbarItem(placement: .primaryAction) { WidthButton(wide: $wide) } }
         .onAppear { market.ensureAll() }
         // Mientras la pantalla está abierta, los precios se refrescan solos cada cinco minutos.
         .task {
@@ -461,7 +555,35 @@ struct InvestScreen: View {
             Button("Crear") { market.addPortfolio(named: newName) }
             Button("Cancelar", role: .cancel) {}
         } message: {
-            Text("Por ejemplo «Fondos Santander» o «Acciones».")
+            Text("Por ejemplo «Fondos» o «Acciones».")
+        }
+        .alert("Añadir inversión", isPresented: $namingSimple) {
+            TextField("Nombre", text: $newName)
+            Button("Añadir") { market.addSimple(named: newName) }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Por ejemplo «Cartera del banco». Luego apuntas el dinero que metes y lo que vale.")
+        }
+        .sheet(item: $noting) { item in MoneySheet(investment: item) }
+    }
+
+    /// La versión sencilla: sin productos. Apuntas el dinero que metes y lo que vale, y ves cómo va.
+    private var simpleSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Mis inversiones").font(.title3.weight(.semibold))
+                Spacer()
+                Button { newName = ""; namingSimple = true } label: { Label("Añadir inversión", systemImage: "plus") }
+            }
+            if market.simple.isEmpty {
+                EmptyNote(symbol: "banknote", text: "Añades una inversión, apuntas el dinero que vas metiendo y, cuando quieras, lo que vale según tu banco. Aquí ves cuánto has ganado o perdido. No hace falta saber qué productos tiene dentro.")
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320, maximum: 520), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
+                    ForEach(market.simple) { item in
+                        SimpleCard(item: item, onNote: { noting = item })
+                    }
+                }
+            }
         }
     }
 
@@ -488,12 +610,12 @@ struct InvestScreen: View {
     @ViewBuilder
     private var summary: some View {
         let totals = market.data.portfolios.map { market.total(of: $0) }
-        let value = totals.reduce(0) { $0 + $1.value }
-        let invested = totals.reduce(0) { $0 + $1.invested }
+        let value = totals.reduce(0) { $0 + $1.value } + market.simple.reduce(0) { $0 + $1.value }
+        let invested = totals.reduce(0) { $0 + $1.invested } + market.simple.reduce(0) { $0 + $1.contributed }
         if value > 0 {
             HStack(alignment: .firstTextBaseline, spacing: 28) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Todas tus carteras").font(.caption).foregroundStyle(.secondary)
+                    Text("Todo lo que tienes apuntado").font(.caption).foregroundStyle(.secondary)
                     Text(Money.euros(value)).font(.system(size: 34, weight: .semibold)).monospacedDigit()
                 }
                 if invested > 0 {
@@ -551,6 +673,167 @@ struct InvestScreen: View {
     }
 }
 
+// MARK: - Inversión sencilla
+
+enum MoneyInput {
+    /// Entiende «1.234,56», «1234,56», «1234.56» y «-500».
+    static func parse(_ raw: String) -> Double? {
+        var text = raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "€", with: "").replacingOccurrences(of: " ", with: "")
+        guard !text.isEmpty else { return nil }
+        if text.contains(",") { text = text.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".") }
+        return Double(text)
+    }
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private static let prettyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d MMM yyyy"
+        return f
+    }()
+
+    static func day(_ date: Date) -> String { dayFormatter.string(from: date) }
+
+    /// «2026-12-04» → «4 dic 2026».
+    static func pretty(_ day: String) -> String {
+        guard let date = dayFormatter.date(from: day) else { return day }
+        return prettyFormatter.string(from: date)
+    }
+}
+
+private struct SimpleCard: View {
+    let item: SimpleInvestment
+    let onNote: () -> Void
+    @EnvironmentObject var market: MarketStore
+    @State private var showHistory = false
+    @State private var confirmDelete = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(item.name).font(.headline)
+                Spacer()
+                Menu {
+                    Button(showHistory ? "Ocultar los apuntes" : "Ver los apuntes") { showHistory.toggle() }
+                    Divider()
+                    Button("Eliminar…", role: .destructive) { confirmDelete = true }
+                } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
+            if item.entries.isEmpty {
+                Text("Todavía no has apuntado nada.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                HStack(alignment: .bottom, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Money.euros(item.value)).font(.system(size: 26, weight: .semibold)).monospacedDigit()
+                        if item.contributed > 0 {
+                            Text("\(item.gain >= 0 ? "+" : "−")\(Money.euros(abs(item.gain)))   \(Money.percent(item.gain / item.contributed))")
+                                .font(.callout.weight(.medium)).monospacedDigit()
+                                .foregroundStyle(item.gain >= 0 ? Theme.green : Theme.red)
+                        }
+                        Text("Has metido \(Money.euros(item.contributed))").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if item.history.count > 1 {
+                        Sparkline(points: item.history, filled: true).frame(width: 130, height: 54)
+                    }
+                }
+                Text(item.lastValued.map { "Valor apuntado el \(MoneyInput.pretty($0))" } ?? "Aún no has apuntado cuánto vale: de momento cuenta lo que has metido.")
+                    .font(.caption).foregroundStyle(.tertiary)
+            }
+            Button(action: onNote) { Label("Apuntar", systemImage: "plus") }
+                .buttonStyle(.borderedProminent).tint(Theme.green).controlSize(.small)
+            if showHistory, !item.entries.isEmpty {
+                Divider()
+                ForEach(item.entries.sorted { $0.date > $1.date }) { entry in
+                    HStack(spacing: 10) {
+                        Text(MoneyInput.pretty(entry.date)).font(.caption).foregroundStyle(.secondary).frame(width: 84, alignment: .leading)
+                        if let added = entry.added {
+                            Text(added >= 0 ? "Metes \(Money.euros(added))" : "Sacas \(Money.euros(-added))").font(.caption)
+                        }
+                        if let value = entry.value { Text("Vale \(Money.euros(value))").font(.caption).foregroundStyle(.secondary) }
+                        Spacer(minLength: 0)
+                        Button { market.removeEntry(entry.id, from: item.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                            .buttonStyle(.borderless).help("Quitar este apunte")
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.1)))
+        .confirmationDialog("¿Eliminar «\(item.name)» y todos sus apuntes?", isPresented: $confirmDelete) {
+            Button("Eliminar", role: .destructive) { market.removeSimple(item.id) }
+            Button("Cancelar", role: .cancel) {}
+        }
+    }
+}
+
+/// Un apunte nuevo: dinero que metes, lo que vale hoy, o las dos cosas.
+private struct MoneySheet: View {
+    let investment: SimpleInvestment
+    @EnvironmentObject var market: MarketStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var date = Date()
+    @State private var added = ""
+    @State private var value = ""
+    @State private var withdrawing = false
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Apuntar en «\(investment.name)»").font(.title2.weight(.semibold))
+            Form {
+                DatePicker("Día", selection: $date, displayedComponents: .date)
+                Picker("Movimiento", selection: $withdrawing) {
+                    Text("Meto dinero").tag(false)
+                    Text("Saco dinero").tag(true)
+                }
+                .pickerStyle(.segmented)
+                TextField(withdrawing ? "Dinero que saco (€)" : "Dinero que meto (€)", text: $added, prompt: Text("Déjalo vacío si no mueves dinero"))
+                TextField("Lo que vale todo hoy (€)", text: $value, prompt: Text("Lo que te dice tu banco; vacío si no lo sabes"))
+            }
+            Text("Puedes rellenar una cosa, la otra o las dos. Si apuntas el valor, es el total después del movimiento.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Theme.red) }
+            HStack {
+                Spacer()
+                Button("Cancelar") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Guardar") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent).tint(Theme.green)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+
+    private func save() {
+        let hasAdded = !added.trimmingCharacters(in: .whitespaces).isEmpty
+        let hasValue = !value.trimmingCharacters(in: .whitespaces).isEmpty
+        guard hasAdded || hasValue else { message = "Escribe al menos una de las dos cantidades."; return }
+        var amount: Double?
+        var worth: Double?
+        if hasAdded {
+            guard let n = MoneyInput.parse(added), n > 0 else { message = "No entiendo la cantidad del movimiento. Prueba con algo como 500 o 1.250,50."; return }
+            amount = withdrawing ? -n : n
+        }
+        if hasValue {
+            guard let n = MoneyInput.parse(value), n >= 0 else { message = "No entiendo el valor. Prueba con algo como 10.480,30."; return }
+            worth = n
+        }
+        market.addEntry(MoneyEntry(date: MoneyInput.day(date), added: amount, value: worth), to: investment.id)
+        dismiss()
+    }
+}
+
 private struct EmptyNote: View {
     let symbol: String
     let text: String
@@ -575,6 +858,7 @@ private struct WatchCard: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = Perf.hit("TarjetaInv")
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -804,7 +1088,7 @@ private struct AddSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Añadir").font(.title3.weight(.semibold))
             HStack {
-                TextField("Bitcoin, Nvidia, Santander… o el ISIN de un fondo", text: $text)
+                TextField("Bitcoin, Nvidia, Inditex… o el ISIN de un fondo", text: $text)
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit { run() }
@@ -927,6 +1211,7 @@ struct HomeMarkets: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        let _ = Perf.hit("InvInicio")
         if !market.data.watch.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -934,7 +1219,7 @@ struct HomeMarkets: View {
                     Spacer()
                     Button("Ver todo") { model.route = .invest }.buttonStyle(.borderless)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 260), spacing: 12)], alignment: .leading, spacing: 12) {
+                AdaptiveGrid(minimum: 190, maximum: 260, spacing: 12) {
                     ForEach(market.data.watch.prefix(6)) { item in
                         WatchCard(item: item, onOpen: { model.route = .invest })
                     }

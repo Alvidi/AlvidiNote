@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Pasa una exportación de Notion (formato HTML, con subpáginas) a una carpeta de datos de AlvidiNote.
 
-Uso:  python3 importar_notion.py <carpeta de la exportación descomprimida> <carpeta data> [--probar]
+Uso:  python3 importar_notion.py <carpeta de la exportación descomprimida> <carpeta data> [--probar] [--dentro=<id de página>]
+
+Con --dentro, lo importado cuelga de esa página (y se enlaza al final de ella) en vez de ir a la raíz.
 
 Cada página de Notion acaba como un archivo en data/paginas; las imágenes, iconos y PDFs van a data/adjuntos.
 No toca las páginas que ya hubiera: las de Notion llevan su propio identificador, así que repetir la
@@ -19,6 +21,7 @@ from html.parser import HTMLParser
 from urllib.parse import unquote
 
 VOID = {"img", "hr", "br", "input", "col", "meta", "link", "wbr"}
+FENCE = "`" * 3
 COLORS = {"gray", "brown", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "red"}
 
 
@@ -233,6 +236,36 @@ class Importer:
             return text
         return f"{lead}{mark}{core}{mark}{trail}"
 
+    @staticmethod
+    def raw_text(node):
+        # El texto tal cual, devolviendo los asteriscos que Notion se comió al pegarlo (los tomó por cursiva).
+        out = []
+        for c in node.children:
+            if isinstance(c, str):
+                out.append(c)
+            elif c.tag == "br":
+                out.append("\n")
+            elif c.tag in ("em", "i"):
+                out.append("*" + Importer.raw_text(c) + "*")
+            elif c.tag in ("strong", "b"):
+                out.append("**" + Importer.raw_text(c) + "**")
+            else:
+                out.append(Importer.raw_text(c))
+        return "".join(out)
+
+    def pasted_code(self, node):
+        # Un párrafo largo, línea a línea, con pinta de script (llaves, sin frases): va como bloque de código,
+        # que es como se lee y se copia bien. Devuelve None si es texto normal.
+        text = self.raw_text(node).strip("\n")
+        lines = text.split("\n")
+        if len(lines) < 8:
+            return None
+        marks = sum(1 for l in lines if re.search(r"[{}\[\]$=;]", l))
+        average = sum(len(l) for l in lines) / len(lines)
+        if marks >= len(lines) * 0.2 and average < 70:
+            return text.replace(FENCE, "` ` `")
+        return None
+
     def line(self, node, page_path):
         return re.sub(r"[ \t]+\n", "\n", self.inline(node, page_path)).strip()
 
@@ -251,6 +284,13 @@ class Importer:
             tag = c.tag
             if tag == "p":
                 text = self.line(c, path)
+                if not text:
+                    out.append(("blank", ""))  # un párrafo vacío de Notion: un hueco entre bloques
+                    continue
+                script = self.pasted_code(c)
+                if script is not None:
+                    out.append(("p", FENCE + "\n" + script + "\n" + FENCE))
+                    continue
                 if text:
                     color = background_of(c)
                     if color:  # una línea con color de fondo: «texto {color}»
@@ -294,7 +334,10 @@ class Importer:
                     out.append(("p", "\n".join("> " + l for l in text.split("\n") if l.strip())))
             elif tag == "pre":
                 code = c.text().rstrip("\n")
-                out.append(("p", "```\n" + code + "\n```"))
+                inner = c.find("code")
+                lang = next((x[len("language-"):] for x in (inner.classes if inner is not None else []) if x.startswith("language-")), "")
+                lang = "" if lang in ("plain", "plaintext", "plain-text", "text") else lang
+                out.append(("p", FENCE + lang + "\n" + code.replace(FENCE, "` ` `") + "\n" + FENCE))
             elif tag == "nav":
                 continue  # índice automático de Notion: no se copia
             elif tag == "details":
@@ -363,7 +406,9 @@ class Importer:
             src = fig.attrs.get("data-notion-image") or (img.attrs.get("src") if img is not None else "")
             name = self.attach(src, path)
             if name:
-                out.append(("p", f"![](../adjuntos/{name})"))
+                # El ancho con el que se veía en Notion se conserva: «![|640](…)».
+                m = re.search(r"width:\s*(\d+)(?:\.\d+)?px", img.attrs.get("style", "")) if img is not None else None
+                out.append(("p", f"![{'|' + m.group(1) if m else ''}](../adjuntos/{name})"))
             elif src and re.match(r"^https?:", src):
                 out.append(("p", f"![]({src})"))
         elif source is not None:
@@ -550,6 +595,12 @@ class Importer:
             parts = self.blocks(body, page)
             text, prev = [], None
             for kind, block in parts:
+                if kind == "blank":
+                    # Solo un hueco seguido, y nunca pegado a un enlace a subpágina (ahí no se vería).
+                    if text and prev not in ("blank", "link"):
+                        text.append("\n")
+                        prev = "blank"
+                    continue
                 if not block.strip():
                     continue
                 if text:
@@ -559,7 +610,7 @@ class Importer:
             page["content"] = "".join(text).strip()
         return page
 
-    def run(self, dry=False):
+    def run(self, dry=False, inside=None):
         self.row_info = {}
         self.scan()
         if not self.files:
@@ -610,6 +661,13 @@ class Importer:
                     pass
         for i, pid in enumerate(roots):
             order[pid] = last + 1 + i
+        host_path = os.path.join(self.pages_dir, inside + ".md") if inside else None
+        if inside:
+            if not os.path.isfile(host_path):
+                raise SystemExit(f"No existe la página «{inside}» en esa carpeta de datos.")
+            for i, pid in enumerate(roots):
+                parent[pid] = inside
+                order[pid] = 100 + i
         counts = {"paginas": 0, "bases": 0, "filas": len(self.row_info)}
         os.makedirs(self.pages_dir, exist_ok=True)
         for pid, page in self.pages.items():
@@ -623,6 +681,13 @@ class Importer:
             text = "---\n" + json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n---\n\n" + page["content"] + "\n"
             with open(os.path.join(self.pages_dir, pid + ".md"), "w", encoding="utf-8") as f:
                 f.write(text)
+        if inside and not dry:
+            # Lo importado se enlaza al final de la página que lo acoge, como cualquier subpágina.
+            host = open(host_path, encoding="utf-8").read().rstrip("\n")
+            missing = [f"<!-- pagina:{pid} -->" for pid in roots if f"<!-- pagina:{pid}" not in host]
+            if missing:
+                with open(host_path, "w", encoding="utf-8") as f:
+                    f.write(host + "\n\n" + "\n".join(missing) + "\n")
         counts["adjuntos"] = len(self.attached)
         counts["raices"] = [self.pages[r]["meta"]["title"] for r in roots]
         return counts
@@ -633,7 +698,8 @@ if __name__ == "__main__":
     if len(args) != 2:
         raise SystemExit(__doc__)
     importer = Importer(args[0], args[1])
-    result = importer.run(dry="--probar" in sys.argv)
+    inside = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--dentro=")), None)
+    result = importer.run(dry="--probar" in sys.argv, inside=inside)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     for note in importer.notes[:40]:
         print("AVISO:", note)

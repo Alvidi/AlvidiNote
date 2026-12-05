@@ -102,6 +102,17 @@ final class LinkStore: ObservableObject {
         persist()
     }
 
+    /// El enlace que se está arrastrando para cambiarlo de sitio.
+    var draggingId: String?
+
+    /// Pone el enlace arrastrado en el sitio del enlace sobre el que pasa (entre los de su mismo tipo).
+    func reorder(_ id: String, onto target: String) {
+        guard id != target, let from = links.firstIndex(where: { $0.id == id }), let to = links.firstIndex(where: { $0.id == target }),
+              links[from].isLocal == links[to].isLocal else { return }
+        links.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        persist()
+    }
+
     /// Una web se abre en el navegador; una carpeta, en el Finder; un archivo, con su programa.
     func open(_ link: LinkItem) {
         if let url = URL(string: link.url) { NSWorkspace.shared.open(url) }
@@ -115,10 +126,23 @@ final class LinkStore: ObservableObject {
 
     private func iconFile(for link: LinkItem) -> URL? { iconsDir?.appendingPathComponent(link.id) }
 
+    /// Iconos ya leídos. Antes se leía el archivo del disco cada vez que se pintaba un enlace.
+    private var iconCache: [String: NSImage] = [:]
+    private var iconCacheRevision = -1
+
     func icon(for link: LinkItem) -> NSImage? {
-        // Carpetas y archivos llevan el mismo icono que en el Finder.
-        if link.isLocal { return NSWorkspace.shared.icon(forFile: link.path) }
-        guard let file = iconFile(for: link), let image = NSImage(contentsOf: file), image.isValid else { return nil }
+        if iconCacheRevision != iconRevision { iconCache = [:]; iconCacheRevision = iconRevision }
+        if let hit = iconCache[link.id] { return hit }
+        let image: NSImage?
+        if link.isLocal {
+            // Carpetas y archivos llevan el mismo icono que en el Finder.
+            image = NSWorkspace.shared.icon(forFile: link.path)
+        } else if let file = iconFile(for: link), let loaded = NSImage(contentsOf: file), loaded.isValid {
+            image = loaded
+        } else {
+            image = nil
+        }
+        if let image { iconCache[link.id] = image }
         return image
     }
 
@@ -193,10 +217,6 @@ struct LinksScreen: View {
     @EnvironmentObject var store: LinkStore
     @State private var editing: LinkDraft?
     @State private var dropping = false
-    @AppStorage("enlacesAncho") private var wideWeb = false
-    @AppStorage("localesAncho") private var wideLocal = false
-
-    private var wide: Binding<Bool> { local ? $wideLocal : $wideWeb }
     private var items: [LinkItem] { local ? store.local : store.web }
     private var title: String { local ? "Enlaces locales" : "Enlaces web" }
 
@@ -227,7 +247,7 @@ struct LinksScreen: View {
                     }
                 }
             }
-            .frame(maxWidth: wide.wrappedValue ? .infinity : 860, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 48).padding(.bottom, 40)
             .frame(maxWidth: .infinity, minHeight: 400, alignment: .top)
         }
@@ -244,7 +264,6 @@ struct LinksScreen: View {
             return true
         }
         .navigationTitle(title)
-        .toolbar { ToolbarItem(placement: .primaryAction) { WidthButton(wide: wide) } }
         .sheet(item: $editing) { LinkEditor(draft: $0).environmentObject(store) }
     }
 
@@ -267,6 +286,7 @@ private struct LinkIcon: View {
     @EnvironmentObject var store: LinkStore
 
     var body: some View {
+        let _ = Perf.hit("IconoEnlace")
         Group {
             if let image = store.icon(for: link) {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
@@ -298,19 +318,19 @@ private struct LinkTile: View {
 
     var body: some View {
         let _ = store.iconRevision
-        Button { store.open(link) } label: {
-            VStack(spacing: 8) {
-                LinkIcon(link: link, size: 56)
-                Text(link.title).font(.callout.weight(.medium)).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(missing ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary)).lineLimit(1).truncationMode(.head)
-            }
-            .opacity(missing ? 0.6 : 1)
-            .padding(12)
-            .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
-            .contentShape(Rectangle())
+        // No es un botón a propósito: un botón se queda el ratón y no dejaría arrastrar para reordenar.
+        VStack(spacing: 8) {
+            LinkIcon(link: link, size: 56)
+            Text(link.title).font(.callout.weight(.medium)).lineLimit(1)
+            Text(subtitle).font(.caption).foregroundStyle(missing ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary)).lineLimit(1).truncationMode(.head)
         }
-        .buttonStyle(.plain)
+        .opacity(missing ? 0.6 : 1)
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
+        .contentShape(Rectangle())
+        .onTapGesture { store.open(link) }
+        .reorderable(link, in: store)
         .onHover { hover = $0 }
         .help(link.isLocal ? link.path : link.url)
         .contextMenu {
@@ -343,6 +363,7 @@ struct HomeLinks: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        let _ = Perf.hit("EnlacesInicio")
         let _ = store.iconRevision
         let items = local ? store.local : store.web
         if !items.isEmpty {
@@ -359,19 +380,18 @@ struct HomeLinks: View {
     }
 
     private func row(_ items: [LinkItem]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+        AdaptiveGrid(minimum: 84, spacing: 10) {
             ForEach(items) { link in
-                Button { store.open(link) } label: {
-                    VStack(spacing: 6) {
-                        LinkIcon(link: link, size: 42)
-                        Text(link.title).font(.caption).lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
-                    .contentShape(Rectangle())
+                VStack(spacing: 6) {
+                    LinkIcon(link: link, size: 42)
+                    Text(link.title).font(.caption).lineLimit(1)
                 }
-                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                .contentShape(Rectangle())
+                .onTapGesture { store.open(link) }
+                .reorderable(link, in: store)
                 .help(link.isLocal ? link.path : link.url)
             }
         }
@@ -427,5 +447,45 @@ private struct LinkEditor: View {
         }
         .padding(20)
         .frame(width: 440)
+    }
+}
+
+// MARK: Reordenar arrastrando
+
+/// Al pasar un enlace arrastrado por encima de otro, se cambian de sitio al momento.
+private struct LinkDropDelegate: DropDelegate {
+    let target: LinkItem
+    let store: LinkStore
+
+    // El sistema llama a estas funciones en el hilo principal.
+    func validateDrop(info: DropInfo) -> Bool {
+        MainActor.assumeIsolated { store.draggingId != nil }
+    }
+
+    func dropEntered(info: DropInfo) {
+        MainActor.assumeIsolated {
+            guard let dragging = store.draggingId, dragging != target.id else { return }
+            withAnimation(.easeOut(duration: 0.15)) { store.reorder(dragging, onto: target.id) }
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        MainActor.assumeIsolated { store.draggingId = nil }
+        return true
+    }
+}
+
+extension View {
+    /// Deja coger este enlace y soltarlo en el sitio de otro, en Inicio o en su pantalla.
+    @MainActor
+    func reorderable(_ link: LinkItem, in store: LinkStore) -> some View {
+        self
+            .onDrag {
+                store.draggingId = link.id
+                return NSItemProvider(object: ("alvidinote-enlace:" + link.id) as NSString)
+            }
+            .onDrop(of: [UTType.text], delegate: LinkDropDelegate(target: link, store: store))
     }
 }

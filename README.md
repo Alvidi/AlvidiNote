@@ -17,16 +17,18 @@
 
 AlvidiNote junta en una sola app de Mac lo que suele estar repartido en varias: notas, bases de datos, calendario, enlaces e inversiones. Sin cuentas ni servidores: todo se guarda como archivos de texto en una carpeta tuya.
 
-- **Notas**: páginas dentro de páginas, con un editor tipo Notion (títulos, listas, tareas, tablas, código, imágenes).
+- **Notas**: páginas dentro de páginas, con un editor tipo Notion (títulos, listas, tareas, tablas, imágenes y código con colores según el lenguaje).
 - **Bases de datos**: en tabla o en tablero; cada fila es también una página.
 - **Tareas**: un tablero tipo Trello, con sus columnas Por hacer, En curso y Hecho.
 - **Pizarra**: una página para dibujar a mano.
-- **Notas rápidas**: pósits en Inicio para apuntar algo y tirarlo después.
+- **Notas rápidas**: pósits para apuntar algo y tirarlo después.
+- **Prensa**: las últimas noticias de los periódicos que elijas, en orden de salida. Se leen dentro de la app, sin anuncios.
 - **Calendario**: usa las cuentas que ya tiene tu Mac (Google, iCloud, Outlook…).
 - **Enlaces web**: tus webs guardadas como si fueran apps.
 - **Enlaces locales**: las carpetas de tus proyectos, a un clic del Finder.
-- **Inversiones**: precios y carteras, sin conectar ningún banco.
+- **Inversiones**: precios, carteras y una versión sencilla (apuntas lo que metes y lo que vale), sin conectar ningún banco.
 - **Nada se pierde**: archivo, historial de versiones y búsqueda con ⌘K.
+- **Tu carpeta, tu app**: en `data` va también cómo lo tienes organizado. Te la llevas a otro Mac y aparece todo igual.
 - **Importa de Notion** y, si quieres, **se conecta con una IA** (MCP).
 
 ## Estructura del proyecto
@@ -96,7 +98,7 @@ En **Opciones** se conecta sin escribir nada:
 - **Claude Code**: un comando listo para copiar.
 - **Codex**: usa la misma conexión que ChatGPT (`~/.codex/config.toml`).
 
-Está pensado para que a un agente le resulte fácil: una guía de cuatro líneas al conectarse, pocas herramientas, y donde se pide un id vale también el título exacto de la página. Los errores dicen cuál es el siguiente paso.
+Está pensado para que a un agente le resulte fácil, también a los modelos pequeños: una guía corta al conectarse que dice qué herramienta va con cada cosa, la fecha de hoy, y errores que explican el siguiente paso. Donde se pide un id vale también el título exacto de la página. El agente no necesita tocar la pantalla.
 
 | Herramienta | Qué hace |
 |---|---|
@@ -106,6 +108,14 @@ Está pensado para que a un agente le resulte fácil: una guía de cuatro línea
 | `create_page` / `update_page` | Crea o edita páginas en Markdown |
 | `move_page` / `archive_page` | Mueve o archiva (nunca borra) |
 | `create_database` / `query_database` / `upsert_row` | Trabaja con bases de datos |
+| `add_image` | Añade una imagen a una página (se copia a tus datos) |
+| `calendar_list` / `calendar_events` / `calendar_save_event` / `calendar_delete_event` | Calendario: ver, crear, cambiar y eliminar eventos |
+| `notes_list` / `notes_add` / `notes_update` / `notes_delete` | Notas rápidas |
+| `links_list` / `links_add` / `links_remove` | Enlaces web y locales |
+| `press_sources` / `press_news` / `press_add` / `press_remove` | Prensa: periódicos y titulares |
+| `about` | Qué es cada sección y qué herramienta usar |
+
+El calendario, las notas rápidas, los enlaces y la prensa los atiende la app abierta; si está cerrada, se abre sola por detrás y se vuelve a cerrar al terminar.
 
 Lo que la IA lee viaja a ella como parte de la conversación. AlvidiNote no abre ningún puerto ni servidor en internet.
 
