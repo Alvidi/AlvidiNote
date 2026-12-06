@@ -53,7 +53,62 @@ final class ScrollRouter {
         guard let target else { return false }
         target.scrollWheel(with: event)
         raiseShield(over: target, in: window)
+        trackPull(target, event, in: window)
         return true
+    }
+
+    // MARK: Tirar para recargar
+
+    private var pullArmed = false
+
+    /// Cuánto se ha estirado la zona por encima de su tope de arriba.
+    private func overscrollTop(_ scroll: NSScrollView) -> CGFloat {
+        guard let doc = scroll.documentView else { return 0 }
+        let bounds = scroll.contentView.bounds
+        if doc.isFlipped { return -scroll.contentInsets.top - bounds.origin.y }
+        return bounds.maxY - doc.frame.height - scroll.contentInsets.top
+    }
+
+    /// Lo que se lleva tirado hacia abajo en este gesto, estando arriba del todo.
+    private var pullSum: CGFloat = 0
+    private static let pullNeeded: CGFloat = 110
+
+    private func trackPull(_ scroll: NSScrollView, _ event: NSEvent, in window: NSWindow) {
+        let pull = PullRefresh.shared
+        guard pull.isActive || pullArmed else { return }
+        // Solo cuenta la zona grande de la pantalla, no un panel lateral ni un cuadro de texto.
+        guard let content = window.contentView, scroll.frame.height > content.bounds.height * 0.6, scroll.frame.width > 480 else { return }
+        switch event.phase {
+        case .began:
+            pullSum = 0
+            if pullArmed { pullArmed = false; pull.armed = false }
+        case .changed:
+            // No depende de cuánto «rebote» la zona (que cambia de un Mac a otro): se suma lo que los dedos tiran
+            // hacia abajo mientras la página está en su tope de arriba. Si se baja por la página, se empieza de cero.
+            if overscrollTop(scroll) >= -2 {
+                pullSum = max(0, pullSum + event.scrollingDeltaY)
+            } else {
+                pullSum = 0
+            }
+            let armed = pullSum > Self.pullNeeded
+            if armed != pullArmed { pullArmed = armed; pull.armed = armed }
+        case .ended:
+            // Se sueltan los dedos habiendo tirado lo bastante: se recarga.
+            if pullArmed {
+                pullArmed = false
+                pull.armed = false
+                Journal.log("Tira hacia abajo para recargar")
+                pull.fire()
+            } else if pullSum > 25 {
+                Journal.log("Tirón hacia abajo corto para recargar (\(Int(pullSum)) de \(Int(Self.pullNeeded)))")
+            }
+            pullSum = 0
+        case .cancelled:
+            pullSum = 0
+            if pullArmed { pullArmed = false; pull.armed = false }
+        default:
+            break
+        }
     }
 
     // MARK: Escudo

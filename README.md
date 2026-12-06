@@ -13,21 +13,26 @@
 
 ---
 
+**¿Primera vez?** Lee la [guía de uso](GUIA.md): cómo funcionan las páginas, la barra «/», los cubos, las copias de seguridad y los agentes.
+
 ## Qué es
 
 AlvidiNote junta en una sola app de Mac lo que suele estar repartido en varias: notas, bases de datos, calendario, enlaces e inversiones. Sin cuentas ni servidores: todo se guarda como archivos de texto en una carpeta tuya.
 
 - **Notas**: páginas dentro de páginas, con un editor tipo Notion (títulos, listas, tareas, tablas, imágenes y código con colores según el lenguaje).
-- **Bases de datos**: en tabla o en tablero; cada fila es también una página.
+- **Bases de datos**: en tabla o en tablero; cada fila es también una página. Un campo de fecha se puede conectar al calendario.
+- **Todo se mete en la página con «/»**: tablas, bases de datos, tableros, cuentas, pizarras, enlaces a webs o a carpetas y programas del Mac (enlazados, no copiados) y un resumen de lo editado hace poco.
+- **Cubos**: cajas con título donde agrupas bloques. Se arrastran, se ponen uno al lado de otro y se encogen. Con ellos una página hace de centro de un proyecto.
 - **Tareas**: un tablero tipo Trello, con sus columnas Por hacer, En curso y Hecho.
 - **Pizarra**: una página para dibujar a mano.
 - **Notas rápidas**: pósits para apuntar algo y tirarlo después.
-- **Prensa**: las últimas noticias de los periódicos que elijas, en orden de salida. Se leen dentro de la app, sin anuncios.
+- **Prensa**: las últimas noticias de los periódicos que elijas, en orden de salida. Se leen dentro de la app, sin anuncios, y se pueden guardar como página.
 - **Calendario**: usa las cuentas que ya tiene tu Mac (Google, iCloud, Outlook…).
 - **Enlaces web**: tus webs guardadas como si fueran apps.
 - **Enlaces locales**: las carpetas de tus proyectos, a un clic del Finder.
 - **Inversiones**: precios, carteras y una versión sencilla (apuntas lo que metes y lo que vale), sin conectar ningún banco.
-- **Nada se pierde**: archivo, historial de versiones y búsqueda con ⌘K.
+- **Nada se pierde**: archivo (también para las notas rápidas), historial de versiones y copia de seguridad diaria en la carpeta que elijas.
+- **Búsqueda con ⌘K** en todo: páginas, notas rápidas, enlaces, eventos y noticias.
 - **Tu carpeta, tu app**: en `data` va también cómo lo tienes organizado. Te la llevas a otro Mac y aparece todo igual.
 - **Importa de Notion** y, si quieres, **se conecta con una IA** (MCP).
 
@@ -55,6 +60,7 @@ Todo va junto: el icono para abrir el programa, la carpeta `data` con lo que esc
 - **En el repositorio, `data/` va vacía.** Tu contenido nunca se sube: el `.gitignore` lo excluye, y la propia app crea dentro de `data/` otro `.gitignore` que la ignora entera.
 - Cada página es un archivo Markdown en `data/paginas/` que se abre con cualquier editor. Las versiones anteriores van en `data/historial/` y las imágenes en `data/adjuntos/`.
 - Si mueves la carpeta entera a otro sitio o a otro Mac, la app encuentra sus datos sola.
+- **Copia de seguridad**: una al día, cada una en su archivo con fecha, en la carpeta que elijas en Opciones (por defecto, `copias de seguridad/` junto a `data/`). Puede ser una carpeta de iCloud Drive, Google Drive o Dropbox: la app no se conecta a ninguna cuenta, solo escribe el archivo. Se pueden cifrar con contraseña.
 - Para actualizar el programa, cambia solo `AlvidiNote.app`; `data/` no se toca. Si tiras solo el icono, tus datos se quedan.
 
 ## Instalar
@@ -107,6 +113,7 @@ Está pensado para que a un agente le resulte fácil, también a los modelos peq
 | `read_page` | Lee una página (o una base de datos como tabla) |
 | `create_page` / `update_page` | Crea o edita páginas en Markdown |
 | `move_page` / `archive_page` | Mueve o archiva (nunca borra) |
+| `project_access` | Apunta en una página un enlace suyo (una web, o una carpeta o programa del Mac) |
 | `create_database` / `query_database` / `upsert_row` | Trabaja con bases de datos |
 | `add_image` | Añade una imagen a una página (se copia a tus datos) |
 | `calendar_list` / `calendar_events` / `calendar_save_event` / `calendar_delete_event` | Calendario: ver, crear, cambiar y eliminar eventos |

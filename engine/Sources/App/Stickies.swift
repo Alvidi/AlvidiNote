@@ -8,8 +8,47 @@ struct StickyNote: Identifiable, Codable, Equatable {
     var color: String = "amarillo"
 }
 
+/// Una nota tirada: espera en el Archivo hasta que se restaura o se borra para siempre.
+struct ArchivedSticky: Identifiable, Codable, Equatable {
+    var note: StickyNote
+    var date: String
+    var id: String { note.id }
+}
+
 @MainActor
 final class StickyStore: ObservableObject {
+    private(set) var archived: [ArchivedSticky] = []
+    private var archiveFile: URL? { root?.appendingPathComponent("notas-archivo.json") }
+
+    private func saveArchive() {
+        guard let archiveFile else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try? encoder.encode(archived).write(to: archiveFile, options: .atomic)
+    }
+
+    /// Devuelve una nota del Archivo a su sitio.
+    func restore(_ id: String) {
+        guard let i = archived.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        notes.insert(archived.remove(at: i).note, at: 0)
+        Journal.log("Notas rápidas: restaura una nota del Archivo")
+        saveNow()
+        saveArchive()
+    }
+
+    func purge(_ id: String) {
+        objectWillChange.send()
+        archived.removeAll { $0.id == id }
+        saveArchive()
+    }
+
+    func purgeAll() {
+        objectWillChange.send()
+        archived = []
+        saveArchive()
+    }
+
     /// No es @Published a propósito: escribir en una nota no debe repintar las demás ni el resto de Inicio.
     /// Se avisa a mano solo cuando cambia qué notas hay o su color.
     private(set) var notes: [StickyNote] = []
@@ -33,6 +72,7 @@ final class StickyStore: ObservableObject {
     func load(root: URL?) {
         saveNow()
         self.root = root
+        archived = archiveFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([ArchivedSticky].self, from: $0) } ?? []
         guard let file, let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([StickyNote].self, from: data) else { objectWillChange.send(); notes = []; return }
         objectWillChange.send()
@@ -103,9 +143,16 @@ final class StickyStore: ObservableObject {
         saveNow()
     }
 
+    /// Nada se borra de golpe: la nota va al Archivo (una nota en blanco no, que no hay nada que guardar).
     func delete(_ id: String) {
+        guard let i = notes.firstIndex(where: { $0.id == id }) else { return }
         objectWillChange.send()
-        notes.removeAll { $0.id == id }
+        let note = notes.remove(at: i)
+        Journal.log("Notas rápidas: tira una nota" + (note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " en blanco" : " (va al Archivo)"))
+        if !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            archived.insert(ArchivedSticky(note: note, date: nowISO()), at: 0)
+            saveArchive()
+        }
         saveNow()
     }
 }
@@ -167,7 +214,7 @@ private struct StickyCard: View {
                             .frame(width: 20, height: 18).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Tirar la nota")
+                    .help("Tirar la nota (va al Archivo)")
                 }
                 .padding(.trailing, 3).padding(.top, 2)
                 .opacity(hover ? 1 : 0)
@@ -196,7 +243,7 @@ struct StickiesScreen: View {
                         .buttonStyle(.borderedProminent).tint(Theme.green)
                 }
                 .padding(.top, 48)
-                Text("Para apuntar algo al vuelo y tirarlo cuando ya no haga falta.")
+                Text("Para apuntar algo al vuelo y tirarlo cuando ya no haga falta. Lo que tiras va al Archivo.")
                     .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
                 if store.notes.isEmpty {
                     Text("No hay ninguna nota. Pulsa «Nueva nota» para crear la primera.").foregroundStyle(.tertiary)

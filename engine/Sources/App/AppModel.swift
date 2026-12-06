@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     @Published var route: Route? = .home {
         didSet {
             if let r = route, tabs.indices.contains(activeTab) { tabs[activeTab] = r }
+            if let r = route, r != oldValue { Journal.log("Abre: " + name(of: r)) }
             guard !walkingHistory, let r = route, r != oldValue else { return }
             history = Array(history.prefix(historyIndex + 1)) + [r]
             if history.count > 100 { history.removeFirst(history.count - 100) }
@@ -88,7 +89,29 @@ final class AppModel: ObservableObject {
     @Published private(set) var historyIndex = 0
     private var walkingHistory = false
     @Published var showSearch = false
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? { didSet { if let errorMessage { Journal.log("ERROR a la vista: " + errorMessage) } } }
+
+    /// Cómo se llama una pantalla, para el diario.
+    private func name(of route: Route) -> String {
+        switch route {
+        case .home: return "Inicio"
+        case .archive: return "Archivo"
+        case .calendar: return "Calendario"
+        case .links: return "Enlaces web"
+        case .localLinks: return "Enlaces locales"
+        case .invest: return "Inversiones"
+        case .notes: return "Notas rápidas"
+        case .news: return "Prensa"
+        case .settings: return "Opciones"
+        case .page(let id): return "página " + title(id)
+        }
+    }
+
+    /// «Título [id]», para el diario.
+    func title(_ id: String?) -> String {
+        guard let id else { return "(raíz)" }
+        return "«" + (byId[id]?.displayTitle ?? "?") + "» [" + id + "]"
+    }
     @Published var expanded: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "expanded") ?? [])
 
     private var watcher: DispatchSourceFileSystemObject?
@@ -111,7 +134,10 @@ final class AppModel: ObservableObject {
             PageIcon.filesDir = store?.filesDir
             AppSettings.dataDir = dir
             PrefsMirror.attach(dir)
+            Journal.attach(dir)
+            Journal.log("— AlvidiNote abierta —")
             refresh()
+            moveProjectsIntoBlocks()
             watch()
         } catch {
             errorMessage = "No se pudo abrir \(dir.path): \(error.localizedDescription)"
@@ -224,6 +250,35 @@ final class AppModel: ObservableObject {
         return out
     }
 
+    // MARK: Fechas conectadas al calendario
+
+    private static let dayOnly: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
+    }()
+
+    /// Las filas con fecha de las bases de datos que el usuario ha conectado al calendario.
+    func linkedEvents() -> (events: [CalEvent], tags: [CalTag]) {
+        var events: [CalEvent] = []
+        var tags: [CalTag] = []
+        for db in pages where db.isDatabase && !db.archived && !isHidden(db.id) {
+            guard let prop = db.view?.calendar, db.schema?.contains(where: { $0.id == prop && $0.type == .date }) == true else { continue }
+            let tag = "pagina:" + db.id
+            tags.append(CalTag(id: tag, name: db.displayTitle, color: Theme.green, account: "AlvidiNote", editable: false))
+            for row in pages where row.parent == db.id && !row.archived {
+                guard let text = row.props?[prop]?.display, let day = Self.dayOnly.date(from: String(text.prefix(10))) else { continue }
+                var event = CalEvent(start: day, end: day)
+                event.id = "pagina|" + row.id
+                event.title = (row.emoji.map { $0 + " " } ?? "") + row.displayTitle
+                event.allDay = true
+                event.tag = tag
+                event.page = row.id
+                event.shownOn = day
+                events.append(event)
+            }
+        }
+        return (events, tags)
+    }
+
     // MARK: Acciones
 
     func perform(_ action: () throws -> Void) {
@@ -243,30 +298,106 @@ final class AppModel: ObservableObject {
                 // Una pizarra pide sitio: nace a todo lo ancho (se cambia en el menú ···).
                 id = try store.update(page.meta.id) { $0.meta.type = "pizarra"; $0.meta.wide = true }.meta.id
             } else if tasks {
-                id = try store.create(title: "Tareas", parent: parent, database: true, icon: "✅", schema: tasksSchema(), view: tasksView).meta.id
+                id = try store.create(title: "Tablero", parent: parent, database: true, icon: "✅", schema: tasksSchema(), view: tasksView).meta.id
             } else {
                 id = try store.create(parent: parent, database: database).meta.id
             }
+            // Lo creado dentro de una página queda también puesto en su texto, al final, para que se vea al abrirla.
+            if let id, let parent, let host = byId[parent], !host.isDatabase, !host.isWhiteboard {
+                let isBase = database || budget || tasks
+                let mark = isBase ? "<!-- base:\(id) -->" : "<!-- pagina:\(id) -->"
+                try store.update(parent) { page in
+                    let old = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Varias subpáginas seguidas van juntas; una base de datos va en su propio bloque.
+                    let glue = old.isEmpty ? "" : (!isBase && old.hasSuffix("-->") && (old.components(separatedBy: "\n").last ?? "").hasPrefix("<!-- pagina:") ? "\n" : "\n\n")
+                    page.content = old + glue + mark
+                }
+            }
         }
+        Journal.log("Crea " + (database ? "base de datos" : budget ? "cuentas" : tasks ? "tablero" : whiteboard ? "pizarra" : "página")
+                    + " " + (id ?? "(no se creó)") + " dentro de " + title(parent))
         if let parent { setExpanded(parent, true) }
+        lastCreated = (id != nil && parent != nil) ? (id!, parent!, Date()) : nil
         if navigate, let id { route = .page(id) }
         return id
     }
 
+    /// Lo último que se creó dentro de una página: «Deshacer» en esa página lo retira (va al Archivo).
+    @Published private(set) var lastCreated: (id: String, parent: String, at: Date)?
+
+    func undoLastCreation() {
+        guard let made = lastCreated, let store else { return }
+        lastCreated = nil
+        Journal.log("Deshace la creación de " + title(made.id))
+        perform {
+            try store.update(made.id) { $0.meta.archived = true }
+            try store.update(made.parent) { page in
+                let kept = page.content.components(separatedBy: "\n").filter { !$0.contains("pagina:\(made.id)") && !$0.contains("base:\(made.id)") }
+                page.content = kept.joined(separator: "\n")
+            }
+        }
+    }
+
+    /// Lo que eran «proyectos» pasa a ser una página normal con todo dentro de su texto: sus enlaces, cada uno como
+    /// un bloque, en dos cubos lado a lado; los tableros que tuviera sueltos, y «Editado hace poco». Una vez por página.
+    func moveProjectsIntoBlocks() {
+        guard let store else { return }
+        var changed = false
+        for meta in pages {
+            guard let accesos = meta.accesos, let page = try? store.get(meta.id) else { continue }
+            func cube(_ title: String, _ list: [ProjectAccess]) -> String {
+                (["<!-- cubo: \(title) -->"] + (list.isEmpty ? [] : [list.map { Segments.linkLine($0.name, $0.target) }.joined(separator: "\n")]) + ["<!-- /cubo -->"]).joined(separator: "\n\n")
+            }
+            let local = cube("Enlaces locales", accesos.filter { !$0.isWeb })
+            let web = cube("Enlaces web", accesos.filter(\.isWeb))
+            var content = page.content
+            let hadLocal = content.contains("<!-- widget:enlaces-locales -->"), hadWeb = content.contains("<!-- widget:enlaces-web -->")
+            content = content.replacingOccurrences(of: "<!-- widget:enlaces-locales -->", with: local)
+                             .replacingOccurrences(of: "<!-- widget:enlaces-web -->", with: web)
+            var head: [String] = []
+            if !hadLocal && !hadWeb && !accesos.isEmpty { head.append("<!-- fila -->\n\n" + local + "\n\n" + web + "\n\n<!-- /fila -->") }
+            if meta.widgets != true {
+                for db in pages where db.parent == meta.id && db.isDatabase && !db.archived && !content.contains("base:\(db.id) ") {
+                    head.append("<!-- base:\(db.id) -->")
+                }
+                head.append("<!-- widget:recientes -->")
+            }
+            let top = head.joined(separator: "\n\n")
+            let body = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try? store.update(meta.id) { p in
+                p.content = top.isEmpty ? body : (body.isEmpty ? top : top + "\n\n" + body)
+                p.meta.accesos = nil
+                p.meta.widgets = true
+            }
+            Journal.log("Pasa los enlaces de " + title(meta.id) + " a bloques dentro de la página")
+            changed = true
+        }
+        if changed { refresh() }
+    }
+
+    /// Marca una página con un color en la barra lateral (o se lo quita).
+    func setColor(_ id: String, _ name: String?) {
+        guard let store else { return }
+        perform { try store.update(id) { $0.meta.color = name } }
+    }
+
     func setArchived(_ id: String, _ archived: Bool) {
         guard let store else { return }
+        Journal.log((archived ? "Archiva " : "Restaura del Archivo ") + title(id))
         perform { try store.update(id) { $0.meta.archived = archived } }
         if archived, route == .page(id) { route = byId[id]?.parent.map { .page($0) } ?? .home }
     }
 
     func deleteForever(_ id: String) {
         guard let store else { return }
+        Journal.log("Elimina para siempre " + title(id))
         perform { try store.deleteForever(id) }
         if case .page(let current) = route, byId[current] == nil { route = .archive }
     }
 
     func move(_ id: String, into parent: String?) {
         guard let store, id != parent else { return }
+        Journal.log("Mueve " + title(id) + " dentro de " + title(parent))
         let last = sidebarChildren(of: parent).map(\.order).max() ?? 0
         perform { try store.update(id) { $0.meta.parent = parent; $0.meta.order = last + 1 } }
         if let parent { setExpanded(parent, true) }
@@ -299,7 +430,11 @@ final class AppModel: ObservableObject {
 
     /// Coloca una página encima, dentro o debajo de otra (arrastrar en la barra lateral).
     func place(_ id: String, relativeTo targetId: String, zone: DropZone) {
-        guard let store, id != targetId, !isDescendant(targetId, of: id), let target = byId[targetId] else { return }
+        guard let store, id != targetId, !isDescendant(targetId, of: id), let target = byId[targetId] else {
+            Journal.log("Colocar " + title(id) + " junto a " + title(targetId) + ": rechazado (es ella misma o una de sus subpáginas)")
+            return
+        }
+        Journal.log("Coloca " + title(id) + (zone == .inside ? " dentro de " : zone == .before ? " encima de " : " debajo de ") + title(targetId))
         if zone == .inside {
             move(id, into: targetId)
             return

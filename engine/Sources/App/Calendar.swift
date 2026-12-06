@@ -26,6 +26,8 @@ struct CalEvent: Identifiable, Equatable {
     var shownOn: Date? = nil
     /// El evento del sistema del que sale (nulo si todavía no se ha guardado).
     var ek: EKEvent? = nil
+    /// No es un evento del sistema: es una fila de una base de datos con fecha, y abre esa página.
+    var page: String? = nil
 
     init(start: Date, end: Date) {
         self.start = start
@@ -59,6 +61,59 @@ final class CalendarStore: ObservableObject {
     @Published var copied: CalEvent?
     /// El evento que se está arrastrando a otro día (no hace falta repintar por él).
     var dragging: CalEvent?
+
+    // Fechas de las bases de datos conectadas al calendario. Solo se ven aquí: no se escriben en el calendario del sistema.
+    private var linked: [String: [CalEvent]] = [:]
+    private var linkedFlat: [CalEvent] = []
+    private(set) var linkedTags: [CalTag] = []
+    /// Cómo se abre una página (lo pone la app).
+    var openPage: ((String) -> Void)?
+    /// Un día al que el calendario tiene que saltar en cuanto se abra (desde la búsqueda).
+    @Published var jump: Date?
+
+    func setLinked(_ events: [CalEvent], tags: [CalTag]) {
+        guard events != linkedFlat || tags != linkedTags else { return }
+        linkedFlat = events
+        linkedTags = tags
+        linked = Dictionary(grouping: events) { Self.dayKey($0.start) }
+        revision += 1
+    }
+
+    /// Si es una fila de una base de datos, abre su página y devuelve true.
+    func openLinked(_ event: CalEvent) -> Bool {
+        guard let page = event.page else { return false }
+        openPage?(page)
+        return true
+    }
+
+    /// Eventos cuyo título, lugar o notas contienen el texto: desde hace un mes hasta dentro de dos años.
+    func search(_ text: String, limit: Int = 8) -> [CalEvent] {
+        let q = Self.fold(text)
+        guard !q.isEmpty else { return [] }
+        var out = linkedFlat.filter { Self.fold($0.title).contains(q) }
+        if hasAccess {
+            let cal = Calendar.current
+            let from = cal.date(byAdding: .month, value: -1, to: Date()) ?? Date()
+            let to = cal.date(byAdding: .month, value: 24, to: Date()) ?? Date()
+            var seen: Set<String> = []
+            for e in ek.events(matching: ek.predicateForEvents(withStart: from, end: to, calendars: nil)) {
+                guard e.calendar?.allowsContentModifications ?? true,
+                      Self.fold((e.title ?? "") + " " + (e.location ?? "") + " " + (e.notes ?? "")).contains(q) else { continue }
+                // Un evento que se repite sale una vez: la primera que toque.
+                let key = e.eventIdentifier ?? UUID().uuidString
+                guard seen.insert(key).inserted else { continue }
+                out.append(convert(e, shownOn: cal.startOfDay(for: e.startDate ?? Date())))
+            }
+        }
+        let now = Date().addingTimeInterval(-86400)
+        // Primero lo que viene, de más cerca a más lejos; luego lo pasado.
+        out.sort { a, b in
+            let fa = a.start >= now, fb = b.start >= now
+            if fa != fb { return fa }
+            return fa ? a.start < b.start : a.start > b.start
+        }
+        return Array(out.prefix(limit))
+    }
 
     /// Eventos ya leídos, por mes y por día, para no preguntar al sistema en cada casilla.
     private var cache: [String: [String: [CalEvent]]] = [:]
@@ -159,7 +214,7 @@ final class CalendarStore: ObservableObject {
             CalTag(id: c.calendarIdentifier, name: c.title, color: Color(nsColor: c.color ?? .systemGray),
                    account: c.source?.title ?? "Otros", editable: c.allowsContentModifications)
         }
-        .sorted { ($0.account, $0.name) < ($1.account, $1.name) }
+        .sorted { ($0.account, $0.name) < ($1.account, $1.name) } + linkedTags
     }
 
     /// Los calendarios agrupados por cuenta (cada cuenta de Google es una).
@@ -249,10 +304,13 @@ final class CalendarStore: ObservableObject {
 
     /// Eventos que tocan ese día, primero los de todo el día y luego por hora.
     func events(on day: Date, includeHidden: Bool = false) -> [CalEvent] {
-        guard hasAccess else { return [] }
-        let monthKey = Self.monthKey(day)
-        if cache[monthKey] == nil { cache[monthKey] = loadMonth(containing: day) }
-        let all = cache[monthKey]?[Self.dayKey(day)] ?? []
+        let mine = linked[Self.dayKey(day)] ?? []
+        var all = mine
+        if hasAccess {
+            let monthKey = Self.monthKey(day)
+            if cache[monthKey] == nil { cache[monthKey] = loadMonth(containing: day) }
+            all += cache[monthKey]?[Self.dayKey(day)] ?? []
+        }
         return includeHidden ? all : all.filter { e in e.tag.map { !hiddenTags.contains($0) } ?? true }
     }
 
@@ -668,6 +726,13 @@ struct CalendarScreen: View {
                 }
             }
             .onDisappear { wheel.stop() }
+            .onChange(of: store.jump, initial: true) { _, day in
+                guard let day else { return }
+                selected = cal.startOfDay(for: day)
+                week = Self.weekIndex(of: day)
+                topWeek = Self.weekOfMonthStart(for: day)
+                store.jump = nil
+            }
             .navigationTitle("Calendario")
             .sheet(item: $draft) { EventEditor(draft: $0).environmentObject(store) }
             .confirmationDialog("Este evento se repite", isPresented: Binding(get: { pendingMove != nil }, set: { if !$0 { pendingMove = nil } }), titleVisibility: .visible) {
@@ -743,7 +808,8 @@ struct CalendarScreen: View {
     private func move(_ event: CalEvent, to day: Date) {
         let from = cal.startOfDay(for: event.shownOn ?? event.start)
         let shift = cal.dateComponents([.day], from: from, to: cal.startOfDay(for: day)).day ?? 0
-        guard shift != 0 else { return }
+        guard shift != 0 else { Journal.log("Calendario: arrastra «\(event.title)» y lo suelta en su mismo día"); return }
+        Journal.log("Calendario: arrastra «\(event.title)» \(shift) días" + ((store.tag(event.tag)?.editable ?? true) ? "" : " — rechazado: calendario de solo lectura"))
         guard store.tag(event.tag)?.editable ?? true else {
             store.errorMessage = "Ese evento es de un calendario de solo lectura y no se puede mover."
             return
@@ -820,7 +886,7 @@ struct CalendarScreen: View {
                     .padding(14)
                     Divider()
                     DayPanel(day: selected, events: store.events(on: selected),
-                             onOpen: { draft = EventDraft(event: $0, isNew: false) },
+                             onOpen: { if !store.openLinked($0) { draft = EventDraft(event: $0, isNew: false) } },
                              onNew: { create(on: selected) })
                 }
                 .frame(width: 270)
@@ -855,7 +921,7 @@ struct CalendarScreen: View {
                            }
                        },
                        onCreate: { selected = $0; create(on: $0) },
-                       onOpen: { draft = EventDraft(event: $0, isNew: false) },
+                       onOpen: { if !store.openLinked($0) { draft = EventDraft(event: $0, isNew: false) } },
                        onMove: { event, day in move(event, to: day) },
                        onPaste: { selected = $0; store.paste(on: $0) })
             .equatable()
@@ -1011,7 +1077,8 @@ private struct DayCell: View {
                     .onTapGesture { onOpen(event) }
                     // Arrastrar a otro día: conserva la hora y la duración.
                     .onDrag {
-                        store.dragging = event
+                        // Las fechas que vienen de una base de datos se cambian en su página, no arrastrando.
+                        store.dragging = event.page == nil ? event : nil
                         return NSItemProvider(object: event.id as NSString)
                     } preview: {
                         chip(event).frame(width: 150).padding(4)
@@ -1031,7 +1098,10 @@ private struct DayCell: View {
         .background(targeted ? Theme.green.opacity(0.28) : (isSelected ? Theme.green.opacity(0.14) : (dimmed ? Color.black.opacity(0.12) : Color.primary.opacity(0.03))))
         .overlay(Rectangle().stroke(targeted || isSelected ? Theme.green.opacity(0.8) : Color.primary.opacity(0.14), lineWidth: targeted || isSelected ? 1.5 : 0.5))
         .onDrop(of: [UTType.plainText, UTType.text], isTargeted: $targeted) { _ in
-            guard let event = store.dragging else { return false }
+            guard let event = store.dragging else {
+                Journal.log("Calendario: se suelta algo en un día pero no hay evento arrastrable (una fecha de una base de datos se cambia en su página)")
+                return false
+            }
             store.dragging = nil
             onMove(event, day)
             return true
@@ -1206,9 +1276,13 @@ private struct EventMenu: ViewModifier {
     func body(content: Content) -> some View {
         let editable = store.tag(event.tag)?.editable ?? true
         content.contextMenu {
-            Button { onEdit() } label: { Label(editable ? "Editar" : "Ver", systemImage: "pencil") }
-            Button { store.copied = event } label: { Label("Copiar", systemImage: "doc.on.doc") }
-            if editable {
+            if event.page != nil {
+                Button { onEdit() } label: { Label("Abrir la página", systemImage: "doc.text") }
+            } else {
+                Button { onEdit() } label: { Label(editable ? "Editar" : "Ver", systemImage: "pencil") }
+                Button { store.copied = event } label: { Label("Copiar", systemImage: "doc.on.doc") }
+            }
+            if editable, event.page == nil {
                 Divider()
                 if event.isSeries {
                     Button(role: .destructive) { store.delete(event) } label: { Label("Eliminar solo este", systemImage: "trash") }
@@ -1501,8 +1575,8 @@ struct TodayEvents: View {
                 Text(day == today ? "No tienes nada hoy." : "Nada este día.").foregroundStyle(.tertiary).padding(.vertical, 4)
             }
             ForEach(events) { event in
-                Button { draft = EventDraft(event: event, isNew: false) } label: { EventRow(event: event) }.buttonStyle(.plain)
-                    .eventMenu(event, onEdit: { draft = EventDraft(event: event, isNew: false) })
+                Button { if !store.openLinked(event) { draft = EventDraft(event: event, isNew: false) } } label: { EventRow(event: event) }.buttonStyle(.plain)
+                    .eventMenu(event, onEdit: { if !store.openLinked(event) { draft = EventDraft(event: event, isNew: false) } })
             }
         }
     }

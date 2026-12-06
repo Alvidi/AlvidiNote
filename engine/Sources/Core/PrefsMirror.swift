@@ -6,7 +6,7 @@ import Foundation
 enum PrefsMirror {
     /// Las preferencias que viajan con los datos.
     static let keys = ["inicioOrden", "inicioEncogidos", "inicioQuitados", "prensaFiltro", "prensaVistas",
-                       "calendarioVista", "calendariosOcultos", "expanded", "emojisRecientes"]
+                       "calendarioVista", "calendariosOcultos", "expanded", "emojisRecientes", "proyectoEncogidos"]
     private static var folder: URL?
     private static var observer: NSObjectProtocol?
     private static var pending: DispatchWorkItem?

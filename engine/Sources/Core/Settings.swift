@@ -51,6 +51,26 @@ enum AppSettings {
         }
     }
 
+    // Copia de seguridad: van aquí y no en los datos, para que restaurar una copia no los cambie.
+    static var backupOn: Bool {
+        get { read()["backupOn"] as? Bool ?? true }
+        set { var obj = read(); obj["backupOn"] = newValue; write(obj) }
+    }
+    static var backupEncrypt: Bool {
+        get { read()["backupEncrypt"] as? Bool ?? false }
+        set { var obj = read(); obj["backupEncrypt"] = newValue; write(obj) }
+    }
+    /// La carpeta elegida para las copias; sin elegir, van junto a los datos.
+    static var backupDir: URL? {
+        get { (read()["backupDir"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        set { var obj = read(); obj["backupDir"] = newValue?.path; write(obj) }
+    }
+    /// Un recado para enseñar al volver a abrir (por ejemplo, tras restaurar).
+    static var backupNote: String? {
+        get { read()["backupNote"] as? String }
+        set { var obj = read(); obj["backupNote"] = newValue; write(obj) }
+    }
+
     /// Carpeta del programa: donde está AlvidiNote.app. Por defecto los datos van ahí, en «data».
     /// Si macOS ejecuta la app desde una ubicación temporal (recién descargada) o desde Aplicaciones, se propone la carpeta de inicio.
     static var defaultDataDir: URL {

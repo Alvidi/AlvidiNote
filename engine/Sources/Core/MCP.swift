@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.5.0"
+    static let version = "0.7.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -14,6 +14,8 @@ enum MCPServer {
     - PRENSA (los periódicos que lee el usuario): `press_sources` para ver cuáles tiene, `press_add` y `press_remove` para ponerle o quitarle uno, `press_news` para leer los titulares.
     - IMÁGENES en una página: `add_image` (la copia a los datos del usuario; no pegues direcciones de internet en el texto, que caducan).
     - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos.
+    - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
+    - En el texto de una página puede haber líneas como `<!-- widget:… -->`, `<!-- enlace: … -->`, `<!-- fila -->`, `<!-- cubo: Título -->` o `<!-- base:… -->`: son bloques que el usuario ha colocado. No las borres ni las cambies al editar.
     Fechas: «2027-03-20» para un día entero, «2027-03-20T19:00» para una hora (hora local del Mac). Donde se pide el id de una página vale su título exacto. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta. No hace falta tocar la pantalla del usuario para nada de esto. Todo se guarda solo en el Mac del usuario: no apuntes sus cosas en ningún otro sitio. Si una herramienta dice que la app no responde, díselo al usuario tal cual.
     """
 
@@ -28,6 +30,7 @@ enum MCPServer {
             exit(1)
         }
         let tools = Tools(store: store)
+        Journal.attach(dir)
         while let line = readLine(strippingNewline: true) {
             guard !line.trimmingCharacters(in: .whitespaces).isEmpty,
                   let data = line.data(using: .utf8),
@@ -52,10 +55,13 @@ enum MCPServer {
             case "tools/call":
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
+                Journal.log("\(name) " + Journal.brief(args), who: "agente")
                 do {
                     let text = try tools.call(name, args)
+                    Journal.log("   → bien: " + String(text.prefix(140)), who: "agente")
                     send(id: id, result: ["content": [["type": "text", "text": text]]])
                 } catch {
+                    Journal.log("   → ERROR: " + error.localizedDescription, who: "agente")
                     send(id: id, result: ["content": [["type": "text", "text": error.localizedDescription]], "isError": true])
                 }
             default:
@@ -106,6 +112,9 @@ struct Tools {
                  ["id": pid, "title": str, "icon": str, "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
             tool("move_page", "Mover página", "Mueve una página dentro de otra. Sin `parent` va a la raíz.",
                  ["id": pid, "parent": s("id o título del nuevo padre (vacío = raíz)")], required: ["id"]),
+            tool("project_access", "Enlaces de una página",
+                 "Apunta en una página un enlace suyo: una web (https://…), o una carpeta, archivo o programa del Mac (ruta completa). Cada enlace es un bloque dentro de la página, en su cubo «Enlaces web» o «Enlaces locales» (si no existe, se crea arriba). `name` es cómo se verá. Con `remove` quita el enlace que coincida con ese nombre o destino. Solo apunta dónde está cada cosa: no abre, copia ni borra nada. Una llamada por enlace. Sirve para que una página haga de centro de un proyecto.",
+                 ["id": pid, "target": s("dirección web o ruta completa en el Mac"), "name": s("nombre que se verá (opcional)"), "remove": s("nombre o destino del acceso a quitar")], required: ["id"]),
             tool("archive_page", "Archivar página", "Archiva (oculta sin borrar) una página y lo que contiene. restore=true la devuelve.",
                  ["id": pid, "restore": ["type": "boolean"]], required: ["id"]),
             tool("create_database", "Crear base de datos",
@@ -276,6 +285,14 @@ struct Tools {
         if page.meta.archived { meta.append("ARCHIVADA") }
         meta.append("editada: " + String(page.meta.updated.prefix(16)).replacingOccurrences(of: "T", with: " "))
         out.append(meta.joined(separator: " · "))
+        let links = page.content.components(separatedBy: "\n").compactMap { line -> String? in
+            let l = line.trimmingCharacters(in: .whitespaces)
+            guard l.hasPrefix("<!-- enlace: "), l.hasSuffix(" -->") else { return nil }
+            return "- " + String(l.dropFirst(13).dropLast(4)).replacingOccurrences(of: " | ", with: ": ")
+        }
+        if !links.isEmpty {
+            out.append("ENLACES de esta página (webs, y carpetas o programas del Mac del usuario; solo para saber dónde está cada cosa):\n" + links.joined(separator: "\n"))
+        }
         if let pid = page.meta.parent, let parent = try? store.get(pid), parent.meta.isDatabase {
             let props = (parent.meta.schema ?? []).filter { $0.type != .title }.map { "- \($0.name): \(page.meta.props?[$0.id]?.display ?? "—")" }
             if !props.isEmpty { out.append(props.joined(separator: "\n")) }
@@ -371,6 +388,66 @@ struct Tools {
             let siblings = store.children(of: parent, includeArchived: true)
             let p = try store.update(id) { $0.meta.parent = parent; $0.meta.order = (siblings.map(\.order).max() ?? 0) + 1 }
             return "Movida: \(label(p.meta)) → " + (parent.flatMap { try? store.get($0) }.map { label($0.meta) } ?? "raíz")
+
+        case "project_access":
+            let id = try page("id")
+            try checkUnlocked(id)
+            let before = try store.get(id)
+            if before.meta.isDatabase || before.meta.isWhiteboard { throw StoreError("Los enlaces se apuntan en una página normal.") }
+            var lines = before.content.components(separatedBy: "\n")
+            var done: [String] = []
+            if let raw = a["remove"] as? String, !raw.trimmingCharacters(in: .whitespaces).isEmpty {
+                let q = raw.trimmingCharacters(in: .whitespaces).lowercased()
+                let count = lines.count
+                lines.removeAll { line in
+                    let l = line.trimmingCharacters(in: .whitespaces)
+                    guard l.hasPrefix("<!-- enlace: "), l.hasSuffix(" -->") else { return false }
+                    let parts = String(l.dropFirst(13).dropLast(4)).components(separatedBy: " | ")
+                    return parts.first?.lowercased() == q || parts.last?.lowercased() == q
+                }
+                if lines.count == count { throw StoreError("Esa página no tiene ningún enlace «\(raw)». Léela con `read_page` para ver los que tiene.") }
+                done.append("enlace quitado")
+            }
+            if let raw = a["target"] as? String, !raw.trimmingCharacters(in: .whitespaces).isEmpty {
+                var target = raw.trimmingCharacters(in: .whitespaces)
+                var web = target.hasPrefix("http://") || target.hasPrefix("https://")
+                if !web {
+                    target = (target as NSString).expandingTildeInPath
+                    // Una web escrita sin https:// («github.com/usuario/repo»).
+                    if !target.hasPrefix("/") {
+                        guard target.contains("."), !target.contains(" ") else { throw StoreError("«\(raw)» no es una dirección web ni una ruta completa del Mac (tiene que empezar por / o por https://).") }
+                        target = "https://" + target
+                        web = true
+                    } else if !FileManager.default.fileExists(atPath: target) {
+                        throw StoreError("No existe «\(target)» en este Mac. Comprueba la ruta completa.")
+                    }
+                }
+                var name = (a["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if name.isEmpty {
+                    name = web ? (URL(string: target)?.host ?? target).replacingOccurrences(of: "www.", with: "")
+                               : ((target as NSString).lastPathComponent as NSString).deletingPathExtension
+                }
+                name = name.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "-->", with: "")
+                let line = "<!-- enlace: \(name) | \(target) -->"
+                if let i = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasSuffix(" | \(target) -->") && $0.contains("<!-- enlace: ") }) {
+                    lines[i] = line
+                    done.append("enlace actualizado: \(name)")
+                } else {
+                    // Van a su cubo («Enlaces web» o «Enlaces locales»); si la página no lo tiene, se crea arriba.
+                    let cube = "<!-- cubo: " + (web ? "Enlaces web" : "Enlaces locales") + " -->"
+                    if let i = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == cube }) {
+                        lines.insert(contentsOf: ["", line], at: i + 1)
+                    } else {
+                        lines.insert(contentsOf: [cube, "", line, "", "<!-- /cubo -->", ""], at: 0)
+                    }
+                    done.append("enlace añadido: \(name)")
+                }
+            }
+            let text = lines.joined(separator: "\n")
+            var p = before
+            if !done.isEmpty { p = try store.update(id) { $0.content = text } }
+            let total = text.components(separatedBy: "\n").filter { $0.contains("<!-- enlace: ") }.count
+            return "\(label(p.meta)): " + (done.isEmpty ? "sin cambios" : done.joined(separator: ", ")) + ". Tiene \(total) enlaces."
 
         case "archive_page":
             let restore = a["restore"] as? Bool ?? false

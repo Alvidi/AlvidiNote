@@ -539,6 +539,7 @@ struct InvestScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .pullToRefresh("inversiones") { market.refresh() }
         .navigationTitle("Inversiones")
         .onAppear { market.ensureAll() }
         // Mientras la pantalla está abierta, los precios se refrescan solos cada cinco minutos.

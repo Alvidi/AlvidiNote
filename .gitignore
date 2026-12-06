@@ -5,6 +5,10 @@
 AlvidiNote.app/
 engine/build/
 
+# Las copias de seguridad tampoco se suben
+copias de seguridad/
+data antes de restaurar*/
+
 # Tus datos son tuyos: la carpeta data se sube vacía
 data/*
 !data/.gitkeep

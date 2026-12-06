@@ -256,6 +256,36 @@ struct DatabaseView: View {
         return rows
     }
 
+    private func connectCalendar(_ prop: String?) {
+        var v = view
+        v.calendar = prop
+        doc.setView(v)
+        model.refresh()
+    }
+
+    /// «Conectar al calendario»: las filas con fecha salen en el Calendario de la app, cada una en su día.
+    @ViewBuilder
+    private var calendarLink: some View {
+        let dates = schema.filter { $0.type == .date }
+        let current = dates.first { $0.id == view.calendar }
+        if let current {
+            Button { connectCalendar(nil) } label: { Label("En el calendario", systemImage: "calendar.badge.checkmark") }
+                .controlSize(compact ? .small : .regular)
+                .tint(Theme.green)
+                .help("Las filas con «\(current.name)» salen en el Calendario. Pulsa para quitarlas de allí.")
+        } else if dates.count == 1, let only = dates.first {
+            Button { connectCalendar(only.id) } label: { Label("Conectar al calendario", systemImage: "calendar.badge.plus") }
+                .controlSize(compact ? .small : .regular)
+                .help("Las filas con «\(only.name)» saldrán en el Calendario de AlvidiNote, cada una en su día")
+        } else if dates.count > 1 {
+            Menu {
+                ForEach(dates) { d in Button(d.name) { connectCalendar(d.id) } }
+            } label: { Label("Conectar al calendario", systemImage: "calendar.badge.plus") }
+            .controlSize(compact ? .small : .regular)
+            .fixedSize()
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
@@ -275,6 +305,7 @@ struct DatabaseView: View {
                     }
                 }
                 Spacer()
+                calendarLink
                 // Siempre a la vista, aunque el tablero no quepa entero: crear otra columna.
                 if showsBoard, groupDef != nil {
                     Button { newColumn = "" } label: { Label("Columna", systemImage: "plus") }
@@ -452,6 +483,14 @@ struct DatabaseView: View {
             Button("Ordenar A → Z") { sortBy = def.id; ascending = true }
             Button("Ordenar Z → A") { sortBy = def.id; ascending = false }
             if sortBy == def.id { Button("Quitar orden") { sortBy = nil } }
+            if def.type == .date {
+                Divider()
+                if doc.page?.meta.view?.calendar == def.id {
+                    Button("Quitar del calendario") { connectCalendar(nil) }
+                } else {
+                    Button("Conectar al calendario") { connectCalendar(def.id) }
+                }
+            }
             if def.type != .title {
                 Menu("Tipo") {
                     ForEach(PropType.allCases.filter { $0 != .title }) { t in

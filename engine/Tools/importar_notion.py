@@ -218,6 +218,15 @@ class Importer:
                 else:
                     name = self.attach(href, page_path)
                     out.append(f"[{inner.strip() or name}](../adjuntos/{name})" if name else inner)
+            elif c.tag == "mark":
+                # Texto resaltado de Notion: color de letra o de fondo.
+                m = next((re.match(r"highlight-([a-z]+)(_background)?$", x) for x in c.classes if x.startswith("highlight-")), None)
+                if m and m.group(1) in COLORS and inner.strip() and "\n" not in inner and "}}" not in inner:
+                    lead = inner[: len(inner) - len(inner.lstrip())]
+                    trail = inner[len(inner.rstrip()):]
+                    out.append(lead + "{{" + m.group(1) + ("_bg" if m.group(2) else "") + "|" + inner.strip() + "}}" + trail)
+                else:
+                    out.append(inner)
             elif c.tag == "img":
                 continue
             else:
@@ -339,7 +348,12 @@ class Importer:
                 lang = "" if lang in ("plain", "plaintext", "plain-text", "text") else lang
                 out.append(("p", FENCE + lang + "\n" + code.replace(FENCE, "` ` `") + "\n" + FENCE))
             elif tag == "nav":
-                continue  # índice automático de Notion: no se copia
+                # El índice automático de Notion: queda como una lista con los mismos títulos y niveles.
+                for item in c.findall("div", "table_of_contents-item"):
+                    level = next((int(x.rsplit("-", 1)[1]) for x in item.classes if x.startswith("table_of_contents-indent-")), 0)
+                    text = re.sub(r"\s+", " ", item.text()).strip()
+                    if text:
+                        out.append(("li", "  " * level + "- " + text))
             elif tag == "details":
                 summary = c.find("summary")
                 if summary is not None:
@@ -441,7 +455,14 @@ class Importer:
                     continue
                 text = self.cell_text(td, path)
                 color = color_of(td) or color_of(tr)
-                cells.append((f"{{{color}}} " if color else "") + text)
+                cell = (f"{{{color}}} " if color else "") + text
+                if not rows:
+                    # El ancho de cada columna, como estaba en Notion: lo lleva la primera fila.
+                    m = re.search(r"width:\s*(\d+)(?:\.\d+)?px", td.attrs.get("style", ""))
+                    # Sin ancho propio, Notion le da 120 a la columna.
+                    wide = m.group(1) if m and 20 <= int(m.group(1)) <= 2000 else "120"
+                    cell = "{w:" + wide + "} " + cell
+                cells.append(cell.rstrip() if not text else cell)
             if cells:
                 rows.append(cells)
         if not rows:

@@ -82,6 +82,8 @@ struct AdaptiveGrid: Layout {
     var minimum: CGFloat
     var maximum: CGFloat = .infinity
     var spacing: CGFloat = 12
+    /// Cada pieza va a la columna que menos ocupa, sin dejar huecos debajo de las piezas cortas.
+    var masonry = false
 
     private func cellWidth(in width: CGFloat) -> CGFloat {
         guard width.isFinite, width > 0 else { return minimum }
@@ -94,6 +96,17 @@ struct AdaptiveGrid: Layout {
         let cell = cellWidth(in: width)
         let perRow = max(1, Int((width + spacing) / (cell + spacing) + 0.001))
         var frames: [CGRect] = []
+        if masonry {
+            var columns = [CGFloat](repeating: 0, count: perRow)
+            for subview in subviews {
+                let size = subview.sizeThatFits(ProposedViewSize(width: cell, height: nil))
+                // La columna más corta; a igualdad, la de más a la izquierda.
+                let c = columns.indices.min { columns[$0] < columns[$1] - 0.5 } ?? 0
+                frames.append(CGRect(x: CGFloat(c) * (cell + spacing), y: columns[c], width: cell, height: size.height))
+                columns[c] += size.height + spacing
+            }
+            return (frames, max(0, (columns.max() ?? 0) - spacing))
+        }
         var y: CGFloat = 0
         var index = 0
         while index < subviews.count {
@@ -135,4 +148,25 @@ func relativeDate(_ iso: String) -> String {
     guard let d = parseISO(iso) else { return "" }
     if Date().timeIntervalSince(d) < 60 { return "ahora" }
     return relativeFormatter.localizedString(for: d, relativeTo: Date())
+}
+
+
+/// Los colores con los que se puede marcar una página en la barra lateral.
+enum PageTint {
+    static let names: [(String, String)] = [("red", "Rojo"), ("orange", "Naranja"), ("yellow", "Amarillo"), ("green", "Verde"),
+                                            ("blue", "Azul"), ("purple", "Morado"), ("pink", "Rosa"), ("brown", "Marrón"), ("gray", "Gris")]
+    static func color(_ name: String?) -> Color? {
+        switch name {
+        case "red": return .red
+        case "orange": return .orange
+        case "yellow": return .yellow
+        case "green": return Theme.green
+        case "blue": return .blue
+        case "purple": return .purple
+        case "pink": return .pink
+        case "brown": return .brown
+        case "gray": return .gray
+        default: return nil
+        }
+    }
 }

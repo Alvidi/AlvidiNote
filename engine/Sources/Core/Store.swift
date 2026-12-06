@@ -47,6 +47,8 @@ struct DbView: Codable, Hashable {
     var groupBy: String?
     var widths: [String: Double]?   // ancho de cada columna en la tabla
     var budget: BudgetConfig?       // si es una tabla de gastos: qué columnas usar para el total
+    /// La propiedad de fecha conectada al calendario: sus filas salen en el Calendario de la app, en su día.
+    var calendar: String?
 }
 
 /// Tabla de gastos: precio × periodicidad, contando solo los activos.
@@ -164,6 +166,14 @@ enum PropValue: Codable, Hashable {
     }
 }
 
+/// Un enlace a algo de fuera de la app: una carpeta, un archivo, un programa o una web. Se enlaza, no se copia.
+struct ProjectAccess: Codable, Hashable, Identifiable {
+    var id: String = UUID().uuidString
+    var name: String
+    /// Una ruta del Mac o una dirección web.
+    var target: String
+}
+
 struct PageMeta: Codable, Hashable, Identifiable {
     var id: String
     var title: String = ""
@@ -184,6 +194,13 @@ struct PageMeta: Codable, Hashable, Identifiable {
     var cover: String?
     /// Página a todo lo ancho.
     var wide: Bool?
+    /// (Antiguo) Los enlaces de la página cuando se guardaban aquí. Al abrir la app pasan a ser bloques
+    /// dentro de su texto y esto se vacía; solo se conserva para poder leer datos de versiones anteriores.
+    var accesos: [ProjectAccess]?
+    /// Color con el que se distingue la página en la barra lateral (para separar proyectos a la vista).
+    var color: String?
+    /// Los enlaces de esta página ya están puestos como bloques en su texto.
+    var widgets: Bool?
 
     var isDatabase: Bool { type == "database" }
     /// Una pizarra para dibujar: su contenido son los trazos.

@@ -14,6 +14,13 @@ struct AlvidiNoteApp: App {
     @StateObject private var stickies = StickyStore()
     @StateObject private var news = NewsStore()
 
+    /// Pasa al calendario las filas con fecha de las bases de datos conectadas.
+    private func linkCalendar() {
+        calendar.openPage = { [weak model] id in model?.route = .page(id) }
+        let linked = model.linkedEvents()
+        calendar.setLinked(linked.events, tags: linked.tags)
+    }
+
     var body: some Scene {
         Window("AlvidiNote", id: "main") {
             RootView()
@@ -25,22 +32,15 @@ struct AlvidiNoteApp: App {
                 .environmentObject(news)
                 .tint(Theme.green)
                 .frame(minWidth: 860, minHeight: 540)
-                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root); AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, model: model) }
+                .onReceive(model.diskChanged) { linkCalendar() }
+                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root); linkCalendar(); BackupCenter.shared.start(root: root); AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, model: model) }
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
+            UndoCommands()
             CommandGroup(replacing: .newItem) {
                 Button("Nueva página") { model.createPage() }
                     .keyboardShortcut("n")
-                    .disabled(model.needsSetup)
-                Button("Nueva base de datos") { model.createPage(database: true) }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(model.needsSetup)
-                Button("Nuevas cuentas") { model.createPage(budget: true) }
-                    .disabled(model.needsSetup)
-                Button("Nuevas tareas") { model.createPage(tasks: true) }
-                    .disabled(model.needsSetup)
-                Button("Nueva pizarra") { model.createPage(whiteboard: true) }
                     .disabled(model.needsSetup)
             }
             CommandGroup(after: .textEditing) {

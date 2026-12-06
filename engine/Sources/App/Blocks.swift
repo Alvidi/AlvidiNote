@@ -5,7 +5,7 @@ import AppKit
 // texto (editor), tablas simples (tablas Markdown), bases de datos insertadas (<!-- base:ID -->)
 // y enlaces a subpáginas (<!-- pagina:ID -->), que se ven como una fila con su icono y su título.
 
-enum EmbedKind { case table, database, budget, page, code }
+enum EmbedKind { case table, database, budget, page, code, board, whiteboard, folder, app, web, recent, box }
 
 enum Segment: Identifiable, Equatable {
     case text(id: UUID, String)
@@ -14,20 +14,48 @@ enum Segment: Identifiable, Equatable {
     case pageLink(id: UUID, String)
     /// Un bloque de código: su lenguaje y su texto. En el archivo es el ```lenguaje … ``` de siempre.
     case code(id: UUID, lang: String, text: String)
+    /// Un bloque propio de la app dentro de la página: enlaces locales, enlaces web, lo editado hace poco…
+    case widget(id: UUID, String)
+    /// Un enlace suelto: una web, o una carpeta, archivo o programa de este Mac (se enlaza, no se copia).
+    case link(id: UUID, name: String, target: String)
+    /// Varios bloques puestos uno al lado de otro.
+    case row(id: UUID, [Segment])
+    /// Un cubo: una caja con título donde se meten bloques, para moverlos juntos.
+    case box(id: UUID, title: String, [Segment])
 
     var id: UUID {
         switch self {
-        case .text(let id, _), .table(let id, _), .database(let id, _), .pageLink(let id, _): return id
+        case .text(let id, _), .table(let id, _), .database(let id, _), .pageLink(let id, _), .widget(let id, _), .row(let id, _), .box(let id, _, _), .link(let id, _, _): return id
         case .code(let id, _, _): return id
         }
     }
     var isText: Bool { if case .text = self { return true }; return false }
+    var isBox: Bool { if case .box = self { return true }; return false }
+    var isLink: Bool { if case .link = self { return true }; return false }
+    /// Un bloque suelto de los que caben dentro de un cubo (ni texto, ni fila, ni otro cubo).
+    var isPlain: Bool {
+        switch self {
+        case .text, .row, .box: return false
+        default: return true
+        }
+    }
 }
 
 enum Segments {
     static let dbMarker = try! NSRegularExpression(pattern: #"^<!-- base:([A-Za-z0-9_-]+) -->\s*$"#)
 
     static let pageMarker = try! NSRegularExpression(pattern: #"^<!-- pagina:([A-Za-z0-9_-]+(?: [a-z]+)?) -->\s*$"#)
+
+    static let widgetMarker = try! NSRegularExpression(pattern: #"^<!-- widget:([a-z-]+) -->\s*$"#)
+    static let linkMarker = try! NSRegularExpression(pattern: #"^<!-- enlace: (.*?) \| (.+) -->\s*$"#)
+    static func linkLine(_ name: String, _ target: String) -> String {
+        let clean = name.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "-->", with: "").replacingOccurrences(of: "\n", with: " ")
+        return "<!-- enlace: \(clean) | \(target) -->"
+    }
+    static let rowStart = "<!-- fila -->"
+    static let rowEnd = "<!-- /fila -->"
+    static let boxStart = "<!-- cubo:"
+    static let boxEnd = "<!-- /cubo -->"
 
     static func isTableLine(_ l: String) -> Bool { l.trimmingCharacters(in: .whitespaces).hasPrefix("|") }
     static func isSeparator(_ l: String) -> Bool {
@@ -81,7 +109,63 @@ enum Segments {
         }
         var codeLang = ""
         var code: [String] = []
+        // Las líneas de una fila (bloques lado a lado), mientras se está dentro de una.
+        var rowLines: [String]? = nil
+        // Lo mismo para un cubo, con su título.
+        var boxLines: [String]? = nil
+        var boxTitle = ""
         for line in md.components(separatedBy: "\n") {
+            if !inFence {
+                let bare = line.trimmingCharacters(in: .whitespaces)
+                if rowLines == nil {
+                    if boxLines == nil, bare.hasPrefix(boxStart), bare.hasSuffix("-->") {
+                        flushTable()
+                        flushText()
+                        boxTitle = String(bare.dropFirst(boxStart.count).dropLast(3)).trimmingCharacters(in: .whitespaces)
+                        boxLines = []
+                        continue
+                    }
+                    if let lines = boxLines {
+                        if bare == boxEnd {
+                            // Dentro de un cubo van bloques sueltos; el texto que hubiera sale debajo para no perderlo.
+                            let inner = parse(lines.joined(separator: "\n"))
+                            var items: [Segment] = []
+                            for seg in inner {
+                                if case .row(_, let more) = seg { items.append(contentsOf: more.filter(\.isPlain)) } else if seg.isPlain { items.append(seg) }
+                            }
+                            out.append(.box(id: UUID(), title: boxTitle, items))
+                            for case .text(_, let t) in inner where !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                out.append(.text(id: UUID(), t))
+                            }
+                            boxLines = nil
+                        } else {
+                            boxLines = lines + [line]
+                        }
+                        continue
+                    }
+                }
+                if rowLines == nil, bare == rowStart {
+                    flushTable()
+                    flushText()
+                    rowLines = []
+                    continue
+                }
+                if let lines = rowLines {
+                    if bare == rowEnd {
+                        // Dentro de una fila solo van bloques; si alguien dejó texto, sale debajo para no perderlo.
+                        let inner = parse(lines.joined(separator: "\n"))
+                        let items = inner.filter { !$0.isText }
+                        if items.count >= 2 { out.append(.row(id: UUID(), items)) } else { out.append(contentsOf: items) }
+                        for case .text(_, let t) in inner where !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            out.append(.text(id: UUID(), t))
+                        }
+                        rowLines = nil
+                    } else {
+                        rowLines = lines + [line]
+                    }
+                    continue
+                }
+            }
             // El código va en su propio bloque: así no se puede «romper» borrando una comilla.
             if line.hasPrefix("```") {
                 if inFence {
@@ -104,6 +188,16 @@ enum Segments {
                 out.append(.database(id: UUID(), ns.substring(with: m.range(at: 1))))
                 continue
             }
+            if !inFence, let m = linkMarker.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                flushText()
+                out.append(.link(id: UUID(), name: ns.substring(with: m.range(at: 1)), target: ns.substring(with: m.range(at: 2))))
+                continue
+            }
+            if !inFence, let m = widgetMarker.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                flushText()
+                out.append(.widget(id: UUID(), ns.substring(with: m.range(at: 1))))
+                continue
+            }
             if !inFence, let m = pageMarker.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
                 flushText()
                 out.append(.pageLink(id: UUID(), ns.substring(with: m.range(at: 1))))
@@ -112,6 +206,9 @@ enum Segments {
             text.append(line)
         }
         if inFence { out.append(.code(id: UUID(), lang: codeLang, text: code.joined(separator: "\n"))) }
+        // Una fila sin cerrar (archivo tocado a mano): lo que tenía se trata como contenido normal.
+        if let lines = rowLines { out.append(contentsOf: parse(lines.joined(separator: "\n"))) }
+        if let lines = boxLines { out.append(contentsOf: parse(lines.joined(separator: "\n"))) }
         flushTable()
         flushText()
         return normalized(out)
@@ -155,6 +252,18 @@ enum Segments {
                 parts.append("```" + lang + "\n" + text + "\n```")
             case .database(_, let id):
                 parts.append("<!-- base:\(id) -->")
+            case .widget(_, let kind):
+                parts.append("<!-- widget:\(kind) -->")
+            case .link(_, let name, let target):
+                // Varios enlaces seguidos quedan juntos, sin línea en blanco entre ellos.
+                let line = linkLine(name, target)
+                if let last = parts.last, last.components(separatedBy: "\n").last?.hasPrefix("<!-- enlace:") == true { parts[parts.count - 1] = last + "\n" + line }
+                else { parts.append(line) }
+            case .row(_, let items):
+                parts.append(rowStart + "\n\n" + serialize(items) + "\n\n" + rowEnd)
+            case .box(_, let title, let items):
+                let clean = title.replacingOccurrences(of: "-->", with: "").replacingOccurrences(of: "\n", with: " ")
+                parts.append(boxStart + " " + clean + " -->" + (items.isEmpty ? "" : "\n\n" + serialize(items)) + "\n\n" + boxEnd)
             case .pageLink(_, let id):
                 // Varias subpáginas seguidas quedan juntas, sin línea en blanco entre ellas.
                 if let last = parts.last, last.hasPrefix("<!-- pagina:") { parts[parts.count - 1] = last + "\n<!-- pagina:\(id) -->" }
@@ -178,6 +287,187 @@ struct PageBlocks: View {
     /// y las tablas pueden seguir a la derecha hasta el borde de la ventana.
     @Environment(\.pageColumn) private var column
 
+    // MARK: Bloques, filas y cubos
+
+    static let space = "bloques"
+    private enum Zone { case left, right, above, below, inside }
+    private enum Place { case top, row, box }
+    @State private var frames: [UUID: CGRect] = [:]
+    @State private var dragId: UUID?
+    @State private var target: UUID?
+    @State private var zone: Zone = .below
+
+    private func addAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top ? { addLine(after: id) } : nil }
+    private func besideAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top && !locked ? { beside(id) } : nil }
+    private func leaveAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top ? nil : { leave(id) } }
+    private func wrapAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .box || locked ? nil : { wrap(id) } }
+    private func leaveTitle(_ place: Place) -> String { place == .box ? "Sacar del cubo" : "Sacar de la fila" }
+
+    /// Un bloque suelto (todo lo que no es texto ni cubo) con su «+», su flecha y su menú. Vale suelto, en una fila o en un cubo.
+    @ViewBuilder
+    private func leaf(_ seg: Segment, _ place: Place) -> some View {
+        switch seg {
+        case .table(let id, let rows):
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) },
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
+                SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
+            }
+        case .database(let id, let dbId):
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Eliminar base de datos (va al Archivo)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                        onDelete: { remove(id); model.setArchived(dbId, true) },
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
+                InlineDatabase(dbId: dbId, onRemove: { remove(id) })
+            }
+        case .code(let id, let lang, let text):
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Eliminar bloque de código", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) },
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
+                CodeBlock(lang: lang, text: text, editable: !locked) { newLang, newText in
+                    update(id, .code(id: id, lang: newLang, text: newText))
+                }
+            }
+        case .pageLink(let id, let pageId):
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Quitar el enlace (la página no se borra)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                        onDelete: { remove(id) },
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box,
+                        onArchive: locked ? nil : {
+                            remove(id)
+                            model.setArchived(String(pageId.split(separator: " ").first ?? ""), true)
+                        }) {
+                PageLinkRow(pageId: pageId)
+                    .environment(\.blockDragId, id.uuidString)
+            }
+        case .widget(let id, let kind):
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Quitar este bloque de la página", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                        onDelete: { remove(id) },
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
+                PageWidget(kind: kind, doc: doc, locked: locked)
+                    .environment(\.blockDragId, id.uuidString)
+            }
+        case .link(let id, let name, let target):
+            // Un enlace no lleva asa: se coge de cualquier parte, y su menú está en el botón derecho.
+            AccessTile(item: ProjectAccess(id: id.uuidString, name: name, target: target), locked: locked, onRemove: { remove(id) },
+                       menu: place == .top
+                           ? [("Meter en un cubo", { wrap(id) }), ("Poner al lado del bloque de arriba", { beside(id) })]
+                           : [(leaveTitle(place), { leave(id) })])
+                .environment(\.blockDragId, id.uuidString)
+                .frame(maxWidth: place == .top ? 150 : .infinity, alignment: .leading)
+                .padding(.leading, place == .top ? 36 : 0)
+        case .text, .row, .box:
+            EmptyView()
+        }
+    }
+
+    /// Lo de dentro de un cubo, en trozos: los enlaces seguidos van juntos en rejilla; lo demás, cada cosa en su línea.
+    private func chunks(_ items: [Segment]) -> [[Segment]] {
+        var out: [[Segment]] = []
+        for item in items {
+            if item.isLink, let last = out.last, last.first?.isLink == true { out[out.count - 1].append(item) } else { out.append([item]) }
+        }
+        return out
+    }
+
+    /// Cualquier bloque: un cubo (con lo que lleva dentro) o un bloque suelto.
+    @ViewBuilder
+    private func chrome(_ seg: Segment, _ place: Place) -> some View {
+        if case .box(let id, let title, let items) = seg {
+        BlockChrome(onAdd: addAction(id, place), deleteTitle: "Deshacer el cubo (lo de dentro se queda en la página)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+                    onDelete: { unbox(id) },
+                    dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place)) {
+            ProjectBlock(key: "cubo-" + doc.id + "-" + title, title: title, note: items.isEmpty ? "" : "\(items.count)",
+                         onRename: locked ? nil : { rename(id, $0) }) {
+                if !locked {
+                    boxMenu(id)
+                    Button { unbox(id) } label: { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                        .help("Quitar el cubo: lo de dentro se queda en la página, en este sitio")
+                }
+            } content: {
+                if items.isEmpty {
+                    Text("Cubo vacío. Añade cosas con «Añadir» o arrastra bloques aquí dentro.").font(.callout).foregroundStyle(.tertiary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(chunks(items), id: \.first?.id) { chunk in
+                            if chunk.first?.isLink == true {
+                                AdaptiveGrid(minimum: 110, spacing: 8) {
+                                    ForEach(chunk) { item in placed(item.id, leaf(item, .box)) }
+                                }
+                            } else {
+                                ForEach(chunk) { item in
+                                    placed(item.id, leaf(item, .box)).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .environment(\.blockDragId, id.uuidString)
+        }
+        } else {
+            leaf(seg, place)
+        }
+    }
+
+    /// «Añadir» de un cubo: crear algo dentro o meter una subpágina que ya existe.
+    private func boxMenu(_ id: UUID) -> some View {
+        Menu {
+            Button("Página nueva") { addToBox(id, .page) }
+            Button("Tablero") { addToBox(id, .board) }
+            Button("Base de datos") { addToBox(id, .database) }
+            Button("Cuentas") { addToBox(id, .budget) }
+            Button("Pizarra") { addToBox(id, .whiteboard) }
+            Button("Tabla") { addToBox(id, .table) }
+            Divider()
+            Button("Carpeta o archivo…") { addToBox(id, .folder) }
+            Button("Programa…") { addToBox(id, .app) }
+            Button("Enlace web…") { addToBox(id, .web) }
+            Divider()
+            Button("Editado hace poco") { addToBox(id, .recent) }
+            let kids = doc.children.filter { !$0.archived }
+            if !kids.isEmpty {
+                Divider()
+                Menu("Meter una subpágina") {
+                    ForEach(kids) { kid in Button(kid.displayTitle) { addExisting(kid, to: id) } }
+                }
+            }
+        } label: { Label("Añadir", systemImage: "plus") }
+        .menuStyle(.borderlessButton).fixedSize()
+    }
+
+    /// Lo que cada bloque necesita para dejarse llevar: dónde está, la marca de destino y seguir al puntero.
+    private func placed<V: View>(_ id: UUID, _ view: V) -> some View {
+        view
+            .background(GeometryReader { geo in
+                Color.clear.preference(key: BlockFrames.self, value: [id: geo.frame(in: .named(Self.space))])
+            })
+            .overlay { dropMark(id) }
+            .opacity(dragId == id ? 0.35 : 1)
+    }
+
+    /// La marca verde que dice dónde caería lo que se lleva en la mano: una raya en un borde, o el cubo entero.
+    @ViewBuilder
+    private func dropMark(_ id: UUID) -> some View {
+        if dragId != nil, target == id {
+            if zone == .inside {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.green, lineWidth: 2.5).allowsHitTesting(false)
+            } else {
+                let side = zone == .left || zone == .right
+                let edge: Alignment = zone == .left ? .leading : zone == .right ? .trailing : zone == .above ? .top : .bottom
+                // Un velo verde en la mitad donde caerá, y la raya en su borde: se ve de un vistazo.
+                GeometryReader { geo in
+                    RoundedRectangle(cornerRadius: 8).fill(Theme.green.opacity(0.12))
+                        .frame(width: side ? geo.size.width / 2 : nil, height: side ? nil : geo.size.height / 2)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
+                }
+                .allowsHitTesting(false)
+                RoundedRectangle(cornerRadius: 3).fill(Theme.green)
+                    .frame(width: side ? 5 : nil, height: side ? nil : 5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
+                    .offset(x: zone == .left ? -5 : zone == .right ? 5 : 0, y: zone == .above ? -5 : zone == .below ? 5 : 0)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(segments) { seg in
@@ -194,47 +484,458 @@ struct PageBlocks: View {
                         compactWhenEmpty: segments.count > 1 && segments.first?.id == id,
                         // Un hueco vacío entre dos bloques se quita borrando. El primero y el último se quedan:
                         // son el sitio para escribir antes y después.
-                        onDeleteEmpty: (segments.first?.id == id || segments.last?.id == id) ? nil : { remove(id) }
+                        onDeleteEmpty: (segments.first?.id == id || segments.last?.id == id) ? nil : { remove(id) },
+                        onDropFiles: { urls in linkFiles(urls, after: id) }
                     )
                     .frame(maxWidth: column + MarkdownTextView.gutter * 2, alignment: .leading)
                     .id(id)
-                case .table(let id, let rows):
-                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
-                        SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
-                    }
-                    .padding(.vertical, 6)
-                    .padding(.leading, MarkdownTextView.gutter - 40 - TableGridView.marginX)
-                    .disabled(locked)
-                case .database(let id, let dbId):
-                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Eliminar base de datos (va al Archivo)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
-                                onDelete: { remove(id); model.setArchived(dbId, true) }) {
-                        InlineDatabase(dbId: dbId, onRemove: { remove(id) })
-                    }
-                    .padding(.vertical, 8)
-                    .padding(.leading, MarkdownTextView.gutter - 40)
-                    .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
-                    .disabled(locked)
-                case .code(let id, let lang, let text):
-                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Eliminar bloque de código", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) }) {
-                        CodeBlock(lang: lang, text: text, editable: !locked) { newLang, newText in
-                            update(id, .code(id: id, lang: newLang, text: newText))
+                case .table(let id, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.vertical, 6)
+                        .padding(.leading, MarkdownTextView.gutter - 40 - TableGridView.marginX)
+                        .disabled(locked)
+                case .database(let id, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.vertical, 8)
+                        .padding(.leading, MarkdownTextView.gutter - 40)
+                        .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+                        .disabled(locked)
+                case .code(let id, _, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.vertical, 6)
+                        .padding(.leading, MarkdownTextView.gutter - 40)
+                        .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+                case .pageLink(let id, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.leading, MarkdownTextView.gutter - 40)
+                        .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+                case .link(let id, _, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.leading, MarkdownTextView.gutter - 40)
+                        .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+                case .widget(let id, _), .box(let id, _, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.vertical, 5)
+                        .padding(.leading, MarkdownTextView.gutter - 40)
+                        .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+                case .row(_, let items):
+                    // Varios bloques en la misma fila, a partes iguales: cada uno tiene su sitio y no se pisan.
+                    HStack(alignment: .top, spacing: 6) {
+                        ForEach(items) { item in
+                            placed(item.id, chrome(item, .row))
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     }
-                    .padding(.vertical, 6)
-                    .padding(.leading, MarkdownTextView.gutter - 40)
-                    .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
-                case .pageLink(let id, let pageId):
-                    BlockChrome(onAdd: { addLine(after: id) }, deleteTitle: "Quitar el enlace (la página no se borra)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
-                                onDelete: { remove(id) }) {
-                        PageLinkRow(pageId: pageId)
-                    }
+                    .padding(.vertical, 5)
                     .padding(.leading, MarkdownTextView.gutter - 40)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
                 }
             }
         }
+        // Carpetas, archivos o programas arrastrados desde el Finder se quedan como enlaces: dentro del cubo
+        // sobre el que caigan, o junto al bloque más cercano.
+        .dropDestination(for: URL.self) { urls, location in
+            let files = urls.filter(\.isFileURL)
+            guard !locked, !files.isEmpty else { return false }
+            linkFiles(files, at: location)
+            return true
+        }
+        .overlay(alignment: .topLeading) { BlockGhostView() }
+        .coordinateSpace(name: Self.space)
+        .onPreferenceChange(BlockFrames.self) { frames = $0 }
+        .environment(\.blockDrag, locked ? nil : BlockDrag(changed: dragChanged, ended: dragEnded))
         .onAppear { reload() }
         .onChange(of: doc.reloadToken) { reload() }
+    }
+
+    // MARK: Arrastrar
+
+    /// Busca un bloque esté donde esté: suelto, en una fila o en un cubo.
+    private static func find(_ id: UUID, in list: [Segment]) -> Segment? {
+        for seg in list {
+            if seg.id == id { return seg }
+            switch seg {
+            case .row(_, let items), .box(_, _, let items):
+                if let got = find(id, in: items) { return got }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    /// Cómo se llama lo que se arrastra, para la etiqueta que sigue al puntero.
+    private func ghostLabel(_ seg: Segment) -> (String, String) {
+        switch seg {
+        case .box(_, let title, let items): return ("\(title) · \(items.count)", "shippingbox")
+        case .link(_, let name, _): return (name, "link")
+        case .pageLink(_, let ref): return (model.byId[String(ref.split(separator: " ").first ?? "")]?.displayTitle ?? "Página", "doc")
+        case .database(_, let dbId): return (model.byId[dbId]?.displayTitle ?? "Base de datos", "tablecells")
+        case .table: return ("Tabla", "tablecells")
+        case .code: return ("Código", "chevron.left.forwardslash.chevron.right")
+        case .widget: return ("Editado hace poco", "clock")
+        default: return ("Bloque", "square.on.square")
+        }
+    }
+
+    private func dragChanged(_ key: String, _ value: DragGesture.Value) {
+        guard let id = UUID(uuidString: key), let moving = Self.find(id, in: segments) else { return }
+        let ghost = BlockGhost.shared
+        if dragId != id {
+            dragId = id
+            (ghost.label, ghost.symbol) = ghostLabel(moving)
+            Journal.log("Página: empieza a arrastrar «\(ghost.label)»")
+        }
+        let point = value.location
+        ghost.point = point
+        // Lo que lleva dentro el propio cubo que se arrastra no cuenta como destino.
+        var own: Set<UUID> = [id]
+        if case .box(_, _, let items) = moving { own.formUnion(items.map(\.id)) }
+        var now: Zone
+        var hitKey: UUID
+        // Lo que está dentro de algún cubo.
+        var inner: Set<UUID> = []
+        func collect(_ list: [Segment]) {
+            for seg in list {
+                if case .box(_, _, let items) = seg { inner.formUnion(items.map(\.id)) }
+                if case .row(_, let items) = seg { collect(items) }
+            }
+        }
+        collect(segments)
+        // Dentro de un cubo las cosas van en lista (los enlaces, en rejilla): respecto a una de ellas solo hay
+        // «antes» o «después», según a qué mitad apunte el puntero.
+        func beside(_ item: Segment, _ r: CGRect) -> Zone {
+            item.isLink ? (point.x < r.midX ? .left : .right) : (point.y < r.midY ? .above : .below)
+        }
+        // De todo lo que hay bajo el puntero, lo más pequeño: lo de dentro de un cubo antes que el cubo.
+        // Si lo que se lleva es un cubo, lo de dentro de los demás no cuenta: un cubo no entra en otro, y así
+        // la marca de destino sale siempre en el cubo entero, no en algo de su interior.
+        let hits = frames.filter { !own.contains($0.key) && $0.value.contains(point) && !(moving.isBox && inner.contains($0.key)) }
+        if let hit = hits.min(by: { $0.value.width * $0.value.height < $1.value.width * $1.value.height }) {
+            let r = hit.value
+            let fx = (point.x - r.minX) / max(1, r.width)
+            let fy = (point.y - r.minY) / max(1, r.height)
+            let found = Self.find(hit.key, in: segments)
+            hitKey = hit.key
+            if moving.isPlain, inner.contains(hit.key), let found {
+                now = beside(found, r)
+            } else if moving.isPlain, case .box(_, _, let items)? = found {
+                // Un bloque sobre un cubo: pegado a un borde, al lado del cubo; por dentro, dentro.
+                now = fx < 0.08 ? .left : (fx > 0.92 ? .right : (point.y - r.minY < 8 ? .above : (r.maxY - point.y < 8 ? .below : .inside)))
+                if now == .inside {
+                    // …y dentro, en el sitio al que se apunta: junto a lo que quede más cerca del puntero
+                    // (aunque el puntero esté en un hueco entre dos cosas, en la cabecera o en el margen).
+                    let others = items.filter { !own.contains($0.id) }.compactMap { item in frames[item.id].map { (item, $0) } }
+                    func far(_ r: CGRect) -> CGFloat {
+                        let dx = max(r.minX - point.x, 0, point.x - r.maxX), dy = max(r.minY - point.y, 0, point.y - r.maxY)
+                        return dx * dx + dy * dy
+                    }
+                    if let near = others.min(by: { far($0.1) < far($1.1) }) {
+                        hitKey = near.0.id
+                        now = beside(near.0, near.1)
+                    }
+                }
+            } else if moving.isBox, found?.isBox == true {
+                // Un cubo sobre otro: la franja de arriba y la de abajo lo ponen encima o debajo; el resto, al lado
+                // (la mitad izquierda o la derecha). Así ponerlos juntos, que es lo más habitual, no pide puntería.
+                let edge = min(26, r.height * 0.28)
+                now = point.y - r.minY < edge ? .above : (r.maxY - point.y < edge ? .below : (fx < 0.5 ? .left : .right))
+            } else {
+                // Entre bloques sueltos lo normal es cambiar el orden: encima o debajo. «Al lado» solo si se
+                // apunta de verdad a un borde (una franja corta, no una quinta parte de un bloque ancho).
+                let band = min(56, r.width * 0.2)
+                now = point.x - r.minX < band ? .left : (r.maxX - point.x < band ? .right : (fy < 0.5 ? .above : .below))
+            }
+        } else {
+            // En un hueco (texto, márgenes): va encima o debajo del bloque suelto más cercano. Así siempre hay destino
+            // y las cosas se pueden sacar de un cubo soltándolas fuera.
+            func gap(_ r: CGRect) -> CGFloat { point.y < r.minY ? r.minY - point.y : (point.y > r.maxY ? point.y - r.maxY : 0) }
+            guard let near = frames.filter({ !own.contains($0.key) && !inner.contains($0.key) }).min(by: { gap($0.value) < gap($1.value) }) else {
+                if target != nil { target = nil }
+                return
+            }
+            hitKey = near.key
+            now = point.y < near.value.midY ? .above : .below
+        }
+        if target != hitKey || zone != now { target = hitKey; zone = now }
+    }
+
+    private enum Dropped { case placed, around, no }
+
+    /// Coloca `moved` respecto a `target`. «around» quiere decir que hay que ponerlo antes o después del contenedor.
+    private static func drop(_ moved: Segment, on target: UUID, _ zone: Zone, in list: inout [Segment], _ place: Place) -> Dropped {
+        for i in list.indices {
+            if list[i].id == target {
+                switch zone {
+                case .inside:
+                    guard case .box(let bid, let title, let items) = list[i], moved.isPlain else { return .no }
+                    list[i] = .box(id: bid, title: title, items + [moved])
+                    return .placed
+                case .left, .right:
+                    switch place {
+                    case .top:
+                        list[i] = .row(id: UUID(), zone == .left ? [moved, list[i]] : [list[i], moved])
+                    case .row:
+                        guard list.count < 3 else { return .no }
+                        list.insert(moved, at: zone == .left ? i : i + 1)
+                    case .box:
+                        // Dentro de un cubo las cosas van una debajo de otra.
+                        guard moved.isPlain else { return .around }
+                        list.insert(moved, at: zone == .left ? i : i + 1)
+                    }
+                    return .placed
+                case .above, .below:
+                    switch place {
+                    case .top:
+                        list.insert(moved, at: zone == .above ? i : i + 1)
+                        return .placed
+                    case .row:
+                        return .around
+                    case .box:
+                        guard moved.isPlain else { return .around }
+                        list.insert(moved, at: zone == .above ? i : i + 1)
+                        return .placed
+                    }
+                }
+            }
+            var result = Dropped.no
+            switch list[i] {
+            case .row(let rid, var items):
+                result = drop(moved, on: target, zone, in: &items, .row)
+                if result == .placed { list[i] = .row(id: rid, items) }
+            case .box(let bid, let title, var items):
+                result = drop(moved, on: target, zone, in: &items, .box)
+                if result == .placed { list[i] = .box(id: bid, title: title, items) }
+            default:
+                continue
+            }
+            if result == .placed { return .placed }
+            if result == .around {
+                // Solo arriba del todo hay sitio «antes o después»; más adentro se sigue subiendo.
+                guard place == .top else { return .around }
+                list.insert(moved, at: zone == .above || zone == .left ? i : i + 1)
+                return .placed
+            }
+        }
+        return .no
+    }
+
+    private func dragEnded(_ key: String) {
+        defer {
+            BlockGhost.shared.point = nil
+            withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
+        }
+        guard let id = UUID(uuidString: key), let target, target != id else {
+            Journal.log("Página: suelta lo que arrastraba sin destino (no estaba sobre otro bloque)")
+            return
+        }
+        var list = segments
+        guard let moved = Self.take(id, from: &list) else { return }
+        // Al sacar el bloque su fila puede haberse deshecho: el destino se busca ya sobre la lista limpia.
+        list = Self.tidy(list)
+        guard Self.drop(moved, on: target, zone, in: &list, .top) == .placed else {
+            Journal.log("Página: ahí no cabe (una fila admite tres como mucho, y un cubo no va dentro de otro)")
+            return
+        }
+        let how = zone == .inside ? "dentro de" : zone == .left ? "a la izquierda de" : zone == .right ? "a la derecha de" : zone == .above ? "encima de" : "debajo de"
+        let over = Self.find(target, in: segments).map { ghostLabel($0).0 } ?? "?"
+        Journal.log("Página: deja «\(ghostLabel(moved).0)» \(how) «\(over)»")
+        withAnimation(.snappy(duration: 0.22)) { segments = Segments.normalized(Self.tidy(list)) }
+        commit()
+    }
+
+    /// Saca un bloque de donde esté (suelto, en una fila o en un cubo) y lo devuelve.
+    private static func take(_ id: UUID, from list: inout [Segment]) -> Segment? {
+        for i in list.indices {
+            if list[i].id == id { return list.remove(at: i) }
+            switch list[i] {
+            case .row(let rid, var items):
+                if let got = take(id, from: &items) { list[i] = .row(id: rid, items); return got }
+            case .box(let bid, let title, var items):
+                if let got = take(id, from: &items) { list[i] = .box(id: bid, title: title, items); return got }
+            default:
+                break
+            }
+        }
+        return nil
+    }
+
+    /// Cambia un bloque por otros, esté donde esté. Devuelve si lo encontró.
+    @discardableResult
+    private static func swap(_ id: UUID, in list: inout [Segment], _ change: (Segment) -> [Segment]) -> Bool {
+        for i in list.indices {
+            if list[i].id == id {
+                list.replaceSubrange(i...i, with: change(list[i]))
+                return true
+            }
+            switch list[i] {
+            case .row(let rid, var items):
+                if swap(id, in: &items, change) { list[i] = .row(id: rid, items); return true }
+            case .box(let bid, let title, var items):
+                if swap(id, in: &items, change) { list[i] = .box(id: bid, title: title, items); return true }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    /// Una fila que se queda con un solo bloque deja de ser fila; vacía, desaparece.
+    private static func tidy(_ list: [Segment]) -> [Segment] {
+        var out: [Segment] = []
+        for seg in list {
+            if case .row(_, let items) = seg, items.count < 2 { out.append(contentsOf: items) } else { out.append(seg) }
+        }
+        return out
+    }
+
+    private func apply(_ list: [Segment]) {
+        withAnimation(.snappy(duration: 0.22)) { segments = Segments.normalized(Self.tidy(list)) }
+        commit()
+    }
+
+    // MARK: Soltar cosas del Finder
+
+    private func links(for urls: [URL]) -> [Segment] {
+        Journal.log("Página: se sueltan del Finder " + urls.map { "«\($0.lastPathComponent)»" }.joined(separator: ", "))
+        return urls.map { .link(id: UUID(), name: $0.deletingPathExtension().lastPathComponent, target: $0.path) }
+    }
+
+    /// Soltadas sobre un trozo de texto: los enlaces van justo debajo de él.
+    private func linkFiles(_ urls: [URL], after textId: UUID) {
+        guard let i = segments.firstIndex(where: { $0.id == textId }) else { return }
+        var list = segments
+        list.insert(contentsOf: links(for: urls), at: i + 1)
+        apply(list)
+    }
+
+    /// Soltadas sobre un bloque: dentro del cubo si es un cubo; si no, debajo del bloque más cercano.
+    private func linkFiles(_ urls: [URL], at point: CGPoint) {
+        let made = links(for: urls)
+        var list = segments
+        let hits = frames.filter { $0.value.contains(point) }
+        if let box = hits.first(where: { Self.find($0.key, in: segments)?.isBox == true }) {
+            Self.swap(box.key, in: &list) { seg in
+                if case .box(let bid, let title, let items) = seg { return [.box(id: bid, title: title, items + made)] }
+                return [seg]
+            }
+        } else {
+            let top = Set(segments.map(\.id))
+            func gap(_ r: CGRect) -> CGFloat { point.y < r.minY ? r.minY - point.y : (point.y > r.maxY ? point.y - r.maxY : 0) }
+            if let near = frames.filter({ top.contains($0.key) }).min(by: { gap($0.value) < gap($1.value) }),
+               let i = list.firstIndex(where: { $0.id == near.key }) {
+                list.insert(contentsOf: made, at: point.y < near.value.midY ? i : i + 1)
+            } else {
+                list.append(contentsOf: made)
+            }
+        }
+        apply(list)
+    }
+
+    /// Menú «Poner al lado del bloque de arriba»: lo mismo que arrastrarlo a su derecha.
+    private func beside(_ id: UUID) {
+        guard let i = segments.firstIndex(where: { $0.id == id }) else { return }
+        var j = i - 1
+        // El texto vacío que haya en medio no cuenta.
+        while j >= 0, case .text(_, let t) = segments[j], t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { j -= 1 }
+        guard j >= 0, !segments[j].isText else {
+            Journal.log("Página: «poner al lado» sin bloque encima (lo de arriba es texto)")
+            return
+        }
+        var list = segments
+        let moved = list[i]
+        if case .row(let rid, let items) = list[j] {
+            guard items.count < 3 else { return }
+            list[j] = .row(id: rid, items + [moved])
+        } else {
+            list[j] = .row(id: UUID(), [list[j], moved])
+        }
+        list.removeSubrange((j + 1)...i)
+        Journal.log("Página: pone un bloque al lado del de arriba")
+        apply(list)
+    }
+
+    /// Saca un bloque de su fila o de su cubo y lo deja justo debajo.
+    private func leave(_ id: UUID) {
+        guard let r = segments.firstIndex(where: { $0.id != id && Self.find(id, in: [$0]) != nil }) else { return }
+        var list = segments
+        guard let moved = Self.take(id, from: &list) else { return }
+        list.insert(moved, at: r + 1)
+        Journal.log("Página: saca un bloque de su fila o de su cubo")
+        apply(list)
+    }
+
+    /// Menú «Meter en un cubo»: envuelve el bloque en un cubo nuevo, en el mismo sitio.
+    private func wrap(_ id: UUID) {
+        var list = segments
+        guard Self.swap(id, in: &list, { [.box(id: UUID(), title: "Cubo", [$0])] }) else { return }
+        Journal.log("Página: mete un bloque en un cubo nuevo")
+        apply(list)
+    }
+
+    /// Deshace un cubo: lo que tenía dentro se queda en la página, en su sitio.
+    private func unbox(_ id: UUID) {
+        var list = segments
+        // Si el cubo está en una fila, lo de dentro sale debajo de la fila (en una fila no caben todos).
+        if let r = list.firstIndex(where: { if case .row(_, let items) = $0 { return items.contains { $0.id == id } }; return false }),
+           case .box(_, _, let items)? = Self.take(id, from: &list) {
+            list.insert(contentsOf: items, at: min(r + 1, list.count))
+        } else {
+            Self.swap(id, in: &list) { seg in
+                if case .box(_, _, let items) = seg { return items }
+                return [seg]
+            }
+        }
+        Journal.log("Página: deshace un cubo")
+        apply(list)
+    }
+
+    private func rename(_ id: UUID, _ title: String) {
+        var list = segments
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        Self.swap(id, in: &list) { seg in
+            if case .box(let bid, _, let items) = seg { return [.box(id: bid, title: clean.isEmpty ? "Cubo" : clean, items)] }
+            return [seg]
+        }
+        segments = list
+        commit()
+    }
+
+    private func addToBox(_ id: UUID, _ kind: EmbedKind) {
+        let blocks = makeBlocks(kind)
+        guard !blocks.isEmpty else { return }
+        var list = segments
+        Self.swap(id, in: &list) { seg in
+            if case .box(let bid, let title, let items) = seg { return [.box(id: bid, title: title, items + blocks)] }
+            return [seg]
+        }
+        Journal.log("Página: añade algo dentro de un cubo")
+        apply(list)
+        model.refresh()
+    }
+
+    /// Mete en un cubo una subpágina que ya existe: si ya estaba puesta en la página, se mueve; si no, se pone.
+    private func addExisting(_ page: PageMeta, to id: UUID) {
+        var list = segments
+        func placedId(_ segs: [Segment]) -> UUID? {
+            for seg in segs {
+                switch seg {
+                case .pageLink(let sid, let pid) where pid.split(separator: " ").first.map(String.init) == page.id: return sid
+                case .database(let sid, let dbId) where dbId == page.id: return sid
+                case .row(_, let items), .box(_, _, let items):
+                    if let got = placedId(items) { return got }
+                default: break
+                }
+            }
+            return nil
+        }
+        var block: Segment = page.isDatabase ? .database(id: UUID(), page.id) : .pageLink(id: UUID(), page.id)
+        if let old = placedId(list), let taken = Self.take(old, from: &list) { block = taken }
+        Self.swap(id, in: &list) { seg in
+            if case .box(let bid, let title, let items) = seg { return [.box(id: bid, title: title, items + [block])] }
+            return [seg]
+        }
+        Journal.log("Página: mete «\(page.displayTitle)» en un cubo")
+        apply(list)
     }
 
     private func reload() {
@@ -248,8 +949,10 @@ struct PageBlocks: View {
     }
 
     private func update(_ id: UUID, _ new: Segment) {
-        guard let i = segments.firstIndex(where: { $0.id == id }), segments[i] != new else { return }
-        segments[i] = new
+        guard let old = Self.find(id, in: segments), old != new else { return }
+        var list = segments
+        Self.swap(id, in: &list) { _ in [new] }
+        segments = list
         commit()
     }
 
@@ -266,8 +969,9 @@ struct PageBlocks: View {
     }
 
     private func remove(_ id: UUID) {
-        segments.removeAll { $0.id == id }
-        segments = Segments.normalized(segments)
+        var list = segments
+        _ = Self.take(id, from: &list)
+        segments = Segments.normalized(Self.tidy(list))
         commit()
     }
 
@@ -317,37 +1021,186 @@ struct PageBlocks: View {
         commit()
     }
 
+    /// Los bloques que se han pedido. Casi siempre es uno; al elegir carpetas o programas pueden ser varios.
+    private func makeBlocks(_ kind: EmbedKind) -> [Segment] {
+        switch kind {
+        case .folder, .app:
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = true
+            panel.prompt = "Enlazar"
+            if kind == .app {
+                panel.directoryURL = URL(fileURLWithPath: "/Applications")
+                panel.allowedContentTypes = [.application]
+                panel.canChooseDirectories = false
+                panel.message = "Elige los programas que quieres tener a mano en esta página."
+            } else {
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = true
+                panel.message = "Elige carpetas o archivos. Se enlazan, no se copian."
+            }
+            guard panel.runModal() == .OK else { return [] }
+            Journal.log("Página: enlaza " + panel.urls.map { "«\($0.lastPathComponent)»" }.joined(separator: ", "))
+            return panel.urls.map { .link(id: UUID(), name: $0.deletingPathExtension().lastPathComponent, target: $0.path) }
+        case .web:
+            let alert = NSAlert()
+            alert.messageText = "Enlace web"
+            alert.informativeText = "Escribe la dirección. Si quieres, ponle un nombre delante, separado por una coma: «GitHub, github.com/usuario»."
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+            field.placeholderString = "zerolore.com"
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Añadir")
+            alert.addButton(withTitle: "Cancelar")
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return [] }
+            let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
+            var name = "", address = typed
+            if let comma = typed.lastIndex(of: ","), typed[typed.index(after: comma)...].contains(".") {
+                name = String(typed[..<comma]).trimmingCharacters(in: .whitespaces)
+                address = String(typed[typed.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+            }
+            guard let url = LinkStore.normalized(address) else { return [] }
+            Journal.log("Página: enlaza la web «\(url.absoluteString)»")
+            return [.link(id: UUID(), name: name.isEmpty ? LinkStore.shortHost(url.absoluteString) : name, target: url.absoluteString)]
+        default:
+            return makeBlock(kind).map { [$0] } ?? []
+        }
+    }
+
+    /// Crea el bloque que se ha pedido (y la página o base de datos que lleve detrás).
+    private func makeBlock(_ kind: EmbedKind) -> Segment? {
+        switch kind {
+        case .folder, .app, .web:
+            return nil
+        case .table:
+            return .table(id: UUID(), [["Columna 1", "Columna 2", "Columna 3"], ["", "", ""], ["", "", ""]])
+        case .database:
+            guard let store = model.store, let db = try? store.create(title: "Base de datos", parent: doc.id, database: true) else { return nil }
+            return .database(id: UUID(), db.meta.id)
+        case .budget:
+            guard let store = model.store,
+                  let db = try? store.create(title: "Cuentas", parent: doc.id, database: true, icon: "💶", schema: budgetSchema(), view: budgetView) else { return nil }
+            return .database(id: UUID(), db.meta.id)
+        case .board:
+            guard let store = model.store,
+                  let db = try? store.create(title: "Tablero", parent: doc.id, database: true, icon: "✅", schema: tasksSchema(), view: tasksView) else { return nil }
+            return .database(id: UUID(), db.meta.id)
+        case .whiteboard:
+            guard let store = model.store, let made = try? store.create(title: "Pizarra", parent: doc.id, icon: "🎨"),
+                  let page = try? store.update(made.meta.id, { $0.meta.type = "pizarra"; $0.meta.wide = true }) else { return nil }
+            return .pageLink(id: UUID(), page.meta.id)
+        case .page:
+            guard let store = model.store, let page = try? store.create(parent: doc.id) else { return nil }
+            return .pageLink(id: UUID(), page.meta.id)
+        case .recent:
+            return .widget(id: UUID(), "recientes")
+        case .box:
+            return .box(id: UUID(), title: "Cubo", [])
+        case .code:
+            return .code(id: UUID(), lang: "", text: "")
+        }
+    }
+
     private func insert(_ kind: EmbedKind, in textId: UUID, at location: Int) {
         guard let i = segments.firstIndex(where: { $0.id == textId }), case .text(_, let t) = segments[i] else { return }
         let ns = t as NSString
         let loc = min(max(0, location), ns.length)
         let before = ns.substring(to: loc).trimmingCharacters(in: .newlines)
         let after = ns.substring(from: loc).trimmingCharacters(in: .newlines)
-        let block: Segment
-        switch kind {
-        case .table:
-            block = .table(id: UUID(), [["Columna 1", "Columna 2", "Columna 3"], ["", "", ""], ["", "", ""]])
-        case .database:
-            guard let store = model.store,
-                  let db = try? store.create(title: "Base de datos", parent: doc.id, database: true) else { return }
-            block = .database(id: UUID(), db.meta.id)
-        case .budget:
-            guard let store = model.store,
-                  let db = try? store.create(title: "Cuentas", parent: doc.id, database: true, icon: "💶", schema: budgetSchema(), view: budgetView) else { return }
-            block = .database(id: UUID(), db.meta.id)
-        case .page:
-            guard let store = model.store, let page = try? store.create(parent: doc.id) else { return }
-            block = .pageLink(id: UUID(), page.meta.id)
-        case .code:
-            block = .code(id: UUID(), lang: "", text: "")
-        }
-        var pieces: [Segment] = [block]
+        let made = makeBlocks(kind)
+        guard !made.isEmpty else { return }
+        var pieces: [Segment] = made
         if !before.isEmpty { pieces.insert(.text(id: UUID(), before), at: 0) }
         if !after.isEmpty { pieces.append(.text(id: UUID(), after)) }
         segments.replaceSubrange(i...i, with: pieces)
         segments = Segments.normalized(segments)
         commit()
         model.refresh()
+    }
+}
+
+/// Un menú que se abre donde está el ratón, para los sitios donde un botón de menú estorbaría (las asas).
+final class PopMenu: NSObject {
+    struct Item {
+        let title: String
+        let symbol: String
+        let action: () -> Void
+    }
+    private static var current: PopMenu?
+    private var actions: [() -> Void] = []
+
+    /// `nil` es una raya separadora.
+    static func show(_ items: [Item?]) {
+        let holder = PopMenu()
+        let menu = NSMenu()
+        for item in items {
+            guard let item else { menu.addItem(.separator()); continue }
+            let entry = NSMenuItem(title: item.title, action: #selector(pick(_:)), keyEquivalent: "")
+            entry.target = holder
+            entry.tag = holder.actions.count
+            entry.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+            holder.actions.append(item.action)
+            menu.addItem(entry)
+        }
+        current = holder
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc private func pick(_ sender: NSMenuItem) {
+        guard actions.indices.contains(sender.tag) else { return }
+        actions[sender.tag]()
+    }
+}
+
+/// Lo que se lleva en la mano al arrastrar: una etiqueta que sigue al puntero. Va aparte para que mover el ratón
+/// solo repinte la etiqueta, no la página entera.
+final class BlockGhost: ObservableObject {
+    static let shared = BlockGhost()
+    @Published var point: CGPoint?
+    var label = ""
+    var symbol = "square.on.square"
+}
+
+struct BlockGhostView: View {
+    @ObservedObject private var ghost = BlockGhost.shared
+
+    var body: some View {
+        if let p = ghost.point {
+            Label(ghost.label, systemImage: ghost.symbol)
+                .font(.callout.weight(.medium)).lineLimit(1)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Capsule().fill(.regularMaterial))
+                .overlay(Capsule().strokeBorder(Theme.green.opacity(0.7), lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .fixedSize()
+                .offset(x: p.x + 12, y: p.y + 10)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// Dónde está cada bloque que se puede arrastrar, para saber sobre cuál se suelta otro.
+struct BlockFrames: PreferenceKey {
+    static var defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) { value.merge(nextValue()) { $1 } }
+}
+
+/// Lo que un bloque necesita para dejarse arrastrar.
+struct BlockDrag {
+    let changed: (String, DragGesture.Value) -> Void
+    let ended: (String) -> Void
+}
+
+private struct BlockDragKey: EnvironmentKey { static let defaultValue: BlockDrag? = nil }
+private struct BlockDragIdKey: EnvironmentKey { static let defaultValue: String? = nil }
+extension EnvironmentValues {
+    var blockDrag: BlockDrag? {
+        get { self[BlockDragKey.self] }
+        set { self[BlockDragKey.self] = newValue }
+    }
+    /// El identificador con el que se arrastra el bloque que contiene esta vista.
+    var blockDragId: String? {
+        get { self[BlockDragIdKey.self] }
+        set { self[BlockDragIdKey.self] = newValue }
     }
 }
 
@@ -360,10 +1213,60 @@ struct BlockChrome<Content: View>: View {
     let onUp: () -> Void
     let onDown: () -> Void
     let onDelete: () -> Void
+    /// Con qué nombre se arrastra este bloque (su identificador).
+    var dragId: String? = nil
+    /// «Poner al lado del bloque de arriba».
+    var onBeside: (() -> Void)? = nil
+    /// Dentro de una fila: «Sacar de la fila» (y entonces no hay subir/bajar).
+    var onLeaveRow: (() -> Void)? = nil
+    var leaveTitle = "Sacar de la fila"
+    /// «Meter en un cubo».
+    var onWrap: (() -> Void)? = nil
+    /// Sin «+» ni asa (dentro de un cubo): el menú sale con el botón derecho.
+    var bare = false
+    /// Además de quitar el bloque de la página, eliminar lo que enlaza (una subpágina): va al Archivo.
+    var onArchive: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @State private var hover = false
+    @Environment(\.blockDrag) private var drag
+
+    private func showMenu() {
+        var items: [PopMenu.Item?] = []
+        if let onLeaveRow {
+            items.append(.init(title: leaveTitle, symbol: "rectangle.split.2x1.slash", action: onLeaveRow))
+        } else {
+            items.append(.init(title: "Subir", symbol: "arrow.up", action: onUp))
+            items.append(.init(title: "Bajar", symbol: "arrow.down", action: onDown))
+            if let onBeside { items.append(.init(title: "Poner al lado del bloque de arriba", symbol: "rectangle.split.2x1", action: onBeside)) }
+        }
+        if let onWrap { items.append(.init(title: "Meter en un cubo", symbol: "shippingbox", action: onWrap)) }
+        items.append(nil)
+        items.append(.init(title: deleteTitle, symbol: onArchive == nil ? "trash" : "minus.circle", action: onDelete))
+        if let onArchive { items.append(.init(title: "Eliminar la página (va al Archivo)", symbol: "trash", action: onArchive)) }
+        PopMenu.show(items)
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        if let onLeaveRow { Button(leaveTitle) { onLeaveRow() } }
+        if let onWrap { Button("Meter en un cubo") { onWrap() } }
+        Divider()
+        Button(deleteTitle, role: onArchive == nil ? .destructive : nil) { onDelete() }
+        if let onArchive { Button("Eliminar la página (va al Archivo)", role: .destructive) { onArchive() } }
+    }
 
     var body: some View {
+        if bare {
+            content()
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.05 : 0)).padding(-3))
+                .onHover { hover = $0 }
+                .contextMenu { menuItems }
+        } else {
+            full
+        }
+    }
+
+    private var full: some View {
         HStack(alignment: .top, spacing: 4) {
             Button { onAdd?() } label: {
                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
@@ -373,21 +1276,16 @@ struct BlockChrome<Content: View>: View {
             .opacity(hover && onAdd != nil ? 1 : 0)
             .allowsHitTesting(onAdd != nil)
             .help("Añadir una línea debajo")
-            Menu {
-                Button { onUp() } label: { Label("Subir", systemImage: "arrow.up") }
-                Button { onDown() } label: { Label("Bajar", systemImage: "arrow.down") }
-                Divider()
-                Button(role: .destructive) { onDelete() } label: { Label(deleteTitle, systemImage: "trash") }
-            } label: {
-                // La zona que se pulsa; la flechita se dibuja debajo, igual que la de las líneas de texto.
-                Image(systemName: "circle.grid.2x3.fill").font(.system(size: 11)).foregroundStyle(.clear)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 20, height: 24)
-            .background(BlockArrow().fill(Theme.green.opacity(0.85)).frame(width: 9, height: 12).allowsHitTesting(false))
-            .opacity(hover ? 1 : 0)
-            .help("Mover o eliminar")
+            // El asa: se arrastra para mover el bloque; pulsada sin mover, enseña su menú.
+            BlockArrow().fill(Theme.green.opacity(0.85)).frame(width: 9, height: 12)
+                .frame(width: 20, height: 24)
+                .contentShape(Rectangle())
+                .opacity(hover ? 1 : 0)
+                .help("Arrastra para mover el bloque. Pulsa para ver su menú")
+                .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(PageBlocks.space))
+                    .onChanged { if let dragId { drag?.changed(dragId, $0) } }
+                    .onEnded { _ in if let dragId { drag?.ended(dragId) } })
+                .onTapGesture { showMenu() }
             content()
         }
         .onHover { hover = $0 }
@@ -413,6 +1311,8 @@ struct PageLinkRow: View {
     let reference: String
     @EnvironmentObject var model: AppModel
     @State private var hover = false
+    @Environment(\.blockDrag) private var drag
+    @Environment(\.blockDragId) private var dragId
 
     init(pageId: String) { reference = pageId }
 
@@ -437,9 +1337,8 @@ struct PageLinkRow: View {
 
     var body: some View {
         let meta = model.byId[pageId]
-        Button {
-            if meta != nil { model.route = .page(pageId) }
-        } label: {
+        // No es un botón: así un clic abre la página y arrastrar la mueve, sin que una cosa dispare la otra.
+        Group {
             HStack(spacing: 8) {
                 if let meta {
                     PageIcon(meta: meta, size: 15)
@@ -458,7 +1357,10 @@ struct PageLinkRow: View {
             .background(RoundedRectangle(cornerRadius: 5).fill(tint.map { $0.opacity(hover ? 0.3 : 0.2) } ?? Color.primary.opacity(hover ? 0.07 : 0)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .onTapGesture { if meta != nil { model.route = .page(pageId) } }
+        .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(PageBlocks.space))
+            .onChanged { if let dragId { drag?.changed(dragId, $0) } }
+            .onEnded { _ in if let dragId { drag?.ended(dragId) } })
         .onHover { hover = $0 }
         .padding(.leading, -6)
     }
@@ -486,8 +1388,40 @@ struct SimpleTable: View {
     static let palette: [(String, String)] = [("gray", "Gris"), ("brown", "Marrón"), ("orange", "Naranja"), ("yellow", "Amarillo"),
                                               ("green", "Verde"), ("blue", "Azul"), ("purple", "Morado"), ("pink", "Rosa"), ("red", "Rojo")]
 
+    private static let widthMark = try! NSRegularExpression(pattern: #"^\{w:(\d{2,4})\} ?"#)
+
+    /// El ancho fijado para una columna: lo lleva la celda de la primera fila, «{w:140} Nombre».
+    static func width(of cell: String) -> CGFloat? {
+        guard let m = widthMark.firstMatch(in: cell, range: NSRange(location: 0, length: (cell as NSString).length)) else { return nil }
+        return Double((cell as NSString).substring(with: m.range(at: 1))).map { CGFloat($0) }
+    }
+
+    /// Los anchos de columna los lleva la primera fila. Si las filas cambian de sitio, se quedan arriba,
+    /// en la fila que ahora sea la primera, y no se van con la que se movió.
+    static func carryWidths(from old: [[String]], to new: [[String]]) -> [[String]] {
+        guard let head = old.first, !new.isEmpty else { return new }
+        let widths = head.map { width(of: $0) }
+        guard widths.contains(where: { $0 != nil }) else { return new }
+        var out = new.map { $0.map(withoutWidth) }
+        for c in 0..<min(widths.count, out[0].count) {
+            if let w = widths[c] { out[0][c] = "{w:\(Int(w))} " + out[0][c] }
+        }
+        return out
+    }
+
+    private static func withoutWidth(_ cell: String) -> String {
+        widthMark.stringByReplacingMatches(in: cell, range: NSRange(location: 0, length: (cell as NSString).length), withTemplate: "")
+    }
+
+    /// Recompone una celda con otro color o texto, conservando el ancho de columna que llevara.
+    static func compose(from old: String, color: String?, text: String) -> String {
+        let mark = width(of: old).map { "{w:\(Int($0))} " } ?? ""
+        return mark + (color.map { "{\($0)} " } ?? "") + text
+    }
+
     /// Una celda puede empezar por «{color}» para llevar color de fondo: "{blue} texto".
-    static func split(_ cell: String) -> (color: String?, text: String) {
+    static func split(_ raw: String) -> (color: String?, text: String) {
+        let cell = withoutWidth(raw)
         guard cell.hasPrefix("{"), let end = cell.firstIndex(of: "}") else { return (nil, cell) }
         let name = String(cell[cell.index(after: cell.startIndex)..<end])
         guard colors.contains(name) else { return (nil, cell) }
@@ -585,13 +1519,19 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     private var editor: NSTextField?
     private var editing: (r: Int, c: Int)?
 
-    private static let padX: CGFloat = 8
-    private static let padY: CGFloat = 7
-    private static let fontSize: CGFloat = 13.5
+    private static let padX: CGFloat = 10
+    private static let padY: CGFloat = 9
+    private static let fontSize: CGFloat = 14
+    /// Renglones holgados dentro de la celda, como en Notion: un texto largo en una columna estrecha se lee bien.
+    private static let cellParagraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4.5
+        return p
+    }()
 
     /// Margen a la izquierda y arriba para las asas de fila y de columna; a la derecha y abajo, para las barras «+».
-    static let marginX: CGFloat = 16
-    private static let marginY: CGFloat = 14
+    static let marginX: CGFloat = 22
+    private static let marginY: CGFloat = 20
     private static let bar: CGFloat = 18
     private var ox: CGFloat { Self.marginX }
     private var oy: CGFloat { Self.marginY }
@@ -602,6 +1542,11 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     /// Fila o columna que se está arrastrando, y la línea donde caería.
     private var dragBand: (isRow: Bool, index: Int)?
     private var dropLine: Int?
+    /// Por dónde va el puntero mientras se arrastra, y a qué distancia del principio de la fila o columna se cogió.
+    private var dragAt: CGFloat = 0
+    private var dragGrab: CGFloat = 0
+    /// El asa sobre la que está el puntero (para resaltarla): fila, columna o ninguna.
+    private var hotHandle: Bool? { didSet { if hotHandle != oldValue { needsDisplay = true } } }
 
     override var isFlipped: Bool { true }
     var contentSize: NSSize { NSSize(width: ox + gridWidth + 1 + Self.bar + 4, height: oy + gridHeight + 1 + Self.bar + 4) }
@@ -609,7 +1554,7 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     /// Texto de una celda con su formato: negrita, cursiva y enlaces ya sin los símbolos de Markdown.
     private static func attributed(_ text: String, header: Bool) -> NSAttributedString {
         let base = NSFont.systemFont(ofSize: fontSize, weight: header ? .medium : .regular)
-        let out = NSMutableAttributedString(string: text, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
+        let out = NSMutableAttributedString(string: text, attributes: [.font: base, .foregroundColor: NSColor.labelColor, .paragraphStyle: cellParagraph])
         func strip(_ rx: NSRegularExpression, group: Int, trait: NSFontTraitMask?) {
             for m in rx.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
                 let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: group)))
@@ -620,6 +1565,15 @@ final class TableGridView: NSView, NSTextFieldDelegate {
                 }
                 out.replaceCharacters(in: m.range, with: inner)
             }
+        }
+        // Texto con color («{{blue|texto}}»), como los resaltados de Notion.
+        for m in MarkdownStyler.inlineColor.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
+            let name = (out.string as NSString).substring(with: m.range(at: 1))
+            let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: 3)))
+            let whole = NSRange(location: 0, length: inner.length)
+            if m.range(at: 2).location != NSNotFound { inner.addAttribute(.backgroundColor, value: MarkdownStyler.washColor(name), range: whole) }
+            else { inner.addAttribute(.foregroundColor, value: MarkdownStyler.inkColor(name), range: whole) }
+            out.replaceCharacters(in: m.range, with: inner)
         }
         strip(MarkdownStyler.link, group: 1, trait: nil)
         strip(MarkdownStyler.bold, group: 2, trait: .boldFontMask)
@@ -646,11 +1600,15 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         for line in texts {
             for (c, t) in line.enumerated() { widths[c] = max(widths[c], min(380, ceil(t.size().width) + Self.padX * 2 + 2)) }
         }
+        // Una columna con el ancho fijado (las tablas traídas de Notion) lo respeta; lo largo salta de línea.
+        if let head = rows.first {
+            for c in 0..<min(cols, head.count) { if let fixed = SimpleTable.width(of: head[c]) { widths[c] = max(48, min(900, fixed)) } }
+        }
         colX = [0]
         for w in widths { colX.append(colX[colX.count - 1] + w) }
         rowY = [0]
         for line in texts {
-            var h: CGFloat = 34
+            var h: CGFloat = 37
             for (c, t) in line.enumerated() where t.length > 0 {
                 let box = t.boundingRect(with: NSSize(width: widths[c] - Self.padX * 2, height: .greatestFiniteMagnitude),
                                          options: [.usesLineFragmentOrigin, .usesFontLeading])
@@ -714,33 +1672,56 @@ final class TableGridView: NSView, NSTextFieldDelegate {
             plus.lineWidth = 1.4
             plus.stroke()
         }
-        // Fila o columna que se está moviendo, y dónde caerá
+        // Fila o columna que se está moviendo: queda atenuada en su sitio, una copia sigue al puntero
+        // y una línea marca dónde caerá (como en Notion).
         if let band = dragBand {
             let rect = band.isRow ? NSRect(x: ox, y: oy + rowY[band.index], width: width, height: rowY[band.index + 1] - rowY[band.index])
                                   : NSRect(x: ox + colX[band.index], y: oy, width: colX[band.index + 1] - colX[band.index], height: height)
-            Theme.greenNS.withAlphaComponent(0.16).setFill()
+            NSColor.windowBackgroundColor.withAlphaComponent(0.55).setFill()
             rect.fill(using: .sourceOver)
             if let line = dropLine {
                 Theme.greenNS.setFill()
                 if band.isRow, line < rowY.count { NSRect(x: ox, y: oy + rowY[line] - 1, width: width, height: 3).fill() }
                 if !band.isRow, line < colX.count { NSRect(x: ox + colX[line] - 1, y: oy, width: 3, height: height).fill() }
             }
+            var ghost = rect
+            if band.isRow { ghost.origin.y = min(max(oy - 6, dragAt - dragGrab), oy + height - rect.height + 6) }
+            else { ghost.origin.x = min(max(ox - 6, dragAt - dragGrab), ox + width - rect.width + 6) }
+            let shape = NSBezierPath(roundedRect: ghost, xRadius: 5, yRadius: 5)
+            Theme.greenNS.withAlphaComponent(0.2).setFill()
+            shape.fill()
+            Theme.greenNS.withAlphaComponent(0.9).setStroke()
+            shape.lineWidth = 1.5
+            shape.stroke()
         }
         // Asas de la fila y la columna bajo el ratón: clic para el menú, arrastrar para mover.
         if let h = hover, h.r < rowY.count - 1, h.c < colX.count - 1 {
-            NSColor.labelColor.withAlphaComponent(0.3).setFill()
-            NSBezierPath(roundedRect: rowHandle(h.r), xRadius: 3, yRadius: 3).fill()
-            NSBezierPath(roundedRect: columnHandle(h.c), xRadius: 3, yRadius: 3).fill()
+            drawHandle(rowHandle(h.r), vertical: true, hot: hotHandle == true || dragBand?.isRow == true)
+            drawHandle(columnHandle(h.c), vertical: false, hot: hotHandle == false || dragBand?.isRow == false)
+        }
+    }
+
+    /// Un asa con sus seis puntitos, como las de Notion.
+    private func drawHandle(_ rect: NSRect, vertical: Bool, hot: Bool) {
+        NSColor.labelColor.withAlphaComponent(hot ? 0.3 : 0.14).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        NSColor.labelColor.withAlphaComponent(hot ? 0.9 : 0.55).setFill()
+        for i in 0..<3 {
+            for j in 0..<2 {
+                let a = CGFloat(i - 1) * 5, b = CGFloat(j) * 4 - 2
+                let center = vertical ? NSPoint(x: rect.midX + b, y: rect.midY + a) : NSPoint(x: rect.midX + a, y: rect.midY + b)
+                NSBezierPath(ovalIn: NSRect(x: center.x - 1, y: center.y - 1, width: 2, height: 2)).fill()
+            }
         }
     }
 
     private var rightBar: NSRect { NSRect(x: ox + gridWidth + 4, y: oy, width: Self.bar - 2, height: gridHeight) }
     private var bottomBar: NSRect { NSRect(x: ox, y: oy + gridHeight + 4, width: gridWidth, height: Self.bar - 2) }
     private func rowHandle(_ r: Int) -> NSRect {
-        NSRect(x: 4, y: oy + (rowY[r] + rowY[r + 1]) / 2 - 10, width: 7, height: 20)
+        NSRect(x: ox - 17, y: oy + (rowY[r] + rowY[r + 1]) / 2 - 13, width: 13, height: 26)
     }
     private func columnHandle(_ c: Int) -> NSRect {
-        NSRect(x: ox + (colX[c] + colX[c + 1]) / 2 - 10, y: 3, width: 20, height: 7)
+        NSRect(x: ox + (colX[c] + colX[c + 1]) / 2 - 13, y: oy - 17, width: 26, height: 13)
     }
 
     override func updateTrackingAreas() {
@@ -765,11 +1746,58 @@ final class TableGridView: NSView, NSTextFieldDelegate {
             let b = band(at: p)
             if let old = hover { hover = (b.r ?? old.r, b.c ?? old.c) }
         }
+        // Sobre el margen de las asas, el cursor de «coger» y el asa resaltada.
+        let onRow = editable && p.x < ox && p.y >= oy && p.y <= oy + gridHeight
+        let onColumn = editable && p.y < oy && p.x >= ox && p.x <= ox + gridWidth
+        let hot: Bool? = onRow ? true : (onColumn ? false : nil)
+        if hot != hotHandle {
+            hotHandle = hot
+            (hot == nil ? NSCursor.arrow : NSCursor.openHand).set()
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         inside = false
         hover = nil
+        if hotHandle != nil { hotHandle = nil; NSCursor.arrow.set() }
+    }
+
+    /// Mientras se arrastra una fila hacia un borde de la ventana, la página se desliza sola (y la tabla,
+    /// de lado, al arrastrar una columna): así se puede llevar una fila a cualquier punto de una tabla larga.
+    private func edgeScroll(isRow: Bool, mouseInWindow: NSPoint) -> Bool {
+        var scroll: NSScrollView? = enclosingScrollView
+        if isRow {
+            // El scroll de dentro es el horizontal de la tabla; el de la página es el siguiente hacia arriba.
+            var view = scroll?.superview
+            scroll = nil
+            while let v = view { if let found = v as? NSScrollView { scroll = found; break }; view = v.superview }
+        }
+        guard let scroll, let doc = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        let p = clip.convert(mouseInWindow, from: nil)
+        let bounds = clip.bounds
+        let zone: CGFloat = 60
+        var origin = bounds.origin
+        if isRow {
+            let toTop = clip.isFlipped ? p.y - bounds.minY : bounds.maxY - p.y
+            let toBottom = clip.isFlipped ? bounds.maxY - p.y : p.y - bounds.minY
+            var step: CGFloat = 0
+            if toBottom < zone { step = min(28, (zone - toBottom) * 0.4 + 2) }
+            else if toTop < zone { step = -min(28, (zone - toTop) * 0.4 + 2) }
+            guard step != 0 else { return false }
+            origin.y += clip.isFlipped ? step : -step
+            origin.y = min(max(0, origin.y), max(0, doc.frame.height - bounds.height))
+        } else {
+            var step: CGFloat = 0
+            if bounds.maxX - p.x < zone { step = min(28, (zone - (bounds.maxX - p.x)) * 0.4 + 2) }
+            else if p.x - bounds.minX < zone { step = -min(28, (zone - (p.x - bounds.minX)) * 0.4 + 2) }
+            guard step != 0 else { return false }
+            origin.x = min(max(0, origin.x + step), max(0, doc.frame.width - bounds.width))
+        }
+        guard abs(origin.y - bounds.origin.y) > 0.5 || abs(origin.x - bounds.origin.x) > 0.5 else { return false }
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+        return true
     }
 
     // MARK: Editar una celda
@@ -800,14 +1828,23 @@ final class TableGridView: NSView, NSTextFieldDelegate {
 
     private func trackHandle(from start: NSPoint, isRow: Bool, index: Int) {
         var dragging = false
-        // La primera fila es la cabecera: no se mueve ni se le pone nada delante.
-        let movable = !(isRow && index == 0)
-        while let event = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-            let p = convert(event.locationInWindow, from: nil)
+        // Cualquier fila se puede mover, también la primera; la que quede arriba hace de cabecera.
+        let movable = true
+        // Un pulso periódico mantiene vivo el arrastre con el ratón quieto en un borde: la página sigue deslizándose.
+        NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.016)
+        defer { NSEvent.stopPeriodicEvents() }
+        dragGrab = isRow ? start.y - (oy + rowY[index]) : start.x - (ox + colX[index])
+        while let event = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic]) {
+            let inWindow = event.type == .periodic ? (window?.mouseLocationOutsideOfEventStream ?? .zero) : event.locationInWindow
+            if event.type == .periodic {
+                guard dragging, edgeScroll(isRow: isRow, mouseInWindow: inWindow) else { continue }
+            }
+            let p = convert(inWindow, from: nil)
             if event.type == .leftMouseUp { break }
             if movable, !dragging, hypot(p.x - start.x, p.y - start.y) > 3 { dragging = true; dragBand = (isRow, index); NSCursor.closedHand.set() }
             if dragging {
-                dropLine = isRow ? max(1, nearestEdge(rowY, p.y - oy)) : nearestEdge(colX, p.x - ox)
+                dragAt = isRow ? p.y : p.x
+                dropLine = isRow ? nearestEdge(rowY, p.y - oy) : nearestEdge(colX, p.x - ox)
                 needsDisplay = true
                 displayIfNeeded()
             }
@@ -818,15 +1855,17 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         dropLine = nil
         needsDisplay = true
         if dragging {
-            guard let target else { return }
+            let what = isRow ? "fila" : "columna"
+            guard let target else { Journal.log("Tabla: arrastra la \(what) \(index + 1) y la suelta sin destino (no había línea de destino)"); return }
             let dest = target > index ? target - 1 : target
-            guard dest != index else { return }
+            guard dest != index else { Journal.log("Tabla: arrastra la \(what) \(index + 1) y la suelta en su mismo sitio"); return }
+            Journal.log("Tabla: mueve la \(what) \(index + 1) al puesto \(dest + 1) (de \(isRow ? rows.count : (rows.first?.count ?? 0)))")
             if isRow {
                 var copy = rows
                 guard index < copy.count else { return }
                 let row = copy.remove(at: index)
                 copy.insert(row, at: min(dest, copy.count))
-                onChange?(copy)
+                onChange?(SimpleTable.carryWidths(from: rows, to: copy))
             } else {
                 onChange?(rows.map { row in
                     var x = row
@@ -867,12 +1906,15 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         menu.addItem(ClosureItem("Insertar fila debajo") { var c = rows; c.insert(Array(repeating: "", count: cols), at: r + 1); change(c) })
         if r > 0 {
             menu.addItem(ClosureItem("Duplicar fila") { var c = rows; c.insert(rows[r], at: r + 1); change(c) })
-            if r > 1 { menu.addItem(ClosureItem("Subir fila") { var c = rows; c.swapAt(r, r - 1); change(c) }) }
+            menu.addItem(ClosureItem("Subir fila") { var c = rows; c.swapAt(r, r - 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
             if r < rows.count - 1 { menu.addItem(ClosureItem("Bajar fila") { var c = rows; c.swapAt(r, r + 1); change(c) }) }
+        }
+        if r == 0, rows.count > 1 {
+            menu.addItem(ClosureItem("Bajar fila") { var c = rows; c.swapAt(0, 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
         }
         menu.addItem(colorMenu("Color de la fila") { name in
             var c = rows
-            c[r] = c[r].map { (name.map { "{\($0)} " } ?? "") + SimpleTable.split($0).text }
+            c[r] = c[r].map { SimpleTable.compose(from: $0, color: name, text: SimpleTable.split($0).text) }
             change(c)
         })
         if r > 0 {
@@ -891,7 +1933,7 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         if c > 0 { menu.addItem(ClosureItem("Mover a la izquierda") { change(rows.map { var x = $0; if c < x.count { x.swapAt(c, c - 1) }; return x }) }) }
         if c < cols - 1 { menu.addItem(ClosureItem("Mover a la derecha") { change(rows.map { var x = $0; if c + 1 < x.count { x.swapAt(c, c + 1) }; return x }) }) }
         menu.addItem(colorMenu("Color de la columna") { name in
-            change(rows.map { var x = $0; if c < x.count { x[c] = (name.map { "{\($0)} " } ?? "") + SimpleTable.split(x[c]).text }; return x })
+            change(rows.map { var x = $0; if c < x.count { x[c] = SimpleTable.compose(from: x[c], color: name, text: SimpleTable.split(x[c]).text) }; return x })
         })
         if cols > 1 {
             menu.addItem(.separator())
@@ -943,7 +1985,7 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     private func set(_ r: Int, _ c: Int, color: String?, text: String) {
         var copy = rows
         while copy[r].count <= c { copy[r].append("") }
-        copy[r][c] = (color.map { "{\($0)} " } ?? "") + text
+        copy[r][c] = SimpleTable.compose(from: copy[r][c], color: color, text: text)
         onChange?(copy)
     }
 
@@ -970,6 +2012,11 @@ final class TableGridView: NSView, NSTextFieldDelegate {
 struct InlineDatabase: View {
     let dbId: String
     let onRemove: () -> Void
+    /// Dentro de un bloque que ya dice lo que es (las tareas de un proyecto): sin título propio ni botón de ampliar.
+    var showTitle = true
+    var showExpand = false
+    /// Si se da, el menú ofrece eliminar la base de datos (al Archivo) en vez de quitarla de la página.
+    var onArchive: (() -> Void)? = nil
     @EnvironmentObject var model: AppModel
     @StateObject private var doc = PageDoc()
     @State private var confirmRemove = false
@@ -983,6 +2030,7 @@ struct InlineDatabase: View {
                     Button("Quitar") { onRemove() }.buttonStyle(.borderless)
                 }
             } else if let page = doc.page {
+                if showTitle {
                 HStack(spacing: 6) {
                     PageIcon(meta: page.meta, size: 16)
                     CommitField(initial: page.meta.title, placeholder: "Base de datos sin título", bold: true) { t in
@@ -991,18 +2039,22 @@ struct InlineDatabase: View {
                     }
                     .font(.title3)
                     .frame(maxWidth: 360, alignment: .leading)
-                    Button { model.route = .page(dbId) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help("Abrir a pantalla completa")
+                    if showExpand {
+                        Button { model.route = .page(dbId) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .help("Abrir a pantalla completa")
+                    }
                     Spacer()
+                }
                 }
                 DatabaseView(doc: doc, compact: true)
             }
         }
         .contextMenu {
             Button("Abrir a pantalla completa") { model.route = .page(dbId) }
-            Button("Quitar de la página") { confirmRemove = true }
+            if let onArchive { Button("Eliminar (va al Archivo)") { onArchive() } }
+            else { Button("Quitar de la página") { confirmRemove = true } }
         }
         .confirmationDialog("¿Quitar la base de datos de esta página?", isPresented: $confirmRemove) {
             Button("Quitar de la página") { onRemove() }

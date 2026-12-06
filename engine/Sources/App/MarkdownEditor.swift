@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import AppKit
 
 /// Editor nativo: guarda Markdown tal cual y lo muestra con formato (títulos, listas, tareas, citas, código, imágenes).
@@ -18,6 +19,8 @@ struct MarkdownEditor: NSViewRepresentable {
     var compactWhenEmpty = false
     /// Borrar en un trozo de texto ya vacío (un hueco entre dos bloques): quien lo monta decide si lo quita.
     var onDeleteEmpty: (() -> Void)? = nil
+    /// Carpetas, archivos o programas soltados aquí desde el Finder: quien lo monta los pone como enlaces.
+    var onDropFiles: (([URL]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -29,6 +32,7 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.onInsertBlock = onInsertBlock
         tv.onMoveOut = onMoveOut
         tv.onDeleteEmpty = onDeleteEmpty
+        tv.onDropFiles = onDropFiles
         tv.setMarkdown(text)
         tv.isEditable = editable
         tv.compactWhenEmpty = compactWhenEmpty
@@ -43,6 +47,7 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.onInsertBlock = onInsertBlock
         tv.onMoveOut = onMoveOut
         tv.onDeleteEmpty = onDeleteEmpty
+        tv.onDropFiles = onDropFiles
         if tv.isEditable != editable { tv.isEditable = editable }
         if tv.compactWhenEmpty != compactWhenEmpty { tv.compactWhenEmpty = compactWhenEmpty; tv.invalidateIntrinsicContentSize() }
         if context.coordinator.lastToken != reloadToken {
@@ -78,6 +83,45 @@ final class MarkdownTextView: NSTextView {
     private var imageCache: [String: NSImage] = [:]
     var compactWhenEmpty = false
     var onDeleteEmpty: (() -> Void)?
+    var onDropFiles: (([URL]) -> Void)?
+
+    // MARK: Soltar cosas del Finder
+
+    private func droppedFiles(_ sender: NSDraggingInfo) -> [URL] {
+        (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { super.acceptableDragTypes + [.fileURL] }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isEditable && !droppedFiles(sender).isEmpty ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isEditable && !droppedFiles(sender).isEmpty ? .copy : super.draggingUpdated(sender)
+    }
+
+    /// Una imagen soltada se pone como imagen; una carpeta, un archivo o un programa, como enlace a él.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = droppedFiles(sender)
+        guard isEditable, !files.isEmpty else { return super.performDragOperation(sender) }
+        var links: [URL] = []
+        for url in files {
+            let isImage = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true
+            if isImage, let data = try? Data(contentsOf: url), let path = saveImage?(data, url.lastPathComponent) {
+                let at = min(characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)), (string as NSString).length)
+                let text = "\n![\(url.deletingPathExtension().lastPathComponent)](\(path))\n"
+                if shouldChangeText(in: NSRange(location: at, length: 0), replacementString: text) {
+                    textStorage?.replaceCharacters(in: NSRange(location: at, length: 0), with: text)
+                    didChangeText()
+                }
+            } else {
+                links.append(url)
+            }
+        }
+        if !links.isEmpty { onDropFiles?(links) }
+        return true
+    }
     private var images: [(range: NSRange, url: URL, size: CGSize)] = []
     /// El ancho con el que se calculó por última vez el tamaño de las imágenes.
     private var styledWidth: CGFloat = 0
@@ -90,7 +134,7 @@ final class MarkdownTextView: NSTextView {
 
     /// Con «defaults write com.alvidinote.app depurar -bool YES» se apuntan los clics en build/app.log.
     static let debug = UserDefaults.standard.bool(forKey: "depurar")
-    static let bodySize: CGFloat = 15
+    static let bodySize: CGFloat = 16
     /// Margen izquierdo donde aparecen el «+» y el asa ⋮⋮ de cada línea.
     static let gutter: CGFloat = 46
     /// Hasta aquí llega el «+»; a su derecha está el asa.
@@ -719,7 +763,11 @@ final class MarkdownTextView: NSTextView {
         target?.dropBoundary = nil
         dropBoundary = nil
         guard dragging else { showLineMenu(line, at: start); return }
-        guard let target, let boundary, lines.indices.contains(line) else { return }
+        guard let target, let boundary, lines.indices.contains(line) else {
+            Journal.log("Texto: arrastra la línea \(line + 1) y la suelta sin destino válido")
+            return
+        }
+        Journal.log("Texto: arrastra la línea \(line + 1) " + (target === self ? "al hueco \(boundary) de su mismo bloque" : "a otro bloque de texto (hueco \(boundary))"))
         if target === self {
             moveLine(line, toBoundary: boundary)
         } else {
@@ -1081,12 +1129,13 @@ final class MarkdownTextView: NSTextView {
         Block(title: "Título pequeño", symbol: "textformat.size.smaller", snippet: "### "),
         Block(title: "Lista", symbol: "list.bullet", snippet: "- "),
         Block(title: "Lista numerada", symbol: "list.number", snippet: "1. "),
-        Block(title: "Tareas", symbol: "checklist", snippet: "- [ ] "),
+        Block(title: "Casillas", symbol: "checklist", snippet: "- [ ] "),
         Block(title: "Cita", symbol: "text.quote", snippet: "> "),
         Block(title: "Código", symbol: "chevron.left.forwardslash.chevron.right", snippet: "```\n\n```", cursorBack: 4),
         Block(title: "Separador", symbol: "minus", snippet: "---\n"),
     ]
     private var slashLocation = 0
+    private static let embedKinds: [EmbedKind] = [.table, .database, .budget, .page, .board, .whiteboard, .folder, .app, .web, .recent, .box]
 
     private func showSlashMenu(slashAt location: Int) {
         slashLocation = location
@@ -1098,20 +1147,33 @@ final class MarkdownTextView: NSTextView {
             item.image = NSImage(systemSymbolName: b.symbol, accessibilityDescription: nil)
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        if onInsertBlock != nil {
-            for (i, e) in [("Tabla", "tablecells"), ("Base de datos", "square.grid.3x2"), ("Cuentas", "eurosign.circle"), ("Página", "doc")].enumerated() {
-                let item = NSMenuItem(title: e.0, action: #selector(pickEmbed(_:)), keyEquivalent: "")
-                item.tag = i
-                item.target = self
-                item.image = NSImage(systemSymbolName: e.1, accessibilityDescription: nil)
-                menu.addItem(item)
-            }
+        // Las etiquetas de `pickEmbed` siguen el orden de `embedKinds`.
+        func embed(_ title: String, _ symbol: String, _ kind: EmbedKind) {
+            let item = NSMenuItem(title: title, action: #selector(pickEmbed(_:)), keyEquivalent: "")
+            item.tag = Self.embedKinds.firstIndex(of: kind) ?? 0
+            item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            menu.addItem(item)
         }
+        if onInsertBlock != nil { embed("Cubo", "shippingbox", .box) }
         let img = NSMenuItem(title: "Imagen…", action: #selector(pickImage(_:)), keyEquivalent: "")
         img.target = self
         img.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
         menu.addItem(img)
+        if onInsertBlock != nil {
+            menu.addItem(.separator())
+            embed("Página", "doc", .page)
+            embed("Tabla", "tablecells", .table)
+            embed("Base de datos", "square.grid.3x2", .database)
+            embed("Tablero", "rectangle.split.3x1", .board)
+            embed("Cuentas", "eurosign.circle", .budget)
+            embed("Pizarra", "scribble.variable", .whiteboard)
+            embed("Editado hace poco", "clock", .recent)
+            menu.addItem(.separator())
+            embed("Carpeta o archivo…", "folder", .folder)
+            embed("Programa…", "app", .app)
+            embed("Enlace web…", "link", .web)
+        }
         var caret = firstRect(forCharacterRange: NSRange(location: location, length: 1), actualRange: nil)
         if let w = window {
             caret = w.convertFromScreen(caret)
@@ -1157,7 +1219,7 @@ final class MarkdownTextView: NSTextView {
             textStorage?.replaceCharacters(in: r, with: "")
             didChangeText()
         }
-        let kind: EmbedKind = [.table, .database, .budget, .page][min(max(sender.tag, 0), 3)]
+        let kind = Self.embedKinds[min(max(sender.tag, 0), Self.embedKinds.count - 1)]
         let location = slashLocation
         DispatchQueue.main.async { [weak self] in self?.onInsertBlock?(kind, location) }
     }
@@ -1197,8 +1259,9 @@ enum MarkdownStyler {
     static var bodyFont: NSFont { .systemFont(ofSize: MarkdownTextView.bodySize) }
     static var paragraph: NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        p.lineSpacing = 4
-        p.paragraphSpacing = 11
+        // Las mismas proporciones que Notion: renglones holgados y aire entre párrafos, para leer cómodo.
+        p.lineSpacing = 5.5
+        p.paragraphSpacing = 14
         return p
     }
     static var base: [NSAttributedString.Key: Any] {
@@ -1218,6 +1281,11 @@ enum MarkdownStyler {
     static let code = rx(#"`([^`\n]+)`"#)
     static let link = rx(#"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)"#)
     static let strike = rx(#"~~(?=\S)(.+?)(?<=\S)~~"#)
+    /// Un trozo de texto con color, como los resaltados de Notion: «{{blue|texto}}» (letra) o «{{blue_bg|texto}}» (fondo).
+    static let inlineColor = rx(#"\{\{(gray|brown|orange|yellow|green|teal|blue|purple|pink|red)(_bg)?\|(.+?)\}\}"#)
+
+    static func inkColor(_ name: String) -> NSColor { name == "gray" ? .secondaryLabelColor : NSColor(Theme.option(name == "teal" ? "green" : name)) }
+    static func washColor(_ name: String) -> NSColor { NSColor(SimpleTable.tint(name)).withAlphaComponent(0.28) }
     /// Color de fondo de una línea: se escribe al final, «texto {blue}».
     static let tint = rx(#" ?\{(gray|brown|orange|yellow|green|teal|blue|purple|pink|red)\}[ \t]*$"#)
 
@@ -1319,14 +1387,14 @@ enum MarkdownStyler {
 
             if let m = heading.firstMatch(in: line, range: local) {
                 let level = m.range(at: 1).length
-                let sizes: [CGFloat] = [26, 21, 18, 16, 15, 15]
+                let sizes: [CGFloat] = [30, 24, 20, 17, 16, 16]
                 storage.addAttribute(.font, value: NSFont.systemFont(ofSize: sizes[level - 1], weight: level == 1 ? .bold : .semibold), range: lineRange)
                 storage.addAttribute(.foregroundColor, value: marker, range: abs(m.range(at: 1)))
                 hide(NSRange(location: 0, length: m.range.length), always: true)
-                para.paragraphSpacingBefore = level == 1 ? 22 : (level == 2 ? 18 : 14)
+                para.paragraphSpacingBefore = level == 1 ? 34 : (level == 2 ? 26 : 18)
                 // Un título vacío conserva su altura (y el cursor, su tamaño).
                 para.minimumLineHeight = ceil(sizes[level - 1] * 1.22)
-                para.paragraphSpacing = 7
+                para.paragraphSpacing = 10
             } else if let m = task.firstMatch(in: line, range: local) {
                 let checked = (line as NSString).substring(with: m.range(at: 3)) != " "
                 let boxRange = NSRange(location: m.range(at: 2).location + m.range(at: 2).length - 3, length: 3)
@@ -1417,6 +1485,21 @@ enum MarkdownStyler {
                 hideIn(NSRange(location: m.range.location, length: 1), m.range)
                 hideIn(NSRange(location: NSMaxRange(m.range) - 1, length: 1), m.range)
             }
+            for m in inlineColor.matches(in: line, range: local) {
+                let name = (line as NSString).substring(with: m.range(at: 1))
+                let inner = m.range(at: 3)
+                if m.range(at: 2).location != NSNotFound {
+                    storage.addAttribute(.backgroundColor, value: washColor(name), range: abs(inner))
+                } else {
+                    storage.addAttribute(.foregroundColor, value: inkColor(name), range: abs(inner))
+                }
+                let head = NSRange(location: m.range.location, length: inner.location - m.range.location)
+                let tail = NSRange(location: NSMaxRange(inner), length: 2)
+                storage.addAttribute(.foregroundColor, value: marker, range: abs(head))
+                storage.addAttribute(.foregroundColor, value: marker, range: abs(tail))
+                hideIn(head, m.range)
+                hideIn(tail, m.range)
+            }
             for m in strike.matches(in: line, range: local) {
                 storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.secondaryLabelColor], range: abs(m.range))
                 hideIn(NSRange(location: m.range.location, length: 2), m.range)
@@ -1456,7 +1539,7 @@ enum MarkdownStyler {
         let prefix = String(line.prefix(prefixLength))
         let width = (prefix as NSString).size(withAttributes: [.font: bodyFont]).width
         para.headIndent = width
-        para.paragraphSpacing = 5
+        para.paragraphSpacing = 7
     }
 }
 

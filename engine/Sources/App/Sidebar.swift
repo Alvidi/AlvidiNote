@@ -69,10 +69,6 @@ struct Sidebar: View {
             ToolbarItem {
                 Menu {
                     Button("Nueva página") { model.createPage() }
-                    Button("Nueva base de datos") { model.createPage(database: true) }
-                    Button("Nuevas cuentas") { model.createPage(budget: true) }
-                    Button("Nuevas tareas") { model.createPage(tasks: true) }
-                    Button("Nueva pizarra") { model.createPage(whiteboard: true) }
                 } label: { Label("Nueva", systemImage: "square.and.pencil") }
                 primaryAction: { model.createPage() }
                 .help("Nueva página")
@@ -125,6 +121,18 @@ struct Sidebar: View {
     }
 
     private func dragEnded(_ id: String) {
+        if model.drag.dropTarget == nil, !toRootEnd {
+            // Se soltó donde no cabe: sobre sí misma, sobre una de sus subpáginas o fuera de la lista.
+            let over = frames.first { dragPoint.y >= $0.value.minY && dragPoint.y <= $0.value.maxY }?.key
+            var why = " (fuera de las filas)"
+            if let over {
+                let kind: String = over == id ? ", ella misma" : (model.isDescendant(over, of: id) ? ", una subpágina suya" : "")
+                why = " (estaba sobre " + model.title(over) + kind + ")"
+            }
+            Journal.log("Barra lateral: arrastra " + model.title(id) + " y la suelta sin destino válido" + why)
+        } else if toRootEnd, model.drag.dropTarget == nil {
+            Journal.log("Barra lateral: arrastra " + model.title(id) + " al final de la raíz")
+        }
         withAnimation(.easeOut(duration: 0.16)) {
             if let drop = model.drag.dropTarget {
                 model.place(id, relativeTo: drop.id, zone: drop.zone)
@@ -156,6 +164,8 @@ private struct NavRow: View {
     let symbol: String
     let selected: Bool
     var dimmed = false
+    /// Una fila que destaca: icono y texto de este color.
+    var tint: Color? = nil
     /// El bloque de Inicio al que corresponde: arrastrando la fila hasta Inicio, el bloque vuelve a salir allí.
     var block: String? = nil
     let action: () -> Void
@@ -171,8 +181,8 @@ private struct NavRow: View {
 
     private var row: some View {
         HStack(spacing: 8) {
-            Image(systemName: symbol).frame(width: 18).foregroundStyle(selected ? Theme.green : Color.secondary)
-            Text(title).lineLimit(1).foregroundStyle(dimmed ? Color.secondary : Color.primary)
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(tint ?? (selected ? Theme.green : Color.secondary))
+            Text(title).lineLimit(1).foregroundStyle(tint ?? (dimmed ? Color.secondary : Color.primary))
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
@@ -194,6 +204,7 @@ struct TreeRow: View {
     let onDrop: (String) -> Void
     @EnvironmentObject var model: AppModel
     @State private var hover = false
+    private var tint: Color? { PageTint.color(page.color) }
 
     var body: some View {
         let _ = Perf.hit("FilaBarra")
@@ -226,10 +237,19 @@ struct TreeRow: View {
                 .onTapGesture { if hasKids { withAnimation(.easeOut(duration: 0.12)) { model.setExpanded(page.id, !open) } } }
             PageIcon(meta: page).frame(width: 18)
             Text(page.displayTitle).lineLimit(1)
+                .fontWeight(tint == nil ? .regular : .semibold)
+                .foregroundStyle(tint ?? Color.primary)
             Spacer(minLength: 0)
         }
         .padding(.leading, CGFloat(depth) * 14 + 2).padding(.trailing, 6)
         .frame(height: 28)
+        // El color de la página: su nombre y una franja a la izquierda, para separar proyectos de un vistazo.
+        .background(alignment: .leading) {
+            if let tint { RoundedRectangle(cornerRadius: 6).fill(tint.opacity(0.14)) }
+        }
+        .overlay(alignment: .leading) {
+            if let tint { RoundedRectangle(cornerRadius: 1.5).fill(tint).frame(width: 3).padding(.vertical, 5) }
+        }
         .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.primary.opacity(0.12) : (hover ? Color.primary.opacity(0.06) : Color.clear)))
         .overlay {
             if target == SidebarDrop(id: page.id, zone: .inside) {
@@ -256,12 +276,16 @@ struct TreeRow: View {
         .contextMenu {
             if !page.isDatabase {
                 Button("Nueva subpágina") { model.createPage(parent: page.id) }
-                Button("Nueva base de datos dentro") { model.createPage(parent: page.id, database: true) }
-                Button("Nuevas cuentas dentro") { model.createPage(parent: page.id, budget: true) }
-                Button("Nuevas tareas dentro") { model.createPage(parent: page.id, tasks: true) }
-                Button("Nueva pizarra dentro") { model.createPage(parent: page.id, whiteboard: true) }
                 Divider()
             }
+            Menu("Color") {
+                Button("Sin color") { model.setColor(page.id, nil) }
+                Divider()
+                ForEach(PageTint.names, id: \.0) { name, label in
+                    Button(label) { model.setColor(page.id, name) }
+                }
+            }
+            Divider()
             Button("Subir") { model.shift(page.id, by: -1) }
             Button("Bajar") { model.shift(page.id, by: 1) }
             if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }

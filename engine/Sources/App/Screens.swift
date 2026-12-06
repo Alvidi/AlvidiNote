@@ -93,6 +93,7 @@ struct HomeScreen: View {
         var full = order
         guard let i = full.firstIndex(of: a), let j = full.firstIndex(of: b) else { return }
         full.swapAt(i, j)
+        Journal.log("Inicio: el bloque «\(a)» cambia de sitio con «\(b)»")
         withAnimation(.easeInOut(duration: 0.2)) { orderRaw = full.joined(separator: ",") }
     }
 
@@ -154,14 +155,12 @@ struct HomeScreen: View {
                 }
                 .padding(.top, 48)
                 Text("Todo lo que escribes aquí se guarda solo en este Mac.").foregroundStyle(.secondary).padding(.top, 4)
+                BackupWarning()
                 // Lo que se puede crear dentro de Páginas.
                 HStack {
                     Button { model.createPage() } label: { Label("Nueva página", systemImage: "doc.badge.plus") }
                         .buttonStyle(.borderedProminent).tint(Theme.green).fixedSize()
-                    Button { model.createPage(database: true) } label: { Label("Nueva base de datos", systemImage: "tablecells") }.fixedSize()
-                    Button { model.createPage(budget: true) } label: { Label("Nuevas cuentas", systemImage: "eurosign.circle") }.fixedSize()
-                    Button { model.createPage(tasks: true) } label: { Label("Nuevas tareas", systemImage: "checklist") }.fixedSize()
-                    Button { model.createPage(whiteboard: true) } label: { Label("Nueva pizarra", systemImage: "scribble.variable") }.fixedSize()
+                    // Lo demás (bases de datos, tableros, pizarras, enlaces…) se mete dentro de la página con «/».
                 }
                 .controlSize(.large)
                 .padding(.vertical, 24)
@@ -220,6 +219,10 @@ struct HomeScreen: View {
                 }
             }
             return true
+        }
+        .pullToRefresh("inicio") {
+            market.refresh()
+            await news.refresh()
         }
         .navigationTitle("Inicio")
         .toolbar {
@@ -360,7 +363,7 @@ struct FolderGrid: View {
 
     var body: some View {
         let _ = Perf.hit("Carpetas")
-        AdaptiveGrid(minimum: 220, spacing: 12) {
+        AdaptiveGrid(minimum: 220, spacing: 12, masonry: true) {
             ForEach(roots) { page in
                 FolderCard(page: page)
                     .opacity(dragId == page.id ? 0.35 : 1)
@@ -501,6 +504,7 @@ struct FolderCard: View {
 
 struct ArchiveScreen: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var stickies: StickyStore
     @State private var toDelete: PageMeta?
     @State private var emptyAll = false
 
@@ -511,14 +515,14 @@ struct ArchiveScreen: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Archivo").font(.system(size: 34, weight: .bold))
                     Spacer()
-                    if !items.isEmpty {
+                    if !items.isEmpty || !stickies.archived.isEmpty {
                         Button("Vaciar archivo…", role: .destructive) { emptyAll = true }
                     }
                 }
                 .padding(.top, 48)
                 Text("Aquí va lo que eliminas. Puedes devolverlo a su sitio o borrarlo para siempre.")
                     .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
-                if items.isEmpty { Text("El archivo está vacío.").foregroundStyle(.tertiary) }
+                if items.isEmpty && stickies.archived.isEmpty { Text("El archivo está vacío.").foregroundStyle(.tertiary) }
                 ForEach(items) { p in
                     HStack(spacing: 12) {
                         PageIcon(meta: p, size: 16)
@@ -534,9 +538,28 @@ struct ArchiveScreen: View {
                     .padding(.vertical, 8)
                     Divider()
                 }
+                if !stickies.archived.isEmpty {
+                    Text("Notas rápidas").font(.headline).foregroundStyle(.secondary).padding(.top, 28).padding(.bottom, 8)
+                    ForEach(stickies.archived) { old in
+                        HStack(spacing: 12) {
+                            RoundedRectangle(cornerRadius: 3).fill(StickyStore.color(old.note.color)).frame(width: 16, height: 16)
+                            Text(old.note.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " · "))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(relativeDate(old.date)).font(.caption).foregroundStyle(.tertiary)
+                            Button("Restaurar") { stickies.restore(old.id) }
+                            Button { stickies.purge(old.id) } label: { Image(systemName: "trash") }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.red)
+                                .help("Eliminar para siempre")
+                        }
+                        .padding(.vertical, 8)
+                        Divider()
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 48)
+            .padding(.horizontal, 48).padding(.bottom, 40)
         }
         .navigationTitle("Archivo")
         .confirmationDialog("¿Eliminar «\(toDelete?.displayTitle ?? "")» para siempre?",
@@ -546,27 +569,59 @@ struct ArchiveScreen: View {
             Text("Se borrará con todo lo que tenga dentro y su historial. No se puede deshacer.")
         }
         .confirmationDialog("¿Vaciar el archivo?", isPresented: $emptyAll, titleVisibility: .visible) {
-            Button("Eliminar todo para siempre", role: .destructive) { for p in items { model.deleteForever(p.id) } }
+            Button("Eliminar todo para siempre", role: .destructive) {
+                Task { @MainActor in
+                    // Antes de vaciar, una copia de cómo estaba todo.
+                    if AppSettings.backupOn { await BackupCenter.shared.make(extra: true) }
+                    for p in items { model.deleteForever(p.id) }
+                    stickies.purgeAll()
+                }
+            }
         } message: {
-            Text("Se borrarán para siempre \(items.count) elementos con lo que tengan dentro. No se puede deshacer.")
+            Text("Se borrarán para siempre \(items.count + stickies.archived.count) elementos con lo que tengan dentro. No se puede deshacer.")
         }
     }
 }
 
 // MARK: - Búsqueda (⌘K)
 
+/// Algo encontrado al buscar: una página, una nota rápida, un enlace, un evento o una noticia.
+private enum Found: Identifiable {
+    case page(Store.Hit), note(StickyNote), link(LinkItem), event(CalEvent), news(NewsItem)
+
+    var id: String {
+        switch self {
+        case .page(let h): return "p" + h.meta.id
+        case .note(let n): return "n" + n.id
+        case .link(let l): return "l" + l.id
+        case .event(let e): return "e" + e.id
+        case .news(let n): return "w" + n.id
+        }
+    }
+}
+
 struct SearchSheet: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var stickies: StickyStore
+    @EnvironmentObject var links: LinkStore
+    @EnvironmentObject var calendar: CalendarStore
+    @EnvironmentObject var news: NewsStore
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var hits: [Store.Hit] = []
+    @State private var others: [Found] = []
+    @State private var events: [CalEvent] = []
     @State private var selected = 0
+
+    private static let eventDay: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "es_ES"); f.dateFormat = "d MMM yyyy"; return f
+    }()
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Busca en todas tus páginas", text: $query)
+                TextField("Busca en todo: páginas, notas, enlaces, eventos y noticias", text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .onChange(of: query) { run() }
@@ -585,48 +640,112 @@ struct SearchSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     if query.isEmpty { Text("Recientes").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.top, 8) }
-                    ForEach(Array(results.enumerated()), id: \.element.id) { i, h in
+                    let list = results
+                    ForEach(Array(list.enumerated()), id: \.element.id) { i, found in
                         Button { open(i) } label: {
-                            HStack(alignment: .top, spacing: 10) {
-                                PageIcon(meta: h.meta, size: 15)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(h.meta.displayTitle + (h.meta.archived ? "  · archivada" : "")).fontWeight(.medium)
-                                    let path = model.path(of: h.meta.id).map(\.displayTitle).joined(separator: " › ")
-                                    if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
-                                    if !h.snippet.isEmpty { Text(h.snippet).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
-                                }
-                                Spacer()
-                            }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(i == selected ? Theme.green.opacity(0.12) : .clear))
-                            .contentShape(Rectangle())
+                            row(found)
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(i == selected ? Theme.green.opacity(0.12) : .clear))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
-                    if !query.isEmpty && hits.isEmpty {
+                    if !query.trimmingCharacters(in: .whitespaces).isEmpty && list.isEmpty {
                         Text("Nada coincide con «\(query)».").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(30)
                     }
                 }
                 .padding(6)
             }
         }
-        .frame(width: 600, height: 420)
+        .frame(width: 640, height: 460)
         .onExitCommand { dismiss() }
+        // El calendario se consulta cuando se deja de teclear un momento, para no preguntarle a cada letra.
+        .task(id: query) {
+            let q = query.trimmingCharacters(in: .whitespaces)
+            guard q.count >= 2 else { events = []; return }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+            events = calendar.search(q)
+        }
     }
 
-    private var results: [Store.Hit] {
-        if !query.trimmingCharacters(in: .whitespaces).isEmpty { return hits }
-        return model.recentPages.prefix(8).map { Store.Hit(meta: $0, snippet: "") }
+    @ViewBuilder
+    private func row(_ found: Found) -> some View {
+        switch found {
+        case .page(let h):
+            HStack(alignment: .top, spacing: 10) {
+                PageIcon(meta: h.meta, size: 15)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(h.meta.displayTitle + (h.meta.archived ? "  · archivada" : "")).fontWeight(.medium)
+                    let path = model.path(of: h.meta.id).map(\.displayTitle).joined(separator: " › ")
+                    if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
+                    if !h.snippet.isEmpty { Text(h.snippet).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+                }
+                Spacer()
+            }
+        case .note(let n):
+            line("note.text", n.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " · "), "Nota rápida")
+        case .link(let l):
+            line(l.isLocal ? "folder" : "link", l.title, l.isLocal ? "Enlace local · " + l.whereText : "Enlace web · " + LinkStore.shortHost(l.url))
+        case .event(let e):
+            line("calendar", e.title.isEmpty ? "Sin título" : e.title,
+                 (e.page != nil ? "Fecha de una página · " : "Evento · ") + Self.eventDay.string(from: e.start))
+        case .news(let n):
+            line("newspaper", n.title, "Prensa · " + n.source)
+        }
     }
+
+    private func line(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 15)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.medium).lineLimit(2).multilineTextAlignment(.leading)
+                Text(detail).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+            }
+            Spacer()
+        }
+    }
+
+    private var results: [Found] {
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            return model.recentPages.prefix(8).map { .page(Store.Hit(meta: $0, snippet: "")) }
+        }
+        let pages: [Found] = hits.map { .page($0) }
+        let dates: [Found] = events.map { .event($0) }
+        return pages + dates + others
+    }
+
+    private static func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
 
     private func run() {
         selected = 0
         hits = model.store?.search(query, limit: 30) ?? []
+        let q = Self.fold(query.trimmingCharacters(in: .whitespaces))
+        guard q.count >= 2 else { others = []; return }
+        let notes: [Found] = stickies.notes.filter { Self.fold($0.text).contains(q) }.prefix(6).map { .note($0) }
+        let found: [Found] = links.links.filter { Self.fold($0.title + " " + $0.url).contains(q) }.prefix(6).map { .link($0) }
+        let press: [Found] = news.items.filter { Self.fold($0.title + " " + $0.summary).contains(q) }.prefix(6).map { .news($0) }
+        others = notes + found + press
     }
 
     private func open(_ i: Int) {
-        guard results.indices.contains(i) else { return }
-        model.route = .page(results[i].meta.id)
+        let list = results
+        guard list.indices.contains(i) else { return }
+        switch list[i] {
+        case .page(let h): model.route = .page(h.meta.id)
+        case .note: model.route = .notes
+        case .link(let l): links.open(l)
+        case .event(let e):
+            if !calendar.openLinked(e) {
+                calendar.jump = e.start
+                model.route = .calendar
+            }
+        case .news(let n):
+            model.route = .news
+            // Al cambiar de sección el lector se cierra: la noticia se abre justo después.
+            let store = news
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { store.reading = n }
+        }
         dismiss()
     }
 }

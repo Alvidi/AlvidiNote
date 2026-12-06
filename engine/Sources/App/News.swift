@@ -290,6 +290,64 @@ enum NewsFeed {
         return nil
     }
 
+    /// Lo que se saca de la página de una noticia que viene de una portada: su foto y cuándo se publicó.
+    static func pageInfo(of article: URL) async -> (image: URL?, published: Date?, lead: String) {
+        guard let data = await fetch(article), let html = text(data.prefix(300_000)) else { return (nil, nil, "") }
+        return (await mainImage(in: html, of: article), published(in: html), lead(in: html))
+    }
+
+    private static let leadPatterns = [
+        #"<meta[^>]+property=["']og:description["'][^>]+content="([^"]+)""#,
+        #"<meta[^>]+content="([^"]+)"[^>]+property=["']og:description["']"#,
+        #"<meta[^>]+name=["']description["'][^>]+content="([^"]+)""#,
+        #"<meta[^>]+content="([^"]+)"[^>]+name=["']description["']"#,
+        #"<h2[^>]*>(.*?)</h2>"#,
+    ]
+
+    /// La entradilla de una noticia: lo que su página pone bajo el titular (descripción o primer subtítulo).
+    static func lead(in html: String) -> String {
+        let ns = html as NSString
+        for pattern in leadPatterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+                  let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)) else { continue }
+            let found = NewsText.clean(NewsText.plain(ns.substring(with: m.range(at: 1))))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if found.count >= 30 { return found }
+        }
+        return ""
+    }
+
+    private static let publishedPatterns = [
+        #"<meta[^>]+property=["']article:published_time["'][^>]+content=["']([^"']+)["']"#,
+        #"<meta[^>]+content=["']([^"']+)["'][^>]+property=["']article:published_time["']"#,
+        #""datePublished"\s*:\s*"([^"]+)""#,
+        #"itemprop=["']datePublished["'][^>]+(?:content|datetime)=["']([^"']+)["']"#,
+        #"<time[^>]+datetime=["']([^"']+)["']"#,
+    ]
+
+    /// Cuándo se publicó, según lo que la propia página declara para los buscadores.
+    static func published(in html: String) -> Date? {
+        let ns = html as NSString
+        for pattern in publishedPatterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let m = regex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)) else { continue }
+            let raw = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            let iso = ISO8601DateFormatter()
+            for options: ISO8601DateFormatter.Options in [[.withInternetDateTime], [.withInternetDateTime, .withFractionalSeconds]] {
+                iso.formatOptions = options
+                if let date = iso.date(from: raw) { return date > Date().addingTimeInterval(3600) ? nil : date }
+            }
+            // Sin zona horaria («2026-12-06T10:30:00»): se toma como hora local.
+            let plain = DateFormatter()
+            plain.locale = Locale(identifier: "en_US_POSIX")
+            for format in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm"] {
+                plain.dateFormat = format
+                if let date = plain.date(from: String(raw.prefix(format.count - (format.contains("'T'") ? 2 : 0)))) { return date }
+            }
+        }
+        return nil
+    }
+
     /// La foto principal de una noticia, leída de su propia página (para las que no la traen).
     static func mainImage(of article: URL) async -> URL? {
         guard let data = await fetch(article), let html = text(data.prefix(300_000)) else { return nil }
@@ -576,20 +634,29 @@ final class NewsImages {
 
     func cached(_ url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }
 
-    private var pagePhotos: [URL: URL?] = [:]
+    private var pageInfo: [URL: (image: URL?, published: Date?, lead: String)] = [:]
     private let lock = NSLock()
 
-    /// La foto de una noticia que no la trae: se busca en su página, una sola vez.
-    func photo(ofArticle article: URL) async -> URL? {
+    /// La página de una noticia se lee una sola vez y de ahí salen la foto y la hora de publicación.
+    private func info(ofArticle article: URL) async -> (image: URL?, published: Date?, lead: String) {
         lock.lock()
-        if let known = pagePhotos[article] { lock.unlock(); return known }
+        if let known = pageInfo[article] { lock.unlock(); return known }
         lock.unlock()
-        let found = await NewsFeed.mainImage(of: article)
+        let found = await NewsFeed.pageInfo(of: article)
         lock.lock()
-        pagePhotos[article] = .some(found)
+        pageInfo[article] = found
         lock.unlock()
         return found
     }
+
+    /// La foto de una noticia que no la trae: se busca en su página.
+    func photo(ofArticle article: URL) async -> URL? { await info(ofArticle: article).image }
+
+    /// Cuándo se publicó una noticia que viene de una portada (que no da la hora).
+    func published(ofArticle article: URL) async -> Date? { await info(ofArticle: article).published }
+
+    /// La entradilla de una noticia que llega sin resumen.
+    func lead(ofArticle article: URL) async -> String { await info(ofArticle: article).lead }
 
     func load(_ url: URL, maxPixels: Int) async -> NSImage? {
         if let hit = cached(url) { return hit }
@@ -614,14 +681,17 @@ private struct NewsPhoto: View {
     @State private var image: NSImage?
 
     var body: some View {
-        ZStack {
-            Color.primary.opacity(0.06)
-            if let image {
-                Image(nsImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: "newspaper").font(.title2).foregroundStyle(.tertiary)
+        // La foto va encima de un fondo que es el que ocupa sitio: así una foto muy apaisada rellena su hueco
+        // recortada, en vez de ensanchar la tarjeta y montarla sobre la de al lado.
+        Color.primary.opacity(0.06)
+            .overlay {
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "newspaper").font(.title2).foregroundStyle(.tertiary)
+                }
             }
-        }
+            .clipped()
         .task(id: url ?? article) {
             var source = url
             if source == nil, let article { source = await NewsImages.shared.photo(ofArticle: article) }
@@ -704,6 +774,7 @@ struct NewsScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 48).padding(.bottom, 40)
         }
+        .pullToRefresh("prensa") { await store.refresh() }
         .navigationTitle("Prensa")
         .onAppear { store.refreshIfStale() }
         .sheet(isPresented: $managing) { NewsSourcesSheet().environmentObject(store) }
@@ -730,6 +801,27 @@ private func newsAge(_ item: NewsItem) -> String {
     item.dated && item.date != .distantPast ? relativeDate(isoString(item.date)) : ""
 }
 
+/// «· hace 5 min» junto al nombre del periódico. Si la noticia viene de una portada, la hora se busca en su página.
+private struct NewsStamp: View {
+    let item: NewsItem
+    var font: Font = .caption
+    @State private var found: Date?
+
+    var body: some View {
+        let age: String = {
+            if item.dated { return newsAge(item) }
+            guard let found else { return "" }
+            return relativeDate(isoString(found))
+        }()
+        Text(age.isEmpty ? "" : "· " + age)
+            .font(font).foregroundStyle(.secondary).lineLimit(1)
+            .task(id: item.id) {
+                guard !item.dated, let link = item.link else { return }
+                found = await NewsImages.shared.published(ofArticle: link)
+            }
+    }
+}
+
 private struct NewsChip: View {
     let title: String
     let selected: Bool
@@ -754,31 +846,60 @@ private struct NewsCard: View {
     let item: NewsItem
     @EnvironmentObject var store: NewsStore
     @State private var hover = false
+    @State private var lead = ""
+
+    private var blurb: String { item.summary.isEmpty ? lead : item.summary }
+
+    private var headline: some View {
+        Text(item.title).font(.system(size: 18, weight: .semibold)).multilineTextAlignment(.leading)
+            .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Titular y, debajo, los renglones de entradilla que quepan.
+    private func text(lines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            headline
+            if lines > 0, !blurb.isEmpty {
+                Text(blurb).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    .lineLimit(lines).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
 
     var body: some View {
         Button {
             store.reading = item
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                if item.image != nil || !item.dated {
-                    NewsPhoto(url: item.image, article: item.dated ? nil : item.link, maxPixels: 1240)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 210)
-                        .clipped()
-                }
+                // Todas las tarjetas miden lo mismo: foto (o su hueco) y un bloque de texto de alto fijo.
+                // El hueco que deja un titular corto se llena con la entradilla; si no cabe, no se pone.
+                NewsPhoto(url: item.image, article: item.dated ? nil : item.link, maxPixels: 1240)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 210)
+                    .clipped()
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(item.source).font(.caption.weight(.semibold)).foregroundStyle(Theme.green)
-                        Text(newsAge(item)).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Text(item.source).font(.caption.weight(.semibold)).foregroundStyle(Theme.green).lineLimit(1)
+                        NewsStamp(item: item)
                     }
-                    Text(item.title).font(.system(size: 18, weight: .semibold)).multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !item.summary.isEmpty {
-                        Text(item.summary).font(.callout).foregroundStyle(.secondary).lineLimit(3).multilineTextAlignment(.leading)
+                    ViewThatFits(in: .vertical) {
+                        text(lines: 4)
+                        text(lines: 3)
+                        text(lines: 2)
+                        text(lines: 1)
+                        text(lines: 0)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 96, maxHeight: 96, alignment: .topLeading)
+                    .clipped()
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .task(id: item.id) {
+                    guard item.summary.isEmpty, let link = item.link else { return }
+                    lead = await NewsImages.shared.lead(ofArticle: link)
+                }
             }
             .background(Color.primary.opacity(hover ? 0.07 : 0.04))
             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -875,7 +996,7 @@ struct HomeNews: View {
                 } else {
                     // Siempre las cuatro últimas, en una fila que ocupa todo el ancho.
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(store.items.prefix(4)) { item in HomeNewsCard(item: item).frame(maxWidth: .infinity) }
+                        ForEach(store.items.prefix(4)) { item in HomeNewsCard(item: item).frame(minWidth: 0, maxWidth: .infinity) }
                     }
                 }
             }
@@ -901,7 +1022,7 @@ private struct HomeNewsCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
                         Text(item.source).font(.caption2.weight(.semibold)).foregroundStyle(Theme.green).lineLimit(1)
-                        Text(newsAge(item)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        NewsStamp(item: item, font: .caption2)
                     }
                     Text(item.title).font(.callout.weight(.medium)).lineLimit(3).multilineTextAlignment(.leading)
                 }
@@ -954,6 +1075,33 @@ private struct NewsReader: View {
     @EnvironmentObject var store: NewsStore
     @State private var article: NewsArticle?
     @State private var loaded = false
+    @EnvironmentObject var model: AppModel
+    /// La página en la que se ha guardado esta noticia.
+    @State private var savedAs: String?
+    @State private var saving = false
+
+    /// Guarda la noticia como una página del cuaderno: titular, texto, foto y el enlace al original.
+    private func save(into parent: String?) {
+        guard let store = model.store, !saving else { return }
+        saving = true
+        let photo = item.image ?? article?.image
+        let blocks = article?.blocks ?? []
+        Task { @MainActor in
+            var lines: [String] = []
+            if let photo, let (data, _) = try? await URLSession.shared.data(from: photo), NSImage(data: data) != nil,
+               let name = try? store.saveAttachment(data: data, name: "noticia." + (photo.pathExtension.isEmpty ? "jpg" : photo.pathExtension)) {
+                lines.append("![](\(name))")
+            }
+            lines.append("**\(item.source)** · [Ver la noticia original](\(item.id))")
+            if !item.summary.isEmpty { lines.append("*" + item.summary.replacingOccurrences(of: "*", with: "") + "*") }
+            for block in blocks { lines.append(block.heading ? "## " + block.text : block.text) }
+            let page = try? store.create(title: item.title, parent: parent, icon: "📰", content: lines.joined(separator: "\n\n"))
+            model.refresh()
+            if let parent { model.setExpanded(parent, true) }
+            savedAs = page?.meta.id
+            saving = false
+        }
+    }
 
     private func openOutside() { if let link = item.link { NSWorkspace.shared.open(link) } }
 
@@ -961,8 +1109,25 @@ private struct NewsReader: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(item.source).font(.callout.weight(.semibold)).foregroundStyle(Theme.green).lineLimit(1)
-                Text(newsAge(item)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                NewsStamp(item: item, font: .callout)
                 Spacer()
+                if let savedAs {
+                    Button("Guardada · Abrir") { model.route = .page(savedAs) }
+                } else if saving {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Menu {
+                        Button("Como página nueva") { save(into: nil) }
+                        // Dentro de una de las páginas principales.
+                        let roots = model.pages.filter { $0.parent == nil && !$0.isDatabase && !$0.isWhiteboard && !$0.archived && !model.isHidden($0.id) }.prefix(15)
+                        if !roots.isEmpty {
+                            Divider()
+                            ForEach(Array(roots)) { p in Button("Dentro de «\(p.displayTitle)»") { save(into: p.id) } }
+                        }
+                    } label: { Label("Guardar", systemImage: "square.and.arrow.down") }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .help("Guardar la noticia como una página tuya (con su texto, su foto y el enlace al original)")
+                }
                 Button(action: openOutside) { Image(systemName: "safari") }.help("Abrir en el navegador")
                 Button { store.reading = nil } label: { Image(systemName: "xmark") }
                     .help("Cerrar").keyboardShortcut(.cancelAction)

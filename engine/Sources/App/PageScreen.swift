@@ -78,7 +78,57 @@ final class PageDoc: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
+    // MARK: Deshacer y rehacer (toda la página: texto, tablas, bloques movidos o quitados…)
+
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    private var undoStack: [String] = []
+    private var redoStack: [String] = []
+    private var lastStep = Date.distantPast
+    /// Cuándo fue el último cambio de texto que se puede deshacer.
+    var lastChange: Date { lastStep }
+
+    private static func lineCount(_ s: String) -> Int { s.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 } }
+
+    /// Guarda cómo estaba la página antes de un cambio. Lo que se teclea seguido cuenta como un solo paso.
+    private func remember(before new: String) {
+        guard new != content else { return }
+        let pause = Date().timeIntervalSince(lastStep) > 1.2
+        if pause || Self.lineCount(new) != Self.lineCount(content) {
+            undoStack.append(content)
+            if undoStack.count > 120 { undoStack.removeFirst(undoStack.count - 120) }
+        }
+        lastStep = Date()
+        redoStack = []
+        if !canUndo { canUndo = !undoStack.isEmpty }
+        if canRedo { canRedo = false }
+    }
+
+    private func restore(_ text: String) {
+        contentWork?.cancel()
+        contentWork = nil
+        content = text
+        reloadToken += 1
+        save { $0.content = text }
+        lastStep = .distantPast
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(content)
+        restore(previous)
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(content)
+        restore(next)
+    }
+
     func setContent(_ c: String) {
+        remember(before: c)
         content = c
         contentWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -261,6 +311,11 @@ struct PageScreen: View {
                 PageBlocks(doc: doc, locked: locked)
                     .padding(.top, 14)
                     .environment(\.pageColumn, column)
+                // Lo que hay dentro sin enlazar en el texto no se queda escondido.
+                UnplacedChildren(doc: doc)
+                    .padding(.top, 24)
+                    .padding(.leading, MarkdownTextView.gutter)
+                    .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
             }
             }
             .padding(.leading, max(2, (fullWidth - column) / 2 - MarkdownTextView.gutter))
@@ -271,10 +326,24 @@ struct PageScreen: View {
                 Color.clear.onChange(of: geo.size.width, initial: true) { _, w in fullWidth = w }
             })
         }
+        // ⌘Z y ⇧⌘Z hacen lo mismo que las flechas de la barra (mover un bloque, quitarlo, crear algo…).
+        .focusedSceneValue(\.pageUndo, locked || page.meta.isWhiteboard ? nil : PageUndo(undo: undoStep, redo: { doc.redo() }))
         .navigationTitle(page.meta.displayTitle)
         .navigationSubtitle(model.path(of: id).map(\.displayTitle).joined(separator: " › "))
         .toolbar {
             ToolbarItem(placement: .primaryAction) { Text(doc.status).font(.caption).foregroundStyle(.secondary) }
+            ToolbarItem(placement: .primaryAction) {
+                // Lo último pudo ser crear algo dentro (un tablero, una subpágina): eso también se deshace.
+                let made = model.lastCreated.flatMap { $0.parent == id ? $0 : nil }
+                Button { undoStep() } label: { Label("Deshacer", systemImage: "arrow.uturn.backward") }
+                    .help("Deshacer el último cambio de esta página")
+                    .disabled((!doc.canUndo && made == nil) || locked)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { doc.redo() } label: { Label("Rehacer", systemImage: "arrow.uturn.forward") }
+                    .help("Volver a hacer lo deshecho")
+                    .disabled(!doc.canRedo || locked)
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { showHistory = true } label: { Label("Historial", systemImage: "clock.arrow.circlepath") }
                     .help("Versiones anteriores de esta página")
@@ -287,10 +356,6 @@ struct PageScreen: View {
                     Divider()
                     if !isDb && !locked {
                         Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
-                        Button("Nueva base de datos dentro") { doc.flush(); model.createPage(parent: id, database: true) }
-                        Button("Nuevas cuentas dentro") { doc.flush(); model.createPage(parent: id, budget: true) }
-                        Button("Nuevas tareas dentro") { doc.flush(); model.createPage(parent: id, tasks: true) }
-                        Button("Nueva pizarra dentro") { doc.flush(); model.createPage(parent: id, whiteboard: true) }
                         if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
                             Button("Convertir en base de datos") {
                                 doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }
@@ -315,6 +380,12 @@ struct PageScreen: View {
     }
 
     /// Bloquea o desbloquea la página (se guarda en la propia página).
+    /// Deshace lo último: si fue crear algo dentro de la página (una subpágina, un tablero), lo retira; si no, el
+    /// último cambio del texto o de los bloques.
+    private func undoStep() {
+        if let made = model.lastCreated, made.parent == id, made.at > doc.lastChange { model.undoLastCreation() } else { doc.undo() }
+    }
+
     private func setLocked(_ value: Bool) {
         doc.flush()
         doc.update { $0.meta.locked = value ? true : nil }
@@ -381,35 +452,40 @@ struct PageScreen: View {
     }
 }
 
-struct SubpagesSection: View {
-    @ObservedObject var doc: PageDoc
-    @EnvironmentObject var model: AppModel
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Divider().padding(.vertical, 12)
-            HStack {
-                Text("Subpáginas").font(.headline).foregroundStyle(.secondary)
-                Spacer()
-                Button { doc.flush(); model.createPage(parent: doc.id) } label: { Label("Subpágina", systemImage: "doc.badge.plus") }
-                Button { doc.flush(); model.createPage(parent: doc.id, database: true) } label: { Label("Base de datos", systemImage: "tablecells.badge.ellipsis") }
+/// Deshacer y rehacer de la página que está delante, para los atajos de teclado.
+struct PageUndo {
+    let undo: () -> Void
+    let redo: () -> Void
+}
+
+private struct PageUndoKey: FocusedValueKey { typealias Value = PageUndo }
+extension FocusedValues {
+    var pageUndo: PageUndo? {
+        get { self[PageUndoKey.self] }
+        set { self[PageUndoKey.self] = newValue }
+    }
+}
+
+/// «Deshacer» y «Rehacer» del menú Edición. En una página deshacen sus cambios (texto y bloques); si se está
+/// escribiendo en un campo (un título, una celda), deshacen lo tecleado ahí, como siempre.
+struct UndoCommands: Commands {
+    @FocusedValue(\.pageUndo) private var page
+
+    private func typingInField() -> Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.isFieldEditor == true
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            Button("Deshacer") {
+                if let page, !typingInField() { page.undo() } else { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
             }
-            .buttonStyle(.borderless)
-            ForEach(doc.children) { c in
-                Button { doc.flush(); model.route = .page(c.id) } label: {
-                    HStack(spacing: 10) {
-                        PageIcon(meta: c)
-                        Text(c.displayTitle)
-                        Spacer()
-                        Text(relativeDate(c.updated)).font(.caption).foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 6).padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.03)))
+            .keyboardShortcut("z")
+            Button("Rehacer") {
+                if let page, !typingInField() { page.redo() } else { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
             }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
         }
-        .padding(.top, 40)
     }
 }
 

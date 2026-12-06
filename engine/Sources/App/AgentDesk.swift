@@ -140,6 +140,7 @@ final class AgentDesk {
     }
 
     private func handle(_ op: String, _ a: [String: Any]) throws -> String {
+        Journal.log("pide a la app: \(op) " + Journal.brief(a), who: "agente")
         func str(_ k: String) -> String? { (a[k] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } }
         switch op {
         case "calendars", "events", "event_save", "event_delete":

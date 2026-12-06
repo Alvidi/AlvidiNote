@@ -87,6 +87,7 @@ final class LinkStore: ObservableObject {
     }
 
     func delete(_ id: String) {
+        Journal.log("Enlaces: quita «\(links.first { $0.id == id }?.title ?? id)»")
         if let link = links.first(where: { $0.id == id }), let icon = iconFile(for: link) { try? FileManager.default.removeItem(at: icon) }
         links.removeAll { $0.id == id }
         persist()
@@ -107,6 +108,7 @@ final class LinkStore: ObservableObject {
 
     /// Pone el enlace arrastrado en el sitio del enlace sobre el que pasa (entre los de su mismo tipo).
     func reorder(_ id: String, onto target: String) {
+        Journal.log("Enlaces: arrastra «\(links.first { $0.id == id }?.title ?? id)» sobre «\(links.first { $0.id == target }?.title ?? target)»")
         guard id != target, let from = links.firstIndex(where: { $0.id == id }), let to = links.firstIndex(where: { $0.id == target }),
               links[from].isLocal == links[to].isLocal else { return }
         links.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
@@ -183,6 +185,16 @@ final class LinkStore: ObservableObject {
             found.append((score, url))
         }
         return found.sorted { $0.score > $1.score }.map(\.url)
+    }
+
+    private var asked: Set<String> = []
+
+    /// Para un enlace puesto dentro de una página: si aún no tiene icono guardado, se pide (una vez).
+    func ensureIcon(for link: LinkItem) {
+        guard !link.isLocal, !asked.contains(link.id) else { return }
+        asked.insert(link.id)
+        if let file = iconFile(for: link), FileManager.default.fileExists(atPath: file.path) { return }
+        fetchIcon(for: link)
     }
 
     /// Pide el icono a la propia web: primero los que declara la página, luego los nombres habituales.
@@ -280,7 +292,7 @@ struct LinksScreen: View {
 }
 
 /// El icono de un enlace: el de la web, el del Finder, o la inicial sobre el verde de la app.
-private struct LinkIcon: View {
+struct LinkIcon: View {
     let link: LinkItem
     let size: CGFloat
     @EnvironmentObject var store: LinkStore

@@ -9,6 +9,7 @@ struct OptionsScreen: View {
         Form {
             AgentsOptions()
             DataOptions()
+            BackupOptions()
             LicenseOptions()
         }
         .formStyle(.grouped)
@@ -213,6 +214,13 @@ struct DataOptions: View {
             Text(model.store?.root.path ?? "Sin elegir").textSelection(.enabled).font(.callout)
             HStack {
                 Button("Mostrar en el Finder") { if let r = model.store?.root { NSWorkspace.shared.activateFileViewerSelecting([r]) } }
+                Button("Mostrar el diario") {
+                    guard let r = model.store?.root else { return }
+                    let file = r.appendingPathComponent(".diario/actividad.log")
+                    if FileManager.default.fileExists(atPath: file.path) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                    else { message = "Todavía no hay diario." }
+                }
+                .help("El registro de lo que se hace en la app (sin lo que escribes). Sirve para ver qué pasó cuando algo falla.")
                 Button("Mover a otra carpeta…") {
                     guard let parent = pickFolder(prompt: "Mover aquí") else { return }
                     model.moveData(toParent: parent)
