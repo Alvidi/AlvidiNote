@@ -19,6 +19,7 @@ Con **⌘K** buscas en todo: páginas, notas rápidas, enlaces, eventos del cale
 Una página es un documento. Puede tener otras páginas dentro, sin límite.
 
 - **Crear**: «Nueva página» en Inicio o en la barra lateral (⌘N).
+- **Título**: al pulsar Intro, el cursor baja a la primera línea.
 - **Escribir**: como en cualquier editor. `#` y un espacio hace un título, `-` una lista, `>` una cita.
 - **Icono**: pulsa el icono de la página para elegir un emoji o subir una imagen.
 - **Ordenar**: arrastra las páginas en la barra lateral para cambiarlas de sitio o meterlas dentro de otra.
@@ -30,13 +31,19 @@ Una página es un documento. Puede tener otras páginas dentro, sin límite.
 
 Escribe **/** al principio de una línea y elige qué poner. Hay tres grupos:
 
-1. **Texto**: títulos, listas, casillas para marcar, cita, código, separador, **cubo** e imagen.
+1. **Texto**: títulos, listas, casillas para marcar, cita, código, separador, **desplegable**, **destacado**, **cubo** e imagen.
 2. **Piezas**: página, tabla, base de datos, tablero, cuentas, pizarra y «Editado hace poco».
 3. **Enlaces**: una carpeta o archivo de tu Mac, un programa o una web. Se enlazan, no se copian.
 
 También puedes **arrastrar una carpeta o un archivo desde el Finder** a la página: queda como enlace. Una imagen arrastrada se pone como imagen.
 
 Una subpágina colocada en la página puede llevar **color de fondo**: en su menú (los tres puntos o el botón derecho) → «Color».
+
+### Desplegables y destacados
+
+- **Desplegable**: un título con flecha que esconde su texto. Sirve para recoger secciones largas.
+- **Destacado**: un recuadro con icono y color de fondo, para avisos, ejemplos o excepciones. Pulsando el icono cambias icono y color.
+- Dentro va texto (títulos, listas, negritas).
 
 ### Cubos
 
@@ -57,6 +64,9 @@ Un cubo es una caja con título donde agrupas bloques: páginas, enlaces, tabler
 - Suelta un bloque sobre el **lado** de otro y comparten fila (hasta tres). Suéltalo **encima o debajo** y cambia el orden.
 - Mientras arrastras, una etiqueta sigue al puntero y una marca verde enseña dónde va a caer.
 - Si llevas algo hacia el borde de arriba o de abajo, la página se desplaza sola.
+- **A otra página**: suelta el bloque sobre una página de la barra lateral y se va a ella. O sobre el centro de una subpágina de la misma página, y se mete dentro.
+- **Arriba del todo**: suelta una subpágina justo debajo de la última página de la barra lateral.
+- **«Mover a…»** (en el menú de cualquier página o base de datos): eliges el destino en una lista con buscador. **«Duplicar»** hace una copia con todo lo que lleva dentro.
 
 ### Deshacer
 
@@ -71,6 +81,7 @@ Si dentro de una página hay algo que no está colocado en su texto (por ejemplo
 ## Bases de datos, tableros y cuentas
 
 - **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero. Una celda se edita pulsándola.
+- **Agrupar y filtrar**: pulsa la cabecera de una columna de selección → «Agrupar por…» o «Filtrar». La tabla sale por apartados, o solo con las filas que cumplen.
 - **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras.
 - **Cuentas**: una tabla de gastos con su total.
 - **Fechas al calendario**: si la base de datos tiene un campo de fecha, el botón «Conectar al calendario» hace que sus filas salgan en el Calendario, cada una en su día. No se escriben en el calendario de Apple.

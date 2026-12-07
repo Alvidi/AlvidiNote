@@ -143,6 +143,9 @@ struct RootView: View {
                 .sheet(isPresented: $model.showSearch) { SearchSheet().environmentObject(model) }
             }
         }
+        // Lo que se arrastra desde una página, a la vista en toda la ventana (también sobre la barra lateral).
+        .overlay(alignment: .topLeading) { BlockGhostView() }
+        .sheet(item: $model.moving) { MoveSheet(id: $0.id).environmentObject(model) }
         .alert("Algo no ha ido bien", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("Vale", role: .cancel) { model.errorMessage = nil }
         } message: {

@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.8.0"
+    static let version = "0.9.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -17,6 +17,7 @@ enum MCPServer {
     - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
     - ICONOS: un emoji en `icon`, o una imagen del Mac con `icon_image` (ruta completa). Si el original lleva un icono que no es emoji ni imagen (los propios de Notion), pon el emoji que más se parezca.
     - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red).
+    - DESPLEGABLES (un título que esconde su texto; los «toggle» de Notion): una línea `<!-- desplegable: Título -->`, debajo el texto en Markdown y, para cerrar, `<!-- /desplegable -->`. DESTACADOS (los «callout»): `<!-- destacado: 💡 | blue -->`, el texto, y `<!-- /destacado -->` (icono y color: gray, brown, orange, yellow, green, blue, purple, pink, red).
     - ETIQUETAS de una base de datos (select): su color se da al crearla, con {name, color}, o después con `set_options`.
     - En el texto de una página puede haber líneas como `<!-- widget:… -->`, `<!-- enlace: … -->`, `<!-- fila -->`, `<!-- cubo: Título -->` o `<!-- base:… -->`: son bloques que el usuario ha colocado. No las borres ni las cambies al editar.
     Fechas: «2027-03-20» para un día entero, «2027-03-20T19:00» para una hora (hora local del Mac). Donde se pide el id de una página vale su título exacto. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta. No hace falta tocar la pantalla del usuario para nada de esto. Todo se guarda solo en el Mac del usuario: no apuntes sus cosas en ningún otro sitio. Si una herramienta dice que la app no responde, díselo al usuario tal cual.

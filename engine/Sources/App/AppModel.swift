@@ -16,6 +16,9 @@ enum Route: Hashable {
 }
 
 /// Estado global de la app: el almacén abierto, la lista de páginas y la navegación.
+/// Lo que se quiere mover con «Mover a…».
+struct MoveRequest: Identifiable { let id: String }
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var store: Store?
@@ -396,12 +399,118 @@ final class AppModel: ObservableObject {
         if case .page(let current) = route, byId[current] == nil { route = .archive }
     }
 
+    /// La página (o base de datos) para la que se está eligiendo un sitio nuevo con «Mover a…».
+    @Published var moving: MoveRequest?
+
+    /// Lleva una página o una base de datos a otra página (nil: a la raíz). Además de cambiarla de padre, la
+    /// quita del texto de la página donde estaba colocada y la coloca al final de la nueva, para que se vea allí.
     func move(_ id: String, into parent: String?) {
-        guard let store, id != parent else { return }
+        guard let store, id != parent, let page = byId[id] else { return }
+        if let parent, isDescendant(parent, of: id) {
+            Journal.log("Mover " + title(id) + " dentro de " + title(parent) + ": rechazado (es una de sus subpáginas)")
+            return
+        }
+        let old = page.parent
+        guard old != parent else { return }
         Journal.log("Mueve " + title(id) + " dentro de " + title(parent))
         let last = sidebarChildren(of: parent).map(\.order).max() ?? 0
-        perform { try store.update(id) { $0.meta.parent = parent; $0.meta.order = last + 1 } }
+        let mark = page.isDatabase ? "<!-- base:\(id) -->" : "<!-- pagina:\(id) -->"
+        perform {
+            if let old, let host = byId[old], !host.isDatabase {
+                try store.update(old) { $0.content = Self.removing(id, from: $0.content) }
+            }
+            try store.update(id) { $0.meta.parent = parent; $0.meta.order = last + 1 }
+            if let parent, let host = byId[parent], !host.isDatabase, !host.isWhiteboard {
+                try store.update(parent) { target in
+                    let text = Self.removing(id, from: target.content).trimmingCharacters(in: .whitespacesAndNewlines)
+                    target.content = text.isEmpty ? mark : text + "\n\n" + mark
+                }
+            }
+        }
+        diskChanged.send()
         if let parent { setExpanded(parent, true) }
+    }
+
+    /// Duplica una página o una base de datos con todo lo que lleva dentro (subpáginas, filas, bases de datos).
+    /// La copia queda justo debajo de la original. Devuelve su id.
+    @discardableResult
+    func duplicate(_ id: String) -> String? {
+        guard let store, let source = byId[id] else { return nil }
+        var made: String?
+        perform {
+            let copy = try duplicate(id, into: source.parent, top: true, store: store)
+            made = copy
+            guard let parent = source.parent, let host = byId[parent], !host.isDatabase, !host.isWhiteboard else { return }
+            let mark = source.isDatabase ? "<!-- base:\(copy) -->" : "<!-- pagina:\(copy) -->"
+            try store.update(parent) { page in
+                var lines = page.content.components(separatedBy: "\n")
+                if let i = lines.firstIndex(where: {
+                    let t = $0.trimmingCharacters(in: .whitespaces)
+                    return t.hasPrefix("<!-- pagina:\(id) ") || t.hasPrefix("<!-- base:\(id) ")
+                }) {
+                    lines.insert(contentsOf: source.isDatabase ? ["", mark] : [mark], at: i + 1)
+                    page.content = lines.joined(separator: "\n")
+                } else {
+                    let text = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    page.content = text.isEmpty ? mark : text + "\n\n" + mark
+                }
+            }
+        }
+        Journal.log("Duplica " + title(id) + (made == nil ? " (no se pudo)" : ""))
+        diskChanged.send()
+        return made
+    }
+
+    private func duplicate(_ id: String, into parent: String?, top: Bool, store: Store) throws -> String {
+        let page = try store.get(id)
+        let fresh = try store.create(title: page.meta.title + (top ? " (copia)" : ""), parent: parent, database: page.meta.isDatabase,
+                                     icon: page.meta.icon, content: "", props: page.meta.props, schema: page.meta.schema, view: page.meta.view)
+        let newId = fresh.meta.id
+        var content = page.content
+        for kid in store.children(of: id) {
+            let kidCopy = try duplicate(kid.id, into: newId, top: false, store: store)
+            content = content.replacingOccurrences(of: "pagina:\(kid.id) ", with: "pagina:\(kidCopy) ")
+                .replacingOccurrences(of: "base:\(kid.id) ", with: "base:\(kidCopy) ")
+        }
+        _ = try store.update(newId) { copy in
+            copy.content = content
+            copy.meta.type = page.meta.type
+            copy.meta.schema = page.meta.schema
+            copy.meta.view = page.meta.view
+            copy.meta.props = page.meta.props
+            copy.meta.cover = page.meta.cover
+            copy.meta.wide = page.meta.wide
+            copy.meta.color = page.meta.color
+            copy.meta.widgets = page.meta.widgets
+            copy.meta.order = top ? page.meta.order + 0.5 : page.meta.order
+        }
+        return newId
+    }
+
+    /// Lleva a otra página un trozo de contenido (un bloque arrastrado hasta ella en la barra lateral): se pone
+    /// al final de su texto. Las subpáginas y bases de datos que vayan dentro pasan a colgar de esa página.
+    func send(markdown: String, adopting children: [String], to target: String) {
+        guard let store, let host = byId[target], !host.isDatabase, !host.isWhiteboard else { return }
+        Journal.log("Lleva un bloque a " + title(target))
+        perform {
+            try store.update(target) { page in
+                let text = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                page.content = text.isEmpty ? markdown : text + "\n\n" + markdown
+            }
+            let last = sidebarChildren(of: target).map(\.order).max() ?? 0
+            for (index, child) in children.enumerated() where byId[child] != nil && child != target && !isDescendant(target, of: child) {
+                try store.update(child) { $0.meta.parent = target; $0.meta.order = last + Double(index + 1) }
+            }
+        }
+        diskChanged.send()
+        setExpanded(target, true)
+    }
+
+    /// Quita del texto de una página las líneas que colocan ahí esa subpágina o base de datos.
+    static func removing(_ id: String, from content: String) -> String {
+        let escaped = NSRegularExpression.escapedPattern(for: id)
+        guard let line = try? NSRegularExpression(pattern: "^[ \\t]*<!-- (pagina|base):" + escaped + "( [a-z_]+)? -->[ \\t]*\\n?", options: [.anchorsMatchLines]) else { return content }
+        return line.stringByReplacingMatches(in: content, range: NSRange(location: 0, length: (content as NSString).length), withTemplate: "")
     }
 
     func shift(_ id: String, by delta: Int) {

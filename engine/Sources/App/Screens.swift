@@ -424,6 +424,77 @@ struct FolderGrid: View {
 
 /// Una página de la raíz vista como una carpeta: su nombre y lo que tiene dentro.
 /// El menú del botón derecho de una página, igual en Inicio que en la barra lateral.
+/// «Mover a…»: elegir a qué página se lleva una página o una base de datos. Con buscador, como en Notion.
+struct MoveSheet: View {
+    let id: String
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @FocusState private var focused: Bool
+
+    private var candidates: [PageMeta] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return model.pages.filter { page in
+            !page.archived && !page.isDatabase && !page.isWhiteboard && page.id != id
+                && !model.isHidden(page.id) && !model.isDescendant(page.id, of: id)
+                && (q.isEmpty || page.displayTitle.localizedCaseInsensitiveContains(q))
+        }
+        .sorted { $0.updated > $1.updated }
+    }
+
+    private func row(_ title: String, _ detail: String, icon: AnyView, current: Bool, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            icon.frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).lineLimit(1)
+                if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer(minLength: 8)
+            if current { Text("Ya está aquí").font(.caption).foregroundStyle(.tertiary) }
+        }
+        .padding(.vertical, 5).padding(.horizontal, 8)
+        .contentShape(Rectangle())
+        .onTapGesture { if !current { action(); dismiss() } }
+        .opacity(current ? 0.5 : 1)
+    }
+
+    var body: some View {
+        let page = model.byId[id]
+        let list = Array(candidates.prefix(200))
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Mover «\(page?.displayTitle ?? "")» a…").font(.headline)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Buscar una página", text: $query).textFieldStyle(.plain).focused($focused)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        row("Arriba del todo", "Fuera de cualquier página", icon: AnyView(Image(systemName: "arrow.up.to.line").foregroundStyle(.secondary)),
+                            current: page?.parent == nil) { model.move(id, into: nil) }
+                        Divider().padding(.vertical, 4)
+                    }
+                    ForEach(list) { target in
+                        row(target.displayTitle, model.path(of: target.id).map(\.displayTitle).joined(separator: " / "),
+                            icon: AnyView(PageIcon(meta: target)), current: page?.parent == target.id) { model.move(id, into: target.id) }
+                    }
+                    if list.isEmpty { Text("Ninguna página con ese nombre.").foregroundStyle(.secondary).padding(8) }
+                }
+            }
+            .frame(height: 340)
+            HStack {
+                Spacer()
+                Button("Cancelar") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 460)
+        .onAppear { DispatchQueue.main.async { focused = true } }
+    }
+}
+
 private struct PageMenu: ViewModifier {
     let page: PageMeta
     @EnvironmentObject var model: AppModel
@@ -438,6 +509,8 @@ private struct PageMenu: ViewModifier {
             Button("Subir") { model.shift(page.id, by: -1) }
             Button("Bajar") { model.shift(page.id, by: 1) }
             if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
+            Button("Mover a…") { model.moving = MoveRequest(id: page.id) }
+            Button("Duplicar") { model.duplicate(page.id) }
             Divider()
             Button("Archivar") { model.setArchived(page.id, true) }
         }

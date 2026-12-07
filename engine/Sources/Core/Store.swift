@@ -49,6 +49,10 @@ struct DbView: Codable, Hashable {
     var budget: BudgetConfig?       // si es una tabla de gastos: qué columnas usar para el total
     /// La propiedad de fecha conectada al calendario: sus filas salen en el Calendario de la app, en su día.
     var calendar: String?
+    /// La propiedad por la que se agrupa la tabla (una selección): las filas salen por apartados.
+    var tableGroup: String?
+    /// Filtros de la tabla: de cada propiedad, la opción que tienen que tener las filas ("" = sin valor).
+    var filters: [String: String]?
 }
 
 /// Tabla de gastos: precio × periodicidad, contando solo los activos.

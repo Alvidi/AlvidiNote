@@ -20,8 +20,10 @@
 AlvidiNote junta en una sola app de Mac lo que suele estar repartido en varias: notas, bases de datos, calendario, enlaces e inversiones. Sin cuentas ni servidores: todo se guarda como archivos de texto en una carpeta tuya.
 
 - **Notas**: páginas dentro de páginas, con un editor tipo Notion (títulos, listas, tareas, tablas, imágenes y código con colores según el lenguaje).
-- **Bases de datos**: en tabla o en tablero; cada fila es también una página. Un campo de fecha se puede conectar al calendario.
+- **Bases de datos**: en tabla (agrupada y filtrada si quieres) o en tablero; cada fila es también una página. Un campo de fecha se puede conectar al calendario.
 - **Todo se mete en la página con «/»**: tablas, bases de datos, tableros, cuentas, pizarras, enlaces a webs o a carpetas y programas del Mac (enlazados, no copiados) y un resumen de lo editado hace poco.
+- **Desplegables y destacados**: secciones que se recogen y recuadros de aviso con icono y color.
+- **Mover sin lío**: arrastra un bloque a otra página de la barra lateral, o usa «Mover a…» y «Duplicar».
 - **Cubos**: cajas con título donde agrupas bloques. Se arrastran, se ponen uno al lado de otro y se encogen. Con ellos una página hace de centro de un proyecto.
 - **Tareas**: un tablero tipo Trello, con sus columnas Por hacer, En curso y Hecho.
 - **Pizarra**: una página para dibujar a mano.

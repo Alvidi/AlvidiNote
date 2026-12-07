@@ -96,6 +96,14 @@ struct CommitField: View {
 
     var body: some View {
         if editing {
+            // El tamaño lo da un texto invisible con lo escrito: así el campo no baila al teclear cuando va
+            // ajustado a su contenido (el título de un cubo).
+            Text((text.isEmpty ? (placeholder.isEmpty ? " " : placeholder) : text) + "  ")
+                .fontWeight(bold ? .medium : .regular)
+                .lineLimit(1)
+                .hidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .fontWeight(bold ? .medium : .regular)
@@ -112,6 +120,7 @@ struct CommitField: View {
                 }
                 .onSubmit { commit(); editing = false }
                 .onChange(of: focused) { if !focused { commit(); editing = false } }
+                }
         } else {
             Text(initial.isEmpty ? (placeholder.isEmpty ? " " : placeholder) : initial)
                 .fontWeight(bold ? .medium : .regular)
@@ -273,6 +282,12 @@ struct DatabaseView: View {
         if !q.isEmpty {
             rows = rows.filter { norm($0.title + " " + ($0.props?.values.map(\.display).joined(separator: " ") ?? "")).contains(q) }
         }
+        for (prop, wanted) in view.filters ?? [:] where schema.contains(where: { $0.id == prop }) {
+            rows = rows.filter { row in
+                let have = row.props?[prop]?.strings.filter { !$0.isEmpty } ?? []
+                return wanted.isEmpty ? have.isEmpty : have.contains(wanted)
+            }
+        }
         if let sortBy, let def = schema.first(where: { $0.id == sortBy }) {
             rows.sort { a, b in
                 let va = def.type == .title ? PropValue.text(a.title) : a.props?[def.id]
@@ -284,6 +299,42 @@ struct DatabaseView: View {
             }
         }
         return rows
+    }
+
+    /// La selección por la que está agrupada la tabla, si la hay.
+    private var tableGroupDef: PropDef? {
+        guard let id = view.tableGroup else { return nil }
+        return schema.first { $0.id == id && ($0.type == .select || $0.type == .multiSelect) }
+    }
+
+    private func setTableGroup(_ prop: String?) {
+        var v = view
+        v.tableGroup = prop
+        doc.setView(v)
+    }
+
+    private func setFilter(_ prop: String, _ value: String?) {
+        var v = view
+        var filters = v.filters ?? [:]
+        filters[prop] = value
+        v.filters = filters.isEmpty ? nil : filters
+        doc.setView(v)
+    }
+
+    /// Las filas repartidas por apartados, en el orden de las opciones; al final, las que no tienen ninguna.
+    private func grouped(_ rows: [PageMeta], by def: PropDef) -> [(key: String, color: String, rows: [PageMeta])] {
+        var buckets: [String: [PageMeta]] = [:]
+        for row in rows {
+            let key = row.props?[def.id]?.strings.first { !$0.isEmpty } ?? ""
+            buckets[key, default: []].append(row)
+        }
+        var out: [(key: String, color: String, rows: [PageMeta])] = []
+        for option in def.options ?? [] {
+            if let list = buckets.removeValue(forKey: option.name) { out.append((option.name, option.color, list)) }
+        }
+        for (key, list) in buckets.sorted(by: { $0.key < $1.key }) where !key.isEmpty { out.append((key, "gray", list)) }
+        if let none = buckets[""] { out.append(("", "gray", none)) }
+        return out
     }
 
     private func connectCalendar(_ prop: String?) {
@@ -478,9 +529,26 @@ struct DatabaseView: View {
                 }
                 .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
 
-                ForEach(rows) { row in
-                    DbTableRow(row: row, schema: schema, widths: widths,
-                               budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
+                if let group = tableGroupDef {
+                    // Agrupada: un apartado por opción, con su etiqueta y cuántas filas tiene.
+                    ForEach(grouped(rows, by: group), id: \.key) { part in
+                        HStack(spacing: 8) {
+                            OptionChip(name: part.key.isEmpty ? "Sin \(group.name.lowercased())" : part.key, color: part.color)
+                            Text("\(part.rows.count)").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 8).padding(.top, 10)
+                        .frame(height: 38, alignment: .leading)
+                        .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
+                        ForEach(part.rows) { row in
+                            DbTableRow(row: row, schema: schema, widths: widths,
+                                       budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
+                        }
+                    }
+                } else {
+                    ForEach(rows) { row in
+                        DbTableRow(row: row, schema: schema, widths: widths,
+                                   budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
+                    }
                 }
 
                 Button { addRow() } label: {
@@ -493,6 +561,10 @@ struct DatabaseView: View {
                 HStack(spacing: 4) {
                     Text("Recuento").foregroundStyle(.tertiary)
                     Text("\(rows.count)").foregroundStyle(.secondary)
+                    if !(view.filters ?? [:]).isEmpty {
+                        Text("· con filtro").foregroundStyle(Theme.green)
+                        Button("Quitar filtros") { var v = view; v.filters = nil; doc.setView(v) }.buttonStyle(.borderless)
+                    }
                 }
                 .font(.caption)
                 .padding(.horizontal, 8).padding(.top, 6)
@@ -513,6 +585,25 @@ struct DatabaseView: View {
             Button("Ordenar A → Z") { sortBy = def.id; ascending = true }
             Button("Ordenar Z → A") { sortBy = def.id; ascending = false }
             if sortBy == def.id { Button("Quitar orden") { sortBy = nil } }
+            if def.type == .select || def.type == .multiSelect {
+                Divider()
+                if view.tableGroup == def.id {
+                    Button("Quitar la agrupación") { setTableGroup(nil) }
+                } else {
+                    Button("Agrupar por «\(def.name)»") { setTableGroup(def.id) }
+                }
+                Menu("Filtrar") {
+                    let current = view.filters?[def.id]
+                    ForEach(def.options ?? [], id: \.name) { option in
+                        Button(option.name + (current == option.name ? "  ✓" : "")) { setFilter(def.id, option.name) }
+                    }
+                    Button("Sin \(def.name.lowercased())" + (current == "" ? "  ✓" : "")) { setFilter(def.id, "") }
+                    if current != nil {
+                        Divider()
+                        Button("Quitar este filtro") { setFilter(def.id, nil) }
+                    }
+                }
+            }
             if def.type == .date {
                 Divider()
                 if doc.page?.meta.view?.calendar == def.id {
@@ -535,6 +626,8 @@ struct DatabaseView: View {
                 Image(systemName: def.type.symbol).foregroundStyle(.tertiary)
                 Text(def.name).lineLimit(1)
                 if sortBy == def.id { Image(systemName: ascending ? "arrow.down" : "arrow.up").foregroundStyle(Theme.green) }
+                if view.filters?[def.id] != nil { Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(Theme.green) }
+                if view.tableGroup == def.id { Image(systemName: "rectangle.grid.1x2").foregroundStyle(Theme.green) }
             }
             .font(.callout)
             .foregroundStyle(.secondary)

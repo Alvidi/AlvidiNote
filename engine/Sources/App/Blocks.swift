@@ -5,7 +5,7 @@ import AppKit
 // texto (editor), tablas simples (tablas Markdown), bases de datos insertadas (<!-- base:ID -->)
 // y enlaces a subpáginas (<!-- pagina:ID -->), que se ven como una fila con su icono y su título.
 
-enum EmbedKind { case table, database, budget, page, code, board, whiteboard, folder, app, web, recent, box }
+enum EmbedKind { case table, database, budget, page, code, board, whiteboard, folder, app, web, recent, box, toggle, callout }
 
 enum Segment: Identifiable, Equatable {
     case text(id: UUID, String)
@@ -22,20 +22,25 @@ enum Segment: Identifiable, Equatable {
     case row(id: UUID, [Segment])
     /// Un cubo: una caja con título donde se meten bloques, para moverlos juntos.
     case box(id: UUID, title: String, [Segment])
+    /// Un trozo de texto con marco propio. `kind` es «desplegable» (un título que esconde su texto; `head` es el
+    /// título) o «destacado» (un aviso con icono y color de fondo; `head` es "icono | color").
+    case note(id: UUID, kind: String, head: String, text: String, open: Bool)
 
     var id: UUID {
         switch self {
         case .text(let id, _), .table(let id, _), .database(let id, _), .pageLink(let id, _), .widget(let id, _), .row(let id, _), .box(let id, _, _), .link(let id, _, _): return id
         case .code(let id, _, _): return id
+        case .note(let id, _, _, _, _): return id
         }
     }
+    var isNote: Bool { if case .note = self { return true }; return false }
     var isText: Bool { if case .text = self { return true }; return false }
     var isBox: Bool { if case .box = self { return true }; return false }
     var isLink: Bool { if case .link = self { return true }; return false }
     /// Un bloque suelto de los que caben dentro de un cubo (ni texto, ni fila, ni otro cubo).
     var isPlain: Bool {
         switch self {
-        case .text, .row, .box: return false
+        case .text, .row, .box, .note: return false
         default: return true
         }
     }
@@ -56,6 +61,9 @@ enum Segments {
     static let rowEnd = "<!-- /fila -->"
     static let boxStart = "<!-- cubo:"
     static let boxEnd = "<!-- /cubo -->"
+    /// «<!-- desplegable: Título -->» (cerrado), «<!-- desplegable abierto: Título -->», «<!-- destacado: 💡 | blue -->».
+    static let noteStart = try! NSRegularExpression(pattern: #"^<!-- (desplegable|destacado)( abierto)?:(.*)-->$"#)
+    static func noteEnd(_ kind: String) -> String { "<!-- /\(kind) -->" }
 
     static func isTableLine(_ l: String) -> Bool { l.trimmingCharacters(in: .whitespaces).hasPrefix("|") }
     static func isSeparator(_ l: String) -> Bool {
@@ -114,9 +122,33 @@ enum Segments {
         // Lo mismo para un cubo, con su título.
         var boxLines: [String]? = nil
         var boxTitle = ""
+        // Y para un desplegable o un destacado: su texto se guarda tal cual hasta la línea que lo cierra.
+        var noteLines: [String]? = nil
+        var noteKind = "", noteHead = "", noteOpen = false
         for line in md.components(separatedBy: "\n") {
             if !inFence {
                 let bare = line.trimmingCharacters(in: .whitespaces)
+                if rowLines == nil, boxLines == nil {
+                    if let lines = noteLines {
+                        if bare == noteEnd(noteKind) {
+                            out.append(.note(id: UUID(), kind: noteKind, head: noteHead, text: lines.joined(separator: "\n").trimmingCharacters(in: .newlines), open: noteOpen))
+                            noteLines = nil
+                        } else {
+                            noteLines = lines + [line]
+                        }
+                        continue
+                    }
+                    let nsBare = bare as NSString
+                    if let m = noteStart.firstMatch(in: bare, range: NSRange(location: 0, length: nsBare.length)) {
+                        flushTable()
+                        flushText()
+                        noteKind = nsBare.substring(with: m.range(at: 1))
+                        noteOpen = m.range(at: 2).location != NSNotFound
+                        noteHead = nsBare.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
+                        noteLines = []
+                        continue
+                    }
+                }
                 if rowLines == nil {
                     if boxLines == nil, bare.hasPrefix(boxStart), bare.hasSuffix("-->") {
                         flushTable()
@@ -209,6 +241,10 @@ enum Segments {
         // Una fila sin cerrar (archivo tocado a mano): lo que tenía se trata como contenido normal.
         if let lines = rowLines { out.append(contentsOf: parse(lines.joined(separator: "\n"))) }
         if let lines = boxLines { out.append(contentsOf: parse(lines.joined(separator: "\n"))) }
+        // Sin cerrar: se conserva igualmente, con lo que llevara.
+        if let lines = noteLines {
+            out.append(.note(id: UUID(), kind: noteKind, head: noteHead, text: lines.joined(separator: "\n").trimmingCharacters(in: .newlines), open: noteOpen))
+        }
         flushTable()
         flushText()
         return normalized(out)
@@ -264,6 +300,10 @@ enum Segments {
             case .box(_, let title, let items):
                 let clean = title.replacingOccurrences(of: "-->", with: "").replacingOccurrences(of: "\n", with: " ")
                 parts.append(boxStart + " " + clean + " -->" + (items.isEmpty ? "" : "\n\n" + serialize(items)) + "\n\n" + boxEnd)
+            case .note(_, let kind, let head, let text, let open):
+                let clean = head.replacingOccurrences(of: "-->", with: "").replacingOccurrences(of: "\n", with: " ")
+                let body = text.trimmingCharacters(in: .newlines)
+                parts.append("<!-- \(kind)\(open && kind == "desplegable" ? " abierto" : ""): \(clean) -->" + (body.isEmpty ? "" : "\n" + body) + "\n" + noteEnd(kind))
             case .pageLink(_, let id):
                 // Varias subpáginas seguidas quedan juntas, sin línea en blanco entre ellas.
                 if let last = parts.last, last.hasPrefix("<!-- pagina:") { parts[parts.count - 1] = last + "\n<!-- pagina:\(id) -->" }
@@ -296,6 +336,8 @@ struct PageBlocks: View {
     @State private var dragId: UUID?
     @State private var target: UUID?
     @State private var zone: Zone = .below
+    /// La página de la barra lateral sobre la que está lo que se arrastra (para llevarlo a ella).
+    @State private var sideTarget: String?
 
     private func addAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top ? { addLine(after: id) } : nil }
     private func besideAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top && !locked ? { beside(id) } : nil }
@@ -315,7 +357,9 @@ struct PageBlocks: View {
         case .database(let id, let dbId):
             BlockChrome(onAdd: addAction(id, place), deleteTitle: "Archivar la base de datos", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
                         onDelete: { remove(id); model.setArchived(dbId, true) },
-                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box,
+                        onMove: locked ? nil : { doc.flush(); model.moving = MoveRequest(id: dbId) },
+                        onDuplicate: locked ? nil : { doc.flush(); model.duplicate(dbId) }) {
                 InlineDatabase(dbId: dbId, onRemove: { remove(id) })
             }
         case .code(let id, let lang, let text):
@@ -338,7 +382,9 @@ struct PageBlocks: View {
                             let page = String(pageId.split(separator: " ").first ?? "")
                             update(id, .pageLink(id: id, name.map { page + " " + $0 } ?? page))
                             Journal.log("Página: cambia el color de una subpágina")
-                        }) {
+                        },
+                        onMove: locked ? nil : { doc.flush(); model.moving = MoveRequest(id: String(pageId.split(separator: " ").first ?? "")) },
+                        onDuplicate: locked ? nil : { doc.flush(); model.duplicate(String(pageId.split(separator: " ").first ?? "")) }) {
                 PageLinkRow(pageId: pageId)
                     .environment(\.blockDragId, id.uuidString)
             }
@@ -358,6 +404,14 @@ struct PageBlocks: View {
                 .environment(\.blockDragId, id.uuidString)
                 .frame(maxWidth: place == .top ? 150 : .infinity, alignment: .leading)
                 .padding(.leading, place == .top ? 36 : 0)
+        case .note(let id, let kind, let head, let text, let open):
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: kind == "destacado" ? "Eliminar el destacado" : "Eliminar el desplegable",
+                        onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) },
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place)) {
+                NoteBlock(kind: kind, head: head, text: text, open: open, editable: !locked) { newHead, newText, newOpen in
+                    update(id, .note(id: id, kind: kind, head: newHead, text: newText, open: newOpen))
+                }
+            }
         case .text, .row, .box:
             EmptyView()
         }
@@ -519,6 +573,11 @@ struct PageBlocks: View {
                     placed(id, chrome(seg, .top))
                         .padding(.leading, MarkdownTextView.gutter - 40)
                         .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
+                case .note(let id, _, _, _, _):
+                    placed(id, chrome(seg, .top))
+                        .padding(.vertical, 4)
+                        .padding(.leading, MarkdownTextView.gutter - 40)
+                        .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
                 case .widget(let id, _), .box(let id, _, _):
                     placed(id, chrome(seg, .top))
                         .padding(.vertical, 5)
@@ -546,7 +605,13 @@ struct PageBlocks: View {
             linkFiles(files, at: location)
             return true
         }
-        .overlay(alignment: .topLeading) { BlockGhostView() }
+        // Dónde empiezan los bloques dentro de la ventana: con eso, el punto del arrastre se pasa a coordenadas de
+        // la ventana (para la etiqueta y para saber si está sobre la barra lateral).
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { BlockGhost.shared.origin = geo.frame(in: .global).origin }
+                .onChange(of: geo.frame(in: .global).origin) { _, now in BlockGhost.shared.origin = now }
+        })
         .coordinateSpace(name: Self.space)
         .onPreferenceChange(BlockFrames.self) { frames = $0 }
         .environment(\.blockDrag, locked ? nil : BlockDrag(changed: dragChanged, ended: dragEnded))
@@ -578,6 +643,7 @@ struct PageBlocks: View {
         case .database(_, let dbId): return (model.byId[dbId]?.displayTitle ?? "Base de datos", "tablecells")
         case .table: return ("Tabla", "tablecells")
         case .code: return ("Código", "chevron.left.forwardslash.chevron.right")
+        case .note(_, let kind, let head, _, _): return (kind == "destacado" ? "Destacado" : (head.isEmpty ? "Desplegable" : head), kind == "destacado" ? "lightbulb" : "chevron.right.square")
         case .widget: return ("Editado hace poco", "clock")
         default: return ("Bloque", "square.on.square")
         }
@@ -596,16 +662,42 @@ struct PageBlocks: View {
             Journal.log("Página: empieza a arrastrar «\(ghost.label)»")
             // Cerca del borde de arriba o de abajo, la página se desplaza sola; lo arrastrado sigue bajo el puntero.
             DragAutoScroll.shared.start { dy in
-                guard let last = BlockGhost.shared.point else { return }
+                guard let last = BlockGhost.shared.local else { return }
                 dragMoved(key, to: CGPoint(x: last.x, y: last.y + dy))
             }
         }
-        ghost.point = point
+        ghost.local = point
+        let global = CGPoint(x: point.x + ghost.origin.x, y: point.y + ghost.origin.y)
+        ghost.point = global
+        // Sobre una página de la barra lateral: al soltar, el bloque se va a esa página.
+        if let side = SidebarTargets.shared.hit(global), canSend(moving, to: side) {
+            if sideTarget != side {
+                sideTarget = side
+                model.drag.dropTarget = SidebarDrop(id: side, zone: .inside)
+                ghost.hint = "Llevar a «\(model.byId[side]?.displayTitle ?? "")»"
+            }
+            if target != nil { target = nil }
+            return
+        } else if SidebarTargets.shared.hitsRoot(global), Self.children(in: moving).count == 1, !moving.isBox {
+            // Debajo de la última página de la barra lateral: una subpágina o base de datos sale arriba del todo.
+            if sideTarget != "" {
+                sideTarget = ""
+                model.drag.dropTarget = nil
+                ghost.hint = "Sacar arriba del todo"
+            }
+            if target != nil { target = nil }
+            return
+        } else if sideTarget != nil {
+            sideTarget = nil
+            model.drag.dropTarget = nil
+            ghost.hint = nil
+        }
         // Lo que lleva dentro el propio cubo que se arrastra no cuenta como destino.
         var own: Set<UUID> = [id]
         if case .box(_, _, let items) = moving { own.formUnion(items.map(\.id)) }
         var now: Zone
         var hitKey: UUID
+        var hint: String? = nil
         // Lo que está dentro de algún cubo.
         var inner: Set<UUID> = []
         func collect(_ list: [Segment]) {
@@ -630,7 +722,13 @@ struct PageBlocks: View {
             let fy = (point.y - r.minY) / max(1, r.height)
             let found = Self.find(hit.key, in: segments)
             hitKey = hit.key
-            if moving.isPlain, inner.contains(hit.key), let found {
+            if case .pageLink(_, let ref)? = found, fy > 0.22, fy < 0.78, point.x - r.minX > 30,
+               canSend(moving, to: String(ref.split(separator: " ").first ?? "")) {
+                // Sobre una subpágina, por el centro: el bloque se mete dentro de esa página (como en Notion).
+                // Por su borde de arriba o de abajo sigue siendo «encima» o «debajo».
+                now = .inside
+                hint = "Meter en «\(model.byId[String(ref.split(separator: " ").first ?? "")]?.displayTitle ?? "")»"
+            } else if moving.isPlain, inner.contains(hit.key), let found {
                 now = beside(found, r)
             } else if moving.isPlain, case .box(_, _, let items)? = found {
                 // Un bloque sobre un cubo: pegado a un borde, al lado del cubo; por dentro, dentro.
@@ -671,6 +769,7 @@ struct PageBlocks: View {
             now = point.y < near.value.midY ? .above : .below
         }
         if target != hitKey || zone != now { target = hitKey; zone = now }
+        if ghost.hint != hint { ghost.hint = hint }
     }
 
     private enum Dropped { case placed, around, no }
@@ -733,14 +832,64 @@ struct PageBlocks: View {
         return .no
     }
 
+    /// Las subpáginas y bases de datos que van dentro de un bloque (él mismo, o lo que lleve un cubo o una fila).
+    private static func children(in seg: Segment) -> [String] {
+        switch seg {
+        case .pageLink(_, let ref): return [String(ref.split(separator: " ").first ?? "")]
+        case .database(_, let id): return [id]
+        case .row(_, let items), .box(_, _, let items): return items.flatMap { children(in: $0) }
+        default: return []
+        }
+    }
+
+    /// ¿Se puede llevar este bloque a esa página? No a sí misma, ni a una base de datos, ni dentro de algo suyo.
+    private func canSend(_ seg: Segment, to page: String) -> Bool {
+        guard page != doc.id, let host = model.byId[page], !host.isDatabase, !host.isWhiteboard, !host.isLocked else { return false }
+        return Self.children(in: seg).allSatisfy { $0 != page && !model.isDescendant(page, of: $0) }
+    }
+
+    /// Lleva un bloque a otra página: sale de esta y aparece al final de aquella.
+    private func send(_ id: UUID, to page: String) {
+        var list = segments
+        guard let moved = Self.take(id, from: &list) else { return }
+        Journal.log("Página: lleva «\(ghostLabel(moved).0)» " + (page.isEmpty ? "arriba del todo" : "a otra página de la barra lateral"))
+        withAnimation(.snappy(duration: 0.2)) { segments = Segments.normalized(Self.tidy(list)) }
+        commit()
+        doc.flush()
+        if page.isEmpty {
+            // Arriba del todo: deja de colgar de ninguna página.
+            for child in Self.children(in: moved) { model.move(child, into: nil) }
+        } else {
+            model.send(markdown: Segments.serialize([moved]), adopting: Self.children(in: moved), to: page)
+        }
+    }
+
     private func dragEnded(_ key: String) {
         DragAutoScroll.shared.stop()
+        if let side = sideTarget, let id = UUID(uuidString: key) {
+            sideTarget = nil
+            model.drag.dropTarget = nil
+            BlockGhost.shared.hint = nil
+            BlockGhost.shared.point = nil
+            withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
+            send(id, to: side)
+            return
+        }
         defer {
             BlockGhost.shared.point = nil
             withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
         }
+        if let p = BlockGhost.shared.point, SidebarTargets.shared.visible.contains(p) {
+            let t = SidebarTargets.shared
+            Journal.log("Página: suelta sobre la barra lateral sin página debajo (puntero \(Int(p.x)),\(Int(p.y)); barra \(Int(t.visible.minX))-\(Int(t.visible.maxX)) × \(Int(t.visible.minY))-\(Int(t.visible.maxY)); filas \(t.rows.count); origen \(Int(t.origin.y)))")
+        }
         guard let id = UUID(uuidString: key), let target, target != id else {
             Journal.log("Página: suelta lo que arrastraba sin destino (no estaba sobre otro bloque)")
+            return
+        }
+        // Soltado dentro de una subpágina: se va a esa página.
+        if zone == .inside, case .pageLink(_, let ref)? = Self.find(target, in: segments) {
+            send(id, to: String(ref.split(separator: " ").first ?? ""))
             return
         }
         var list = segments
@@ -1110,6 +1259,10 @@ struct PageBlocks: View {
             return .widget(id: UUID(), "recientes")
         case .box:
             return .box(id: UUID(), title: "Cubo", [])
+        case .toggle:
+            return .note(id: UUID(), kind: "desplegable", head: "", text: "", open: true)
+        case .callout:
+            return .note(id: UUID(), kind: "destacado", head: "💡 | gray", text: "", open: true)
         case .code:
             return .code(id: UUID(), lang: "", text: "")
         }
@@ -1221,6 +1374,7 @@ final class DragAutoScroll {
         let clip = scroll.contentView
         let frame = scroll.convert(scroll.bounds, to: nil)   // en la ventana: y crece hacia arriba
         var speed: CGFloat = 0
+        guard p.x >= frame.minX, p.x <= frame.maxX else { return }
         if p.y > frame.maxY - edge { speed = -min(1, (p.y - (frame.maxY - edge)) / edge) }
         else if p.y < frame.minY + edge { speed = min(1, ((frame.minY + edge) - p.y) / edge) }
         guard speed != 0 else { return }
@@ -1240,7 +1394,14 @@ final class DragAutoScroll {
 /// solo repinte la etiqueta, no la página entera.
 final class BlockGhost: ObservableObject {
     static let shared = BlockGhost()
+    /// Dónde va el puntero, en la ventana (para pintar la etiqueta).
     @Published var point: CGPoint?
+    /// Lo mismo, en el espacio de los bloques de la página (para saber sobre cuál está).
+    var local: CGPoint?
+    /// Dónde empieza el espacio de los bloques dentro de la ventana.
+    var origin: CGPoint = .zero
+    /// Qué pasará al soltar, cuando no es evidente (sobre la barra lateral).
+    @Published var hint: String?
     var label = ""
     var symbol = "square.on.square"
 }
@@ -1250,15 +1411,20 @@ struct BlockGhostView: View {
 
     var body: some View {
         if let p = ghost.point {
-            Label(ghost.label, systemImage: ghost.symbol)
+            GeometryReader { geo in
+            VStack(alignment: .leading, spacing: 2) {
+                Label(ghost.label, systemImage: ghost.symbol)
+                if let hint = ghost.hint { Text(hint).font(.caption).foregroundStyle(Theme.green) }
+            }
                 .font(.callout.weight(.medium)).lineLimit(1)
                 .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Capsule().fill(.regularMaterial))
-                .overlay(Capsule().strokeBorder(Theme.green.opacity(0.7), lineWidth: 1.5))
+                .background(RoundedRectangle(cornerRadius: 12).fill(.regularMaterial))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.green.opacity(0.7), lineWidth: 1.5))
                 .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
                 .fixedSize()
-                .offset(x: p.x + 12, y: p.y + 10)
-                .allowsHitTesting(false)
+                .offset(x: p.x - geo.frame(in: .global).minX + 12, y: p.y - geo.frame(in: .global).minY + 10)
+            }
+            .allowsHitTesting(false)
         }
     }
 }
@@ -1315,6 +1481,10 @@ struct BlockChrome<Content: View>: View {
     var dots = false
     /// «Color»: pinta el fondo del bloque (nil: sin color).
     var onColor: ((String?) -> Void)? = nil
+    /// «Mover a…»: llevar lo que enlaza (una subpágina, una base de datos) a otra página.
+    var onMove: (() -> Void)? = nil
+    /// «Duplicar» lo que enlaza.
+    var onDuplicate: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @State private var hover = false
     @Environment(\.blockDrag) private var drag
@@ -1329,6 +1499,8 @@ struct BlockChrome<Content: View>: View {
             if let onBeside { items.append(.init(title: "Poner al lado del bloque de arriba", symbol: "rectangle.split.2x1", action: onBeside)) }
         }
         if let onWrap { items.append(.init(title: "Meter en un cubo", symbol: "shippingbox", action: onWrap)) }
+        if let onMove { items.append(.init(title: "Mover a…", symbol: "arrow.turn.up.right", action: onMove)) }
+        if let onDuplicate { items.append(.init(title: "Duplicar", symbol: "plus.square.on.square", action: onDuplicate)) }
         if let onColor {
             let colors = [PopMenu.Item(title: "Sin color", symbol: "circle.slash", action: { onColor(nil) })]
                 + PageTint.names.map { name, label in PopMenu.Item(title: label, symbol: "circle.fill", action: { onColor(name) }) }
@@ -1351,6 +1523,8 @@ struct BlockChrome<Content: View>: View {
             if let onBeside { Button("Poner al lado del bloque de arriba") { onBeside() } }
         }
         if let onWrap { Button("Meter en un cubo") { onWrap() } }
+        if let onMove { Button("Mover a…") { onMove() } }
+        if let onDuplicate { Button("Duplicar") { onDuplicate() } }
         if let onColor {
             Menu("Color") {
                 Button("Sin color") { onColor(nil) }
@@ -1425,6 +1599,80 @@ struct BlockChrome<Content: View>: View {
                 .contextMenu { if dots { menuItems } }
         }
         .onHover { hover = $0 }
+    }
+}
+
+/// Un desplegable (título que esconde su texto) o un destacado (aviso con icono y color de fondo).
+struct NoteBlock: View {
+    let kind: String
+    let head: String
+    let text: String
+    let open: Bool
+    let editable: Bool
+    /// Cabecera, texto y si está abierto.
+    let onChange: (String, String, Bool) -> Void
+    @EnvironmentObject var model: AppModel
+
+    static let icons = ["💡", "⚠️", "❗", "✅", "📌", "ℹ️", "🎲", "⚔️", "📖", "⭐️"]
+
+    private var icon: String {
+        let first = head.split(separator: "|").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return first.isEmpty ? "💡" : first
+    }
+    private var color: String {
+        let parts = head.split(separator: "|")
+        let name = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "gray"
+        return SimpleTable.colors.contains(name) ? name : "gray"
+    }
+
+    private var editor: some View {
+        MarkdownEditor(
+            text: Binding(get: { text }, set: { onChange(head, $0, open) }),
+            reloadToken: 0,
+            resolveImage: { [weak store = model.store] path in store?.resolve(markdownPath: path) },
+            saveImage: { [weak store = model.store] data, name in try? store?.saveAttachment(data: data, name: name) },
+            editable: editable
+        )
+        .padding(.leading, -MarkdownTextView.gutter + 4)
+    }
+
+    var body: some View {
+        if kind == "destacado" {
+            HStack(alignment: .top, spacing: 6) {
+                Menu {
+                    ForEach(Self.icons, id: \.self) { one in Button(one) { onChange("\(one) | \(color)", text, true) } }
+                    Divider()
+                    Menu("Color") {
+                        ForEach(PageTint.names, id: \.0) { name, label in Button(label) { onChange("\(icon) | \(name)", text, true) } }
+                    }
+                } label: { Text(icon).font(.system(size: 18)) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(!editable)
+                .help("Cambiar el icono o el color")
+                .padding(.top, 3)
+                editor
+            }
+            .padding(.vertical, 8).padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(SimpleTable.tint(color).opacity(0.16)))
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Button { onChange(head, text, !open) } label: {
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .frame(width: 22, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(open ? "Cerrar" : "Abrir")
+                    CommitField(initial: head, placeholder: "Desplegable: escribe aquí el título", bold: true) { onChange($0, text, open) }
+                        .font(.system(size: MarkdownTextView.bodySize))
+                        .disabled(!editable)
+                }
+                if open { editor.padding(.leading, 26) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

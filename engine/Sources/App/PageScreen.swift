@@ -276,7 +276,16 @@ struct PageScreen: View {
 
                 TextField(isDb ? "Base de datos sin título" : "Sin título", text: Binding(
                     get: { doc.title },
-                    set: { doc.setTitle($0.replacingOccurrences(of: "\n", with: " ")) }
+                    set: { new in
+                        // Intro en el título baja a escribir en la primera línea de la página.
+                        if new.contains("\n") {
+                            doc.setTitle(new.replacingOccurrences(of: "\n", with: new.count - doc.title.count > 1 ? " " : ""))
+                            titleFocused = false
+                            DispatchQueue.main.async { MarkdownTextView.focusFirst() }
+                        } else {
+                            doc.setTitle(new)
+                        }
+                    }
                 ), axis: .vertical)
                 .font(.system(size: 34, weight: .bold))
                 .textFieldStyle(.plain)
@@ -363,6 +372,10 @@ struct PageScreen: View {
                             }
                         }
                         Divider()
+                    }
+                    if !locked, !page.meta.archived {
+                        Button("Mover a…") { doc.flush(); model.moving = MoveRequest(id: id) }
+                        Button("Duplicar") { doc.flush(); if let copy = model.duplicate(id) { model.route = .page(copy) } }
                     }
                     Button("Mostrar en el Finder") {
                         if let url = model.store?.pagesDir.appendingPathComponent(id + ".md") { NSWorkspace.shared.activateFileViewerSelecting([url]) }

@@ -140,6 +140,20 @@ final class MarkdownTextView: NSTextView {
     /// Hasta aquí llega el «+»; a su derecha está el asa.
     private static let plusEdge: CGFloat = 23
 
+    /// Pone el cursor al principio del primer trozo de texto de la página que hay en la ventana (el de más arriba).
+    static func focusFirst() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let root = window.contentView else { return }
+        var found: [MarkdownTextView] = []
+        func collect(_ view: NSView) {
+            if let text = view as? MarkdownTextView, text.isEditable, !text.isHiddenOrHasHiddenAncestor { found.append(text) }
+            view.subviews.forEach(collect)
+        }
+        collect(root)
+        guard let top = found.max(by: { $0.convert($0.bounds, to: nil).maxY < $1.convert($1.bounds, to: nil).maxY }) else { return }
+        window.makeFirstResponder(top)
+        top.setSelectedRange(NSRange(location: 0, length: 0))
+    }
+
     static func make() -> MarkdownTextView {
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
@@ -1135,7 +1149,7 @@ final class MarkdownTextView: NSTextView {
         Block(title: "Separador", symbol: "minus", snippet: "---\n"),
     ]
     private var slashLocation = 0
-    private static let embedKinds: [EmbedKind] = [.table, .database, .budget, .page, .board, .whiteboard, .folder, .app, .web, .recent, .box]
+    private static let embedKinds: [EmbedKind] = [.table, .database, .budget, .page, .board, .whiteboard, .folder, .app, .web, .recent, .box, .toggle, .callout]
 
     private func showSlashMenu(slashAt location: Int) {
         slashLocation = location
@@ -1155,7 +1169,11 @@ final class MarkdownTextView: NSTextView {
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             menu.addItem(item)
         }
-        if onInsertBlock != nil { embed("Cubo", "shippingbox", .box) }
+        if onInsertBlock != nil {
+            embed("Desplegable", "chevron.right.square", .toggle)
+            embed("Destacado", "lightbulb", .callout)
+            embed("Cubo", "shippingbox", .box)
+        }
         let img = NSMenuItem(title: "Imagen…", action: #selector(pickImage(_:)), keyEquivalent: "")
         img.target = self
         img.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)

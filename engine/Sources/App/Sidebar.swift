@@ -1,7 +1,42 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 
 /// Dónde está cada fila de la barra lateral, para saber sobre cuál se suelta lo que se arrastra.
+/// Dónde está cada página de la barra lateral, en coordenadas de la ventana. Sirve para soltar sobre una de ellas
+/// un bloque que se arrastra desde la página abierta.
+final class SidebarTargets {
+    static let shared = SidebarTargets()
+    /// Las filas, en el espacio de la barra lateral, y dónde empieza ese espacio en la ventana.
+    var rows: [String: CGRect] = [:]
+    var origin: CGPoint = .zero
+    /// La zona visible de la barra lateral, en la ventana.
+    var visible: CGRect = .zero
+
+    func hit(_ point: CGPoint) -> String? {
+        guard visible.contains(point) else { return nil }
+        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        return rows.first { $0.value.contains(local) }?.key
+    }
+
+    /// ¿Está el puntero justo debajo de la última página (donde «Nueva página»)? Soltar ahí es sacar algo arriba
+    /// del todo, fuera de cualquier página.
+    func hitsRoot(_ point: CGPoint) -> Bool {
+        guard visible.contains(point), let bottom = rows.values.map(\.maxY).max() else { return false }
+        let y = point.y - origin.y
+        return y > bottom && y < bottom + 70
+    }
+}
+
+/// El puntero, en las coordenadas de la ventana que usa SwiftUI (origen arriba a la izquierda).
+enum Pointer {
+    static var global: CGPoint? {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let content = window.contentView else { return nil }
+        let p = window.mouseLocationOutsideOfEventStream
+        return CGPoint(x: p.x, y: content.bounds.height - p.y)
+    }
+}
+
 private struct RowFrames: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
@@ -56,7 +91,20 @@ struct Sidebar: View {
                 ForEach(model.sidebarChildren(of: nil)) { page in
                     TreeRow(page: page, depth: 0, dragId: dragId, drag: model.drag, onDrag: dragChanged, onDrop: dragEnded)
                 }
-                if toRootEnd { Capsule().fill(Theme.green).frame(height: 2.5).padding(.horizontal, 8) }
+                if let moving = dragId, model.byId[moving]?.parent != nil {
+                    // Mientras se arrastra una página que está dentro de otra: el sitio donde soltarla para sacarla.
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.to.line")
+                        Text("Suelta aquí para sacarla arriba del todo").lineLimit(1)
+                    }
+                    .font(.caption).foregroundStyle(toRootEnd ? Color.white : Theme.green)
+                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.green.opacity(toRootEnd ? 0.85 : 0.12)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.green.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .padding(.top, 3)
+                } else if toRootEnd {
+                    Capsule().fill(Theme.green).frame(height: 2.5).padding(.horizontal, 8)
+                }
                 NavRow(title: "Nueva página", symbol: "plus", selected: false, dimmed: true) { model.createPage() }
 
                 Divider().padding(.vertical, 10).padding(.horizontal, 8)
@@ -65,9 +113,19 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 8)
             .coordinateSpace(name: Self.space)
-            .onPreferenceChange(RowFrames.self) { frames = $0 }
+            .onPreferenceChange(RowFrames.self) { frames = $0; SidebarTargets.shared.rows = $0.filter { model.byId[$0.key] != nil } }
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { SidebarTargets.shared.origin = geo.frame(in: .global).origin }
+                    .onChange(of: geo.frame(in: .global).origin) { _, now in SidebarTargets.shared.origin = now }
+            })
             .overlay(alignment: .topLeading) { ghost }
         }
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { SidebarTargets.shared.visible = geo.frame(in: .global) }
+                .onChange(of: geo.frame(in: .global)) { _, now in SidebarTargets.shared.visible = now }
+        })
         .toolbar {
             ToolbarItem {
                 Menu {
@@ -113,7 +171,12 @@ struct Sidebar: View {
             let t = (point.y - hit.value.minY) / max(1, hit.value.height)
             let zone: DropZone
             if target.isDatabase { zone = t < 0.5 ? .before : .after }
-            else { zone = t < 0.3 ? .before : (t > 0.7 ? .after : .inside) }
+            else {
+                // Si la fila es de otro nivel que la página que se lleva, lo más probable es que se quiera
+                // dejar a su lado (sacarla o cambiarla de nivel): los bordes de «encima» y «debajo» son más anchos.
+                let edge: CGFloat = target.parent != model.byId[id]?.parent ? 0.36 : 0.3
+                zone = t < edge ? .before : (t > 1 - edge ? .after : .inside)
+            }
             let drop = SidebarDrop(id: hit.key, zone: zone)
             if model.drag.dropTarget != drop { model.drag.dropTarget = drop }
         } else {
@@ -239,6 +302,8 @@ struct TreeRow: View {
         Button("Subir") { model.shift(page.id, by: -1) }
         Button("Bajar") { model.shift(page.id, by: 1) }
         if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
+        Button("Mover a…") { model.moving = MoveRequest(id: page.id) }
+        Button("Duplicar") { model.duplicate(page.id) }
         Divider()
         Button("Archivar") { model.setArchived(page.id, true) }
     }
