@@ -52,6 +52,7 @@ enum Perf {
             if ms > 8.3 { slow += 1 }
             // En la prueba solo cuentan las vueltas en las que la página se ha movido.
             if recording, stepped1 { samples.append(ms); stepped1 = false }
+            if opening { openTotal += ms; if ms > openWorst { openWorst = ms }; if ms > 8.3 { openSlow += 1 } }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), begin, .commonModes)
         CFRunLoopAddObserver(CFRunLoopGetMain(), end, .commonModes)
@@ -66,6 +67,7 @@ enum Perf {
                 precise = 0
                 stepped = 0
             }
+            guard !openTesting else { return }
             guard !counts.isEmpty || slow > 0 else { worst = 0; return }
             let list = counts.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
             FileHandle.standardError.write(Data(String(format: "MEDIDOR peor=%.0fms lentas=%d | %@\n", worst, slow, list).utf8))
@@ -241,5 +243,54 @@ enum Perf {
             CGWarpMouseCursorPosition(CGPoint(x: center.x, y: screen.frame.height - center.y))
         }
         run(0)
+    }
+
+    // MARK: Prueba automática de apertura
+
+    private static var opening = false
+    private static var openTesting = false
+    private static var openTotal = 0.0
+    private static var openWorst = 0.0
+    private static var openSlow = 0
+
+    /// Si «.depurar» contiene «abrir» (y, detrás, los identificadores de las páginas que interesan), la app
+    /// recorre sola las secciones y esas páginas y apunta cuánto ocupa el hilo principal abrir cada una.
+    @MainActor static func openTestIfAsked(_ model: AppModel) {
+        guard on, let dir = AppSettings.dataDir,
+              let text = try? String(contentsOf: dir.appendingPathComponent(".depurar"), encoding: .utf8),
+              let range = text.range(of: "abrir") else { return }
+        let ids = text[range.upperBound...].split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { MainActor.assumeIsolated { runOpenTest(model, ids) } }
+    }
+
+    @MainActor private static func runOpenTest(_ model: AppModel, _ ids: [String]) {
+        func log(_ line: String) { FileHandle.standardError.write(Data(("ABRIR " + line + "\n").utf8)) }
+        var stops: [(String, Route)] = [("Inicio", .home), ("Calendario", .calendar), ("Enlaces web", .links), ("Enlaces locales", .localLinks),
+                                        ("Notas", .notes), ("Prensa", .news), ("Inversiones", .invest), ("Archivo", .archive)]
+        for id in ids where model.byId[id] != nil { stops.append(("pagina " + id.prefix(8), .page(id))) }
+        // Dos vueltas: la primera vez que se abre algo y la segunda (ya con todo en memoria).
+        let plan = stops + stops + [("Inicio", .home)]
+        openTesting = true
+        sample(seconds: Int(Double(plan.count) * 0.9) + 1, name: "abrir")
+        log("inicio (\(plan.count) aperturas)")
+        func step(_ index: Int) {
+            guard index < plan.count else { openTesting = false; opening = false; log("fin"); return }
+            let (name, route) = plan[index]
+            counts = [:]
+            openTotal = 0; openWorst = 0; openSlow = 0
+            opening = true
+            let t0 = CFAbsoluteTimeGetCurrent()
+            model.route = route
+            let setMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                MainActor.assumeIsolated {
+                    opening = false
+                    let list = counts.sorted { $0.value > $1.value }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                    log(String(format: "%@ (vuelta %d): peor=%.0fms total=%.0fms lentas=%d ruta=%.1fms | %@", name, index < stops.count ? 1 : 2, openWorst, openTotal, openSlow, setMs, list))
+                    step(index + 1)
+                }
+            }
+        }
+        step(0)
     }
 }

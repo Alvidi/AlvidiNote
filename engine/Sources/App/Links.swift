@@ -78,6 +78,37 @@ final class LinkStore: ObservableObject {
         if !item.isLocal, icon(for: item) == nil { fetchIcon(for: item) }
     }
 
+    /// Lo que se suelta encima: carpetas y archivos del Finder pasan a enlaces locales; una dirección arrastrada
+    /// desde el navegador, a enlace web. Devuelve si había algo que valiera.
+    func accept(_ providers: [NSItemProvider], local: Bool) -> Bool {
+        var took = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                took = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL? = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                        ?? (item as? String).flatMap { URL(string: $0) }
+                    guard let url, url.isFileURL else { return }
+                    Task { @MainActor in
+                        Journal.log("Enlaces: se suelta «\(url.lastPathComponent)» desde el Finder")
+                        self.addLocal(url)
+                    }
+                }
+            } else if !local, provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                took = true
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url, url.scheme?.hasPrefix("http") == true else { return }
+                    Task { @MainActor in
+                        guard !self.links.contains(where: { $0.url == url.absoluteString }) else { return }
+                        Journal.log("Enlaces: se suelta una web desde el navegador")
+                        self.save(LinkItem(title: "", url: url.absoluteString))
+                    }
+                }
+            }
+        }
+        return took
+    }
+
     /// Guarda una carpeta o un archivo del Mac. Si ya estaba, no lo repite.
     func addLocal(_ file: URL) {
         let url = file.standardizedFileURL.absoluteString
@@ -266,14 +297,8 @@ struct LinksScreen: View {
         .overlay {
             if dropping { RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.green, lineWidth: 2).padding(10).allowsHitTesting(false) }
         }
-        .onDrop(of: local ? [UTType.fileURL] : [], isTargeted: $dropping) { providers in
-            for provider in providers {
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    Task { @MainActor in store.addLocal(url) }
-                }
-            }
-            return true
+        .onDrop(of: local ? [UTType.fileURL] : [UTType.url], isTargeted: $dropping) { providers in
+            store.accept(providers, local: local)
         }
         .navigationTitle(title)
         .sheet(item: $editing) { LinkEditor(draft: $0).environmentObject(store) }
@@ -373,6 +398,7 @@ struct HomeLinks: View {
     let local: Bool
     @EnvironmentObject var store: LinkStore
     @EnvironmentObject var model: AppModel
+    @State private var dropping = false
 
     var body: some View {
         let _ = Perf.hit("EnlacesInicio")
@@ -388,6 +414,13 @@ struct HomeLinks: View {
                 row(items)
             }
             .homeBlock()
+            // Igual que en su sección: se puede soltar aquí una carpeta del Finder (o una web del navegador).
+            .overlay {
+                if dropping { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.green, lineWidth: 2).allowsHitTesting(false) }
+            }
+            .onDrop(of: local ? [UTType.fileURL] : [UTType.url], isTargeted: $dropping) { providers in
+                store.accept(providers, local: local)
+            }
         }
     }
 

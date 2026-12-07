@@ -12,6 +12,7 @@ private struct RowFrames: PreferenceKey {
 /// Barra lateral hecha a mano (sin la lista de macOS) para que las filas se pulsen a la primera
 /// y se arrastren al instante, como en Notion.
 struct Sidebar: View {
+    @EnvironmentObject var links: LinkStore
     @EnvironmentObject var model: AppModel
     @State private var frames: [String: CGRect] = [:]
     /// Mientras se arrastra: la página y dónde va el puntero.
@@ -44,6 +45,8 @@ struct Sidebar: View {
                 NavRow(title: "Calendario", symbol: "calendar", selected: model.route == .calendar, block: "hoy") { model.route = .calendar }
                 NavRow(title: "Enlaces web", symbol: "link", selected: model.route == .links, block: "enlaces") { model.route = .links }
                 NavRow(title: "Enlaces locales", symbol: "folder", selected: model.route == .localLinks, block: "locales") { model.route = .localLinks }
+                    // Soltar una carpeta del Finder sobre la fila la añade a Enlaces locales.
+                    .onDrop(of: [UTType.fileURL], isTargeted: nil) { links.accept($0, local: true) }
                 NavRow(title: "Inversiones", symbol: "chart.line.uptrend.xyaxis", selected: model.route == .invest, block: "inversiones") { model.route = .invest }
                 NavRow(title: "Notas rápidas", symbol: "note.text", selected: model.route == .notes, block: "notas") { model.route = .notes }
                 NavRow(title: "Prensa", symbol: "newspaper", selected: model.route == .news, block: "prensa") { model.route = .news }
@@ -218,6 +221,28 @@ struct TreeRow: View {
         }
     }
 
+    /// Las opciones de la página: salen con el botón derecho y con los tres puntos que aparecen al pasar el ratón.
+    @ViewBuilder
+    private var menu: some View {
+        if !page.isDatabase {
+            Button("Nueva subpágina") { model.createPage(parent: page.id) }
+            Divider()
+        }
+        Menu("Color") {
+            Button("Sin color") { model.setColor(page.id, nil) }
+            Divider()
+            ForEach(PageTint.names, id: \.0) { name, label in
+                Button(label) { model.setColor(page.id, name) }
+            }
+        }
+        Divider()
+        Button("Subir") { model.shift(page.id, by: -1) }
+        Button("Bajar") { model.shift(page.id, by: 1) }
+        if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
+        Divider()
+        Button("Archivar") { model.setArchived(page.id, true) }
+    }
+
     private var dropLine: some View {
         Capsule().fill(Theme.green).frame(height: 2.5).padding(.leading, CGFloat(depth) * 14 + 8)
     }
@@ -240,6 +265,15 @@ struct TreeRow: View {
                 .fontWeight(tint == nil ? .regular : .semibold)
                 .foregroundStyle(tint ?? Color.primary)
             Spacer(minLength: 0)
+            if hover, dragId == nil {
+                // Los tres puntos: lo mismo que el botón derecho, para quien no lo tenga a mano.
+                Menu { menu } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Opciones de la página")
+            }
         }
         .padding(.leading, CGFloat(depth) * 14 + 2).padding(.trailing, 6)
         .frame(height: 28)
@@ -273,24 +307,6 @@ struct TreeRow: View {
                 .onEnded { _ in onDrop(page.id) }
         )
         .onHover { hover = $0 }
-        .contextMenu {
-            if !page.isDatabase {
-                Button("Nueva subpágina") { model.createPage(parent: page.id) }
-                Divider()
-            }
-            Menu("Color") {
-                Button("Sin color") { model.setColor(page.id, nil) }
-                Divider()
-                ForEach(PageTint.names, id: \.0) { name, label in
-                    Button(label) { model.setColor(page.id, name) }
-                }
-            }
-            Divider()
-            Button("Subir") { model.shift(page.id, by: -1) }
-            Button("Bajar") { model.shift(page.id, by: 1) }
-            if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
-            Divider()
-            Button("Eliminar (va al Archivo)") { model.setArchived(page.id, true) }
-        }
+        .contextMenu { menu }
     }
 }

@@ -12,6 +12,8 @@ struct NewsSource: Identifiable, Codable, Equatable {
     var feed: String
     /// «pagina» cuando la web no publica un canal y los titulares se sacan de su portada.
     var mode: String?
+    /// El grupo en el que lo has metido («Videojuegos», «Deporte»…), para leer solo los de un tema.
+    var group: String?
 }
 
 struct NewsItem: Identifiable, Equatable {
@@ -57,6 +59,36 @@ final class NewsStore: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try? encoder.encode(sources).write(to: file, options: .atomic)
+    }
+
+    /// Los grupos que hay, en el orden en que aparecen.
+    var groups: [String] {
+        var out: [String] = []
+        for source in sources { if let g = source.group, !g.isEmpty, !out.contains(g) { out.append(g) } }
+        return out
+    }
+
+    /// Mete un periódico en un grupo (nil o vacío: lo saca). Un grupo existe mientras tenga algún periódico.
+    func setGroup(_ id: String, _ group: String?) {
+        guard let i = sources.firstIndex(where: { $0.id == id }) else { return }
+        let name = group?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        sources[i].group = name.isEmpty ? nil : name
+        persist()
+        Journal.log("Prensa: " + (name.isEmpty ? "saca un periódico de su grupo" : "mete un periódico en un grupo"))
+    }
+
+    /// Cambia el nombre de un grupo (o, con un nombre vacío, lo deshace: sus periódicos quedan sin grupo).
+    func renameGroup(_ old: String, to new: String) {
+        let name = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard old != name else { return }
+        for i in sources.indices where sources[i].group == old { sources[i].group = name.isEmpty ? nil : name }
+        persist()
+        Journal.log("Prensa: " + (name.isEmpty ? "deshace un grupo" : "cambia el nombre de un grupo"))
+    }
+
+    /// Los nombres de los periódicos de ese grupo (vacío: todos).
+    func names(inGroup group: String) -> Set<String> {
+        Set((group.isEmpty ? sources : sources.filter { $0.group == group }).map(\.name))
     }
 
     func remove(_ id: String) {
@@ -707,37 +739,35 @@ private struct NewsPhoto: View {
 struct NewsScreen: View {
     @EnvironmentObject var store: NewsStore
     @State private var managing = false
-    /// Los periódicos elegidos para leer ahora (por nombre). Vacío: todos.
-    @AppStorage("prensaFiltro") private var filterRaw = ""
+    /// El grupo elegido (vacío: todos). Lo comparte el bloque de Inicio.
+    @AppStorage("prensaGrupo") private var groupRaw = ""
 
-    private var filter: Set<String> {
-        // Solo cuentan los que siguen en la lista: si se quita un periódico, su filtro se olvida.
-        Set(filterRaw.components(separatedBy: "\n").filter { !$0.isEmpty }).intersection(store.sources.map(\.name))
-    }
+    private var group: String { store.groups.contains(groupRaw) ? groupRaw : "" }
 
-    private func toggle(_ name: String) {
-        var set = filter
-        if set.contains(name) { set.remove(name) } else { set.insert(name) }
-        filterRaw = set.sorted().joined(separator: "\n")
-    }
-
-    /// Un botón por periódico: se pulsan los que se quieren leer. Sin ninguno pulsado se ven todos.
+    /// «Todas» y un botón por grupo. Para leer solo un periódico se le hace su propio grupo.
+    /// Sin desplazamiento de lado: lo que no cabe en una fila baja a la siguiente.
     private var chips: some View {
-        let chosen = filter
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                NewsChip(title: "Todas", selected: chosen.isEmpty) { filterRaw = "" }
-                ForEach(store.sources) { source in
-                    NewsChip(title: source.name, selected: chosen.contains(source.name)) { toggle(source.name) }
+        VStack(alignment: .leading, spacing: 10) {
+            ChipFlow(spacing: 8) {
+                NewsChip(title: "Todas", selected: group.isEmpty) { groupRaw = "" }
+                ForEach(store.groups, id: \.self) { name in
+                    NewsChip(title: name, selected: group == name) { groupRaw = name }
                 }
+                Button { managing = true } label: {
+                    Label("Añadir", systemImage: "plus").font(.callout)
+                        .padding(.horizontal, 10).frame(height: 28)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("Añadir periódicos y ordenarlos en grupos")
             }
-            .padding(.vertical, 2)
+            Divider()
         }
     }
 
     var body: some View {
-        let chosen = filter
-        let shown = chosen.isEmpty ? store.items : store.items.filter { chosen.contains($0.source) }
+        let names = group.isEmpty ? Set<String>() : store.names(inGroup: group)
+        let shown = names.isEmpty ? store.items : store.items.filter { names.contains($0.source) }
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -747,7 +777,6 @@ struct NewsScreen: View {
                         if store.loading { ProgressView().controlSize(.small) }
                         Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                             .help("Actualizar").disabled(store.loading || store.sources.isEmpty)
-                        Button { managing = true } label: { Label("Periódicos", systemImage: "newspaper") }
                     }
                     Text(subtitle).font(.callout).foregroundStyle(.secondary)
                 }
@@ -763,7 +792,7 @@ struct NewsScreen: View {
                 } else if store.items.isEmpty, !store.loading {
                     Text("Todavía no hay noticias que enseñar. Pulsa actualizar dentro de un momento.").foregroundStyle(.secondary)
                 }
-                if store.sources.count > 1 { chips }
+                if !store.sources.isEmpty { chips }
                 // A todo lo ancho, en las columnas que quepan. Perezosa: solo se montan las noticias a la vista.
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 320, maximum: 560), spacing: 18, alignment: .top)], alignment: .leading, spacing: 18) {
                     ForEach(shown) { item in NewsCard(item: item) }
@@ -825,19 +854,60 @@ private struct NewsStamp: View {
 private struct NewsChip: View {
     let title: String
     let selected: Bool
+    /// Más discreto: los periódicos, cuando encima van los grupos.
+    var small = false
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Text(title)
-            .font(.callout.weight(selected ? .semibold : .regular))
+            .font((small ? Font.caption : Font.callout).weight(selected ? .semibold : .regular))
             .lineLimit(1)
-            .padding(.horizontal, 12).frame(height: 28)
+            .padding(.horizontal, small ? 10 : 12).frame(height: small ? 24 : 28)
             .foregroundStyle(selected ? Color.white : Color.primary)
             .background(Capsule().fill(selected ? Theme.green : Color.primary.opacity(hover ? 0.12 : 0.07)))
             .contentShape(Capsule())
             .onTapGesture(perform: action)
             .onHover { hover = $0 }
+    }
+}
+
+/// Una fila de botones que, cuando no caben a lo ancho, siguen en la línea de abajo.
+struct ChipFlow: Layout {
+    var spacing: CGFloat = 8
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [(y: CGFloat, height: CGFloat, items: [(Int, CGFloat, CGSize)])] {
+        var out: [(y: CGFloat, height: CGFloat, items: [(Int, CGFloat, CGSize)])] = []
+        var x: CGFloat = 0, y: CGFloat = 0, height: CGFloat = 0
+        var current: [(Int, CGFloat, CGSize)] = []
+        for (index, view) in subviews.enumerated() {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                out.append((y, height, current))
+                y += height + spacing
+                x = 0; height = 0; current = []
+            }
+            current.append((index, x, size))
+            x += size.width + spacing
+            height = max(height, size.height)
+        }
+        if !current.isEmpty { out.append((y, height, current)) }
+        return out
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 600
+        let all = rows(subviews, width: width)
+        return CGSize(width: width, height: (all.last.map { $0.y + $0.height }) ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for row in rows(subviews, width: bounds.width) {
+            for (index, x, size) in row.items {
+                subviews[index].place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + row.y + (row.height - size.height) / 2),
+                                      proposal: ProposedViewSize(size))
+            }
+        }
     }
 }
 
@@ -907,61 +977,206 @@ private struct NewsCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) { if hover { NewsDots(item: item).padding(8) } }
         .onHover { hover = $0 }
-        .contextMenu {
-            Button("Abrir en el navegador") { if let link = item.link { NSWorkspace.shared.open(link) } }
-            Button("Copiar el enlace") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(item.id, forType: .string)
+        .contextMenu { NewsItemMenu(item: item) }
+    }
+}
+
+/// Lo que se puede hacer con una noticia sin abrirla: sale con el botón derecho y con los tres puntos.
+private struct NewsItemMenu: View {
+    let item: NewsItem
+    @EnvironmentObject var store: NewsStore
+    @EnvironmentObject var links: LinkStore
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Button("Leer aquí") { store.reading = item }
+        Button("Abrir en el navegador") { if let link = item.link { NSWorkspace.shared.open(link) } }
+        Button("Copiar el enlace") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.id, forType: .string)
+        }
+        Divider()
+        if links.web.contains(where: { $0.url == item.id }) {
+            Button("Ya está en Enlaces web") {}.disabled(true)
+        } else {
+            Button("Guardar en Enlaces web") {
+                links.save(LinkItem(title: item.title, url: item.id))
+                Journal.log("Prensa: guarda una noticia en Enlaces web")
+            }
+        }
+        Button("Guardar como página") {
+            Task { @MainActor in
+                var article: NewsArticle?
+                if let link = item.link { article = await NewsFeed.article(link) }
+                if let id = await NewsSaver.page(item, article: article, into: nil, model: model) {
+                    Journal.log("Prensa: guarda una noticia como página")
+                    model.route = .page(id)
+                }
             }
         }
     }
 }
 
-/// Elegir periódicos: los habituales con un clic, o cualquier web escribiendo su dirección.
+/// Los tres puntos de una noticia, al pasar el ratón.
+private struct NewsDots: View {
+    let item: NewsItem
+
+    var body: some View {
+        Menu { NewsItemMenu(item: item) } label: {
+            Image(systemName: "ellipsis.circle.fill")
+                .font(.system(size: 22))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color.white, Color.black.opacity(0.55))
+                .contentShape(Circle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help("Opciones de la noticia")
+    }
+}
+
+/// Guarda una noticia como una página del cuaderno: titular, texto, foto y el enlace al original.
+enum NewsSaver {
+    @MainActor
+    static func page(_ item: NewsItem, article: NewsArticle?, into parent: String?, model: AppModel) async -> String? {
+        guard let store = model.store else { return nil }
+        let photo = item.image ?? article?.image
+        var lines: [String] = []
+        if let photo, let (data, _) = try? await URLSession.shared.data(from: photo), NSImage(data: data) != nil,
+           let name = try? store.saveAttachment(data: data, name: "noticia." + (photo.pathExtension.isEmpty ? "jpg" : photo.pathExtension)) {
+            lines.append("![](\(name))")
+        }
+        lines.append("**\(item.source)** · [Ver la noticia original](\(item.id))")
+        if !item.summary.isEmpty { lines.append("*" + item.summary.replacingOccurrences(of: "*", with: "") + "*") }
+        for block in article?.blocks ?? [] { lines.append(block.heading ? "## " + block.text : block.text) }
+        let page = try? store.create(title: item.title, parent: parent, icon: "📰", content: lines.joined(separator: "\n\n"))
+        model.refresh()
+        if let parent { model.setExpanded(parent, true) }
+        return page?.meta.id
+    }
+}
+
+/// Tus periódicos, ordenados en columnas: una por grupo. Se arrastran de una a otra.
 private struct NewsSourcesSheet: View {
     @EnvironmentObject var store: NewsStore
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var message = ""
     @State private var searching = false
+    @State private var newGroup = ""
+    /// Grupos recién creados que todavía no tienen ningún periódico dentro.
+    @State private var empty: [String] = []
+    /// La columna sobre la que se está arrastrando ("" es «Sin grupo»).
+    @State private var target: String?
+
+    private var columns: [String] { store.groups + empty.filter { !store.groups.contains($0) } }
+
+    private func createGroup() {
+        let name = newGroup.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !columns.contains(name) else { return }
+        empty.append(name)
+        newGroup = ""
+    }
+
+    private func drop(_ ids: [String], into group: String) -> Bool {
+        var took = false
+        for id in ids where store.sources.contains(where: { $0.id == id }) {
+            store.setGroup(id, group.isEmpty ? nil : group)
+            took = true
+        }
+        return took
+    }
+
+    private func column(_ group: String) -> some View {
+        let list = store.sources.filter { ($0.group ?? "") == group }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if group.isEmpty {
+                    Text("Sin grupo").font(.headline).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                } else {
+                    NewsGroupTitle(name: group,
+                                   onRename: { new in
+                                       let name = new.trimmingCharacters(in: .whitespaces)
+                                       guard !name.isEmpty, name != group, !columns.contains(name) else { return }
+                                       if let i = empty.firstIndex(of: group) { empty[i] = name }
+                                       store.renameGroup(group, to: name)
+                                   },
+                                   onRemove: { empty.removeAll { $0 == group }; store.renameGroup(group, to: "") })
+                }
+                Text("\(list.count)").font(.caption).foregroundStyle(.tertiary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if list.isEmpty {
+                        Text(group.isEmpty ? "Todos están en algún grupo." : "Arrastra aquí los periódicos de este grupo.")
+                            .font(.caption).foregroundStyle(.tertiary).padding(.vertical, 6)
+                    }
+                    ForEach(list) { source in NewsSourceRow(source: source, groups: columns) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .frame(width: 230)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(target == group ? Theme.green : Color.primary.opacity(0.08), lineWidth: target == group ? 2 : 1))
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { ids, _ in drop(ids, into: group) } isTargeted: { over in
+            if over { target = group } else if target == group { target = nil }
+        }
+    }
+
+    /// La columna para crear un grupo: se escribe el nombre y aparece una columna nueva, lista para recibir.
+    private var newColumn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Grupo nuevo").font(.headline).foregroundStyle(.secondary)
+            TextField("Por ejemplo, Videojuegos", text: $newGroup)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(createGroup)
+            Button("Crear grupo", action: createGroup)
+                .disabled(newGroup.trimmingCharacters(in: .whitespaces).isEmpty)
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(width: 230)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Tus periódicos").font(.title2.weight(.semibold))
-            if store.sources.isEmpty {
-                Text("Todavía no has elegido ninguno.").foregroundStyle(.secondary)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(store.sources) { source in
-                        HStack {
-                            Text(source.name)
-                            Spacer()
-                            Button("Quitar") { store.remove(source.id) }.buttonStyle(.borderless)
-                        }
-                        .padding(.vertical, 6)
-                        Divider()
-                    }
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Tus periódicos").font(.title2.weight(.semibold))
+                Text("Arrastra cada uno a su grupo. En Prensa lees por grupo.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Listo") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("Añadir").font(.headline)
             HStack {
-                TextField("Pega aquí la web, por ejemplo marca.com", text: $address)
+                TextField("Añadir un periódico: pega aquí su web, por ejemplo marca.com", text: $address)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(addAddress)
                 if searching { ProgressView().controlSize(.small) }
                 Button("Añadir", action: addAddress).disabled(searching || address.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Theme.red) }
-            Text("Vale la dirección principal de la web, tal cual la ves en el navegador: AlvidiNote busca sola dónde publica sus noticias. Si alguna no se deja, busca «RSS de» y el nombre de la web (o pídeselo a una IA) y pega aquí esa dirección.")
+            Text("Vale la dirección principal de la web: AlvidiNote busca sola dónde publica sus noticias. Si alguna no se deja, busca «RSS de» y el nombre de la web y pega esa dirección.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Listo") { dismiss() }.keyboardShortcut(.defaultAction)
+            // El tablero: una columna por grupo, una al lado de otra. Si no caben, se desliza de lado.
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    column("")
+                    ForEach(columns, id: \.self) { column($0) }
+                    newColumn
+                }
+                .padding(.bottom, 12).padding(.horizontal, 1).padding(.top, 1)
             }
+            .frame(height: 400)
         }
         .padding(20)
-        .frame(width: 520)
+        .frame(width: 1000)
     }
 
     private func addAddress() {
@@ -977,12 +1192,88 @@ private struct NewsSourcesSheet: View {
     }
 }
 
+/// El nombre de un grupo, en la cabecera de su columna: con el lápiz (o doble clic) se cambia.
+private struct NewsGroupTitle: View {
+    let name: String
+    let onRename: (String) -> Void
+    let onRemove: () -> Void
+    @State private var editing = false
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private func commit() {
+        guard editing else { return }
+        editing = false
+        onRename(text)
+    }
+
+    var body: some View {
+        if editing {
+            TextField("Nombre del grupo", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit(commit)
+                .onChange(of: focused) { if !focused { commit() } }
+                .onAppear { DispatchQueue.main.async { focused = true } }
+            Button("Vale", action: commit).buttonStyle(.borderless)
+        } else {
+            Text(name).font(.headline).lineLimit(1)
+                .onTapGesture(count: 2) { text = name; editing = true }
+            Spacer(minLength: 0)
+            Button { text = name; editing = true } label: { Image(systemName: "pencil").font(.caption) }
+                .buttonStyle(.borderless).help("Cambiar el nombre del grupo")
+            Button(action: onRemove) { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
+                .buttonStyle(.borderless).help("Deshacer el grupo: sus periódicos quedan sin grupo")
+        }
+    }
+}
+
+/// Un periódico dentro de su columna: se arrastra a otra, o se cambia con el botón derecho o los tres puntos.
+private struct NewsSourceRow: View {
+    let source: NewsSource
+    let groups: [String]
+    @EnvironmentObject var store: NewsStore
+    @State private var hover = false
+
+    @ViewBuilder
+    private var menu: some View {
+        Button("Sin grupo") { store.setGroup(source.id, nil) }
+        ForEach(groups, id: \.self) { name in Button("Mover a «\(name)»") { store.setGroup(source.id, name) } }
+        Divider()
+        Button("Quitar el periódico", role: .destructive) { store.remove(source.id) }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "line.3.horizontal").font(.caption2).foregroundStyle(.tertiary)
+            Text(source.name).lineLimit(1)
+            Spacer(minLength: 4)
+            if hover {
+                Menu { menu } label: { Image(systemName: "ellipsis").frame(width: 18, height: 16) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
+        }
+        .padding(.horizontal, 8).frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(hover ? 0.1 : 0.06)))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .draggable(source.id)
+        .contextMenu { menu }
+    }
+}
+
 /// El bloque de Inicio: las últimas noticias y un «Ver más».
 struct HomeNews: View {
     @EnvironmentObject var store: NewsStore
     @EnvironmentObject var model: AppModel
+    /// El mismo grupo que en la sección de Prensa.
+    @AppStorage("prensaGrupo") private var groupRaw = ""
 
     var body: some View {
+        let groups = store.groups
+        let group = groups.contains(groupRaw) ? groupRaw : ""
+        let names = group.isEmpty ? Set<String>() : store.names(inGroup: group)
+        let latest = names.isEmpty ? Array(store.items.prefix(4)) : Array(store.items.lazy.filter { names.contains($0.source) }.prefix(4))
         if !store.sources.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -991,12 +1282,20 @@ struct HomeNews: View {
                     Spacer()
                     Button("Ver más") { model.route = .news }.buttonStyle(.borderless)
                 }
-                if store.items.isEmpty {
+                if !groups.isEmpty {
+                    ChipFlow(spacing: 6) {
+                        NewsChip(title: "Todas", selected: group.isEmpty, small: true) { groupRaw = "" }
+                        ForEach(groups, id: \.self) { name in
+                            NewsChip(title: name, selected: group == name, small: true) { groupRaw = name }
+                        }
+                    }
+                }
+                if latest.isEmpty {
                     Text(store.loading ? "Buscando noticias…" : "Sin noticias por ahora.").font(.callout).foregroundStyle(.secondary)
                 } else {
                     // Siempre las cuatro últimas, en una fila que ocupa todo el ancho.
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(store.items.prefix(4)) { item in HomeNewsCard(item: item).frame(minWidth: 0, maxWidth: .infinity) }
+                        ForEach(latest) { item in HomeNewsCard(item: item).frame(minWidth: 0, maxWidth: .infinity) }
                     }
                 }
             }
@@ -1009,6 +1308,7 @@ struct HomeNews: View {
 private struct HomeNewsCard: View {
     let item: NewsItem
     @EnvironmentObject var store: NewsStore
+    @State private var hover = false
 
     var body: some View {
         Button {
@@ -1035,6 +1335,9 @@ private struct HomeNewsCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) { if hover { NewsDots(item: item).padding(6) } }
+        .onHover { hover = $0 }
+        .contextMenu { NewsItemMenu(item: item) }
     }
 }
 

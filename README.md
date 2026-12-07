@@ -26,10 +26,11 @@ AlvidiNote junta en una sola app de Mac lo que suele estar repartido en varias: 
 - **Tareas**: un tablero tipo Trello, con sus columnas Por hacer, En curso y Hecho.
 - **Pizarra**: una página para dibujar a mano.
 - **Notas rápidas**: pósits para apuntar algo y tirarlo después.
-- **Prensa**: las últimas noticias de los periódicos que elijas, en orden de salida. Se leen dentro de la app, sin anuncios, y se pueden guardar como página.
-- **Calendario**: usa las cuentas que ya tiene tu Mac (Google, iCloud, Outlook…).
+- **Prensa**: las últimas noticias de los periódicos que elijas, en orden de salida. Los ordenas en grupos (Videojuegos, Deporte…) para leer por tema. Se leen dentro de la app, sin anuncios, y se guardan como página o como enlace.
+- **Calendario**: usa las cuentas que ya tiene tu Mac (Google, iCloud, Outlook…). Los eventos de varios días son una sola barra, o se parten en días sueltos. Se señalan con un clic (varios con Mayúsculas) para copiarlos, pegarlos o moverlos juntos.
 - **Enlaces web**: tus webs guardadas como si fueran apps.
-- **Enlaces locales**: las carpetas de tus proyectos, a un clic del Finder.
+- **Enlaces locales**: las carpetas de tus proyectos, a un clic del Finder. Se añaden arrastrándolas desde el Finder.
+- **Menús a mano**: lo que sale con el botón derecho sale también con los tres puntos «···» al pasar el ratón.
 - **Inversiones**: precios, carteras y una versión sencilla (apuntas lo que metes y lo que vale), sin conectar ningún banco.
 - **Nada se pierde**: archivo (también para las notas rápidas), historial de versiones y copia de seguridad diaria en la carpeta que elijas.
 - **Búsqueda con ⌘K** en todo: páginas, notas rápidas, enlaces, eventos y noticias.
@@ -111,10 +112,11 @@ Está pensado para que a un agente le resulte fácil, también a los modelos peq
 | `outline` | Árbol de páginas con sus ids |
 | `search` | Busca en títulos, contenido y propiedades |
 | `read_page` | Lee una página (o una base de datos como tabla) |
-| `create_page` / `update_page` | Crea o edita páginas en Markdown |
+| `create_page` / `update_page` | Crea o edita páginas en Markdown. El icono es un emoji o una imagen del Mac |
 | `move_page` / `archive_page` | Mueve o archiva (nunca borra) |
 | `project_access` | Apunta en una página un enlace suyo (una web, o una carpeta o programa del Mac) |
 | `create_database` / `query_database` / `upsert_row` | Trabaja con bases de datos |
+| `set_options` | Pone las etiquetas de un campo de una base de datos, con su color |
 | `add_image` | Añade una imagen a una página (se copia a tus datos) |
 | `calendar_list` / `calendar_events` / `calendar_save_event` / `calendar_delete_event` | Calendario: ver, crear, cambiar y eliminar eventos |
 | `notes_list` / `notes_add` / `notes_update` / `notes_delete` | Notas rápidas |

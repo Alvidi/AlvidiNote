@@ -88,7 +88,8 @@ private struct WindowChrome: NSViewRepresentable {
             apply()
             // SwiftUI vuelve a mostrar el título cada vez que cambia de pantalla: se vuelve a ocultar.
             watch = window?.observe(\.titleVisibility, options: [.new]) { window, _ in
-                if window.titleVisibility != .hidden { DispatchQueue.main.async { window.titleVisibility = .hidden } }
+                // En el mismo instante, no un momento después: si no, el título se llega a pintar y la barra da un salto.
+                if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
             }
         }
         func apply() {
@@ -118,7 +119,6 @@ struct RootView: View {
                         if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
                         detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                        .animation(.easeOut(duration: 0.14), value: model.route)
                         .background(GeometryReader { geo in
                             Color.clear.onChange(of: geo.size.width, initial: true) { _, w in
                                 if abs(LayoutMetrics.shared.detailWidth - w) > 1 { LayoutMetrics.shared.detailWidth = w }
@@ -163,7 +163,7 @@ struct RootView: View {
                     case .notes: StickiesScreen()
                     case .news: NewsScreen()
                     case .settings: OptionsScreen()
-                    case .page(let id): PageScreen(id: id, store: model.store).id(id).transition(.opacity)
+                    case .page(let id): PageScreen(id: id, store: model.store).id(id)
                     }
         }
         .modifier(NewsReaderHost())

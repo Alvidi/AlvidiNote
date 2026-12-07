@@ -371,7 +371,7 @@ struct PageScreen: View {
                     if page.meta.archived {
                         Button("Restaurar del Archivo") { model.setArchived(id, false); doc.reloadFromDisk() }
                     } else if !locked {
-                        Button("Eliminar (va al Archivo)") { doc.flush(); model.setArchived(id, true) }
+                        Button("Archivar") { doc.flush(); model.setArchived(id, true) }
                     }
                 } label: { Label("Más", systemImage: "ellipsis.circle") }
             }

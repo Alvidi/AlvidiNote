@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.7.0"
+    static let version = "0.8.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -15,6 +15,9 @@ enum MCPServer {
     - IMÁGENES en una página: `add_image` (la copia a los datos del usuario; no pegues direcciones de internet en el texto, que caducan).
     - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos.
     - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
+    - ICONOS: un emoji en `icon`, o una imagen del Mac con `icon_image` (ruta completa). Si el original lleva un icono que no es emoji ni imagen (los propios de Notion), pon el emoji que más se parezca.
+    - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red).
+    - ETIQUETAS de una base de datos (select): su color se da al crearla, con {name, color}, o después con `set_options`.
     - En el texto de una página puede haber líneas como `<!-- widget:… -->`, `<!-- enlace: … -->`, `<!-- fila -->`, `<!-- cubo: Título -->` o `<!-- base:… -->`: son bloques que el usuario ha colocado. No las borres ni las cambies al editar.
     Fechas: «2027-03-20» para un día entero, «2027-03-20T19:00» para una hora (hora local del Mac). Donde se pide el id de una página vale su título exacto. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta. No hace falta tocar la pantalla del usuario para nada de esto. Todo se guarda solo en el Mac del usuario: no apuntes sus cosas en ningún otro sitio. Si una herramienta dice que la app no responde, díselo al usuario tal cual.
     """
@@ -85,6 +88,28 @@ enum MCPServer {
 struct Tools {
     let store: Store
 
+    /// Los colores que puede llevar una etiqueta de un select.
+    static let optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]
+
+    /// Las opciones de un select tal como las manda el agente: nombres sueltos (se les reparte color) o {name, color}.
+    /// Se aceptan también los nombres de color de Notion («default», «blue_background»…).
+    static func options(_ raw: Any?) -> [SelectOption] {
+        guard let list = raw as? [Any] else { return [] }
+        let palette = ["blue", "green", "orange", "purple", "pink", "red", "yellow", "brown", "gray"]
+        var out: [SelectOption] = []
+        for (index, item) in list.enumerated() {
+            var name = "", color = ""
+            if let text = item as? String { name = text }
+            else if let dict = item as? [String: Any] { name = dict["name"] as? String ?? ""; color = (dict["color"] as? String ?? "").lowercased() }
+            for tail in ["_background", "_bg"] where color.hasSuffix(tail) { color.removeLast(tail.count) }
+            if color == "default" { color = "gray" }
+            if color == "teal" { color = "green" }
+            guard !name.isEmpty, !out.contains(where: { $0.name == name }) else { continue }
+            out.append(SelectOption(name: name, color: optionColors.contains(color) ? color : palette[index % palette.count]))
+        }
+        return out
+    }
+
     // MARK: Definiciones (JSON Schema)
 
     static let definitions: [[String: Any]] = {
@@ -98,6 +123,7 @@ struct Tools {
         func s(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
         func n(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
         let types = PropType.allCases.map(\.rawValue)
+        let optionColors = Tools.optionColors
         let pid = s("id de la página (o su título exacto)")
         return [
             tool("outline", "Índice de páginas", "Árbol de páginas con sus ids. Sin `from` empieza desde la raíz.",
@@ -107,9 +133,10 @@ struct Tools {
             tool("read_page", "Leer página", "Contenido Markdown de una página. Si es una base de datos devuelve sus propiedades y filas como tabla.",
                  ["id": pid, "limit": n("máximo de filas si es base de datos (50)")], required: ["id"], readOnly: true),
             tool("create_page", "Crear página", "Crea una página con contenido Markdown. Sin `parent` va a la raíz.",
-                 ["title": str, "parent": s("id o título de la página padre"), "content": s("Markdown"), "icon": s("un emoji")], required: ["title"]),
-            tool("update_page", "Editar página", "Cambia título, icono o contenido. mode=append añade el Markdown al final (por defecto); mode=replace sustituye todo.",
-                 ["id": pid, "title": str, "icon": str, "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
+                 ["title": str, "parent": s("id o título de la página padre"), "content": s("Markdown"), "icon": s("un emoji"),
+                  "icon_image": s("en vez de un emoji: ruta completa en el Mac de una imagen para usarla de icono")], required: ["title"]),
+            tool("update_page", "Editar página", "Cambia título, icono o contenido. El icono es un emoji (`icon`) o una imagen del Mac (`icon_image`, ruta completa). mode=append añade el Markdown al final (por defecto); mode=replace sustituye todo.",
+                 ["id": pid, "title": str, "icon": str, "icon_image": s("ruta completa en el Mac de una imagen para usarla de icono"), "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
             tool("move_page", "Mover página", "Mueve una página dentro de otra. Sin `parent` va a la raíz.",
                  ["id": pid, "parent": s("id o título del nuevo padre (vacío = raíz)")], required: ["id"]),
             tool("project_access", "Enlaces de una página",
@@ -118,12 +145,18 @@ struct Tools {
             tool("archive_page", "Archivar página", "Archiva (oculta sin borrar) una página y lo que contiene. restore=true la devuelve.",
                  ["id": pid, "restore": ["type": "boolean"]], required: ["id"]),
             tool("create_database", "Crear base de datos",
-                 "Crea una base de datos. La propiedad de tipo title es el nombre de cada fila (se crea «Nombre» si falta). Tipos: \(types.joined(separator: ", ")).",
-                 ["title": str, "parent": str, "icon": str,
+                 "Crea una base de datos. `title` puede ir vacío (queda «Sin título»). La propiedad de tipo title es el nombre de cada fila (se crea «Nombre» si falta). Tipos: \(types.joined(separator: ", ")). Cada opción de un select es su nombre o, para darle color, {\"name\": …, \"color\": …} con uno de: \(optionColors.joined(separator: ", ")).",
+                 ["title": str, "parent": str, "icon": str, "icon_image": s("ruta completa en el Mac de una imagen para usarla de icono"),
                   "properties": ["type": "array", "items": ["type": "object", "properties": [
-                    "name": str, "type": ["type": "string", "enum": types] as [String: Any], "options": ["type": "array", "items": str] as [String: Any]] as [String: Any],
-                    "required": ["name", "type"]] as [String: Any]] as [String: Any]],
-                 required: ["title"]),
+                    "name": str, "type": ["type": "string", "enum": types] as [String: Any],
+                    "options": ["type": "array", "items": [:] as [String: Any], "description": "nombres, o {name, color}"] as [String: Any]] as [String: Any],
+                    "required": ["name", "type"]] as [String: Any]] as [String: Any]]),
+            tool("set_options", "Opciones de una propiedad",
+                 "Fija las opciones (etiquetas) de una propiedad select o multi_select de una base de datos, con su color. Las que ya existen y no se nombran se conservan. Colores: \(optionColors.joined(separator: ", ")).",
+                 ["database": pid, "property": s("nombre de la propiedad"),
+                  "options": ["type": "array", "items": ["type": "object", "properties": ["name": str, "color": ["type": "string", "enum": optionColors] as [String: Any]] as [String: Any],
+                                                         "required": ["name"]] as [String: Any]] as [String: Any]],
+                 required: ["database", "property", "options"]),
             tool("query_database", "Consultar base de datos",
                  "Filas de una base de datos como tabla. `where` filtra por propiedades {\"Nombre de propiedad\": \"valor\"} (coincidencia parcial). `text` busca en todo.",
                  ["id": s("id o título de la base de datos"), "where": ["type": "object", "additionalProperties": str] as [String: Any], "text": str,
@@ -339,6 +372,12 @@ struct Tools {
         // Parámetros que señalan una página: id o título exacto.
         func page(_ k: String) throws -> String { try resolveId(try need(k)) }
         func optPage(_ k: String) throws -> String? { try str(k).map { try resolveId($0) } }
+        /// Si viene `icon_image`, la app guarda esa imagen con los datos y se usa de icono.
+        func iconImage() throws -> String? {
+            guard let path = str("icon_image") else { return nil }
+            let saved = try AgentBridge.ask(root: store.root, op: "attach", args: ["path": path], queueable: false)
+            return "adjunto:" + (saved as NSString).lastPathComponent
+        }
 
         if !Tools.readOnlyNames.contains(name), AppSettings.mcpReadOnly {
             throw StoreError("El cuaderno está en modo solo lectura para los agentes. El usuario puede cambiarlo en AlvidiNote › Opciones › Agentes.")
@@ -365,15 +404,17 @@ struct Tools {
             if let parent, (try store.get(parent)).meta.isDatabase {
                 throw StoreError("Eso es una base de datos: para añadirle una fila usa upsert_row con database=\(parent).")
             }
-            let p = try store.create(title: a["title"] as? String ?? "", parent: parent, icon: str("icon"), content: a["content"] as? String ?? "")
+            let p = try store.create(title: a["title"] as? String ?? "", parent: parent, icon: try iconImage() ?? str("icon"), content: a["content"] as? String ?? "")
             return "Creada: \(label(p.meta)) [\(p.meta.id)]"
 
         case "update_page":
             let id = try page("id")
             try checkUnlocked(id)
+            let picture = try iconImage()
             let p = try store.update(id) { page in
                 if let t = a["title"] as? String { page.meta.title = t }
                 if let i = a["icon"] as? String { page.meta.icon = i.isEmpty ? nil : i }
+                if let picture { page.meta.icon = picture }
                 if let c = a["content"] as? String {
                     if (a["mode"] as? String) == "replace" { page.content = c }
                     else { page.content = (page.content.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + c).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -467,14 +508,35 @@ struct Tools {
                 let pname = p["name"] as? String ?? "Campo"
                 guard let type = PropType(rawValue: p["type"] as? String ?? "") else { throw StoreError("Tipo no válido en «\(pname)».") }
                 var def = PropDef(id: uniquePropId(schema, pname), name: pname, type: type)
-                if let opts = p["options"] as? [String], !opts.isEmpty {
-                    let palette = ["blue", "green", "orange", "purple", "pink", "red", "yellow", "brown", "gray"]
-                    def.options = opts.enumerated().map { SelectOption(name: $1, color: palette[$0 % palette.count]) }
-                } else if type == .select || type == .multiSelect { def.options = [] }
+                let opts = Self.options(p["options"])
+                if !opts.isEmpty { def.options = opts }
+                else if type == .select || type == .multiSelect { def.options = [] }
                 schema.append(def)
             }
-            let db = try store.create(title: a["title"] as? String ?? "", parent: try optPage("parent"), database: true, icon: str("icon"), schema: schema)
+            let db = try store.create(title: a["title"] as? String ?? "", parent: try optPage("parent"), database: true, icon: try iconImage() ?? str("icon"), schema: schema)
             return "Creada base de datos: \(label(db.meta)) [\(db.meta.id)]\nPropiedades: \(schemaLine(db.meta))"
+
+        case "set_options":
+            let id = try page("database")
+            try checkUnlocked(id)
+            let wanted = try need("property").lowercased()
+            let fresh = Self.options(a["options"])
+            guard !fresh.isEmpty else { throw StoreError("Faltan las opciones: una lista de {name, color}.") }
+            var done = ""
+            let db = try store.update(id) { page in
+                guard var schema = page.meta.schema,
+                      let i = schema.firstIndex(where: { ($0.name.lowercased() == wanted || $0.id == wanted) && ($0.type == .select || $0.type == .multiSelect) }) else { return }
+                var list = schema[i].options ?? []
+                for option in fresh {
+                    if let j = list.firstIndex(where: { $0.name.lowercased() == option.name.lowercased() }) { list[j].color = option.color }
+                    else { list.append(option) }
+                }
+                schema[i].options = list
+                page.meta.schema = schema
+                done = schema[i].name
+            }
+            guard !done.isEmpty else { throw StoreError("«\(try need("property"))» no es una propiedad select o multi_select de esa base de datos. Las que hay: \(schemaLine(db.meta))") }
+            return "Opciones de «\(done)» guardadas en \(label(db.meta))."
 
         case "query_database":
             let id = try page("id")

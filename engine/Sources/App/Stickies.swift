@@ -214,7 +214,7 @@ private struct StickyCard: View {
                             .frame(width: 20, height: 18).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Tirar la nota (va al Archivo)")
+                    .help("Archivar la nota")
                 }
                 .padding(.trailing, 3).padding(.top, 2)
                 .opacity(hover ? 1 : 0)

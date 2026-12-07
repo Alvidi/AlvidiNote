@@ -313,7 +313,7 @@ struct PageBlocks: View {
                 SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
             }
         case .database(let id, let dbId):
-            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Eliminar base de datos (va al Archivo)", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
+            BlockChrome(onAdd: addAction(id, place), deleteTitle: "Archivar la base de datos", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
                         onDelete: { remove(id); model.setArchived(dbId, true) },
                         dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
                 InlineDatabase(dbId: dbId, onRemove: { remove(id) })
@@ -332,6 +332,12 @@ struct PageBlocks: View {
                         onArchive: locked ? nil : {
                             remove(id)
                             model.setArchived(String(pageId.split(separator: " ").first ?? ""), true)
+                        },
+                        dots: true,
+                        onColor: locked ? nil : { name in
+                            let page = String(pageId.split(separator: " ").first ?? "")
+                            update(id, .pageLink(id: id, name.map { page + " " + $0 } ?? page))
+                            Journal.log("Página: cambia el color de una subpágina")
                         }) {
                 PageLinkRow(pageId: pageId)
                     .environment(\.blockDragId, id.uuidString)
@@ -578,14 +584,22 @@ struct PageBlocks: View {
     }
 
     private func dragChanged(_ key: String, _ value: DragGesture.Value) {
+        dragMoved(key, to: value.location)
+    }
+
+    private func dragMoved(_ key: String, to point: CGPoint) {
         guard let id = UUID(uuidString: key), let moving = Self.find(id, in: segments) else { return }
         let ghost = BlockGhost.shared
         if dragId != id {
             dragId = id
             (ghost.label, ghost.symbol) = ghostLabel(moving)
             Journal.log("Página: empieza a arrastrar «\(ghost.label)»")
+            // Cerca del borde de arriba o de abajo, la página se desplaza sola; lo arrastrado sigue bajo el puntero.
+            DragAutoScroll.shared.start { dy in
+                guard let last = BlockGhost.shared.point else { return }
+                dragMoved(key, to: CGPoint(x: last.x, y: last.y + dy))
+            }
         }
-        let point = value.location
         ghost.point = point
         // Lo que lleva dentro el propio cubo que se arrastra no cuenta como destino.
         var own: Set<UUID> = [id]
@@ -720,6 +734,7 @@ struct PageBlocks: View {
     }
 
     private func dragEnded(_ key: String) {
+        DragAutoScroll.shared.stop()
         defer {
             BlockGhost.shared.point = nil
             withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
@@ -1124,6 +1139,8 @@ final class PopMenu: NSObject {
         let title: String
         let symbol: String
         let action: () -> Void
+        /// Con hijos, la entrada abre un submenú.
+        var children: [Item] = []
     }
     private static var current: PopMenu?
     private var actions: [() -> Void] = []
@@ -1132,14 +1149,23 @@ final class PopMenu: NSObject {
     static func show(_ items: [Item?]) {
         let holder = PopMenu()
         let menu = NSMenu()
+        func make(_ item: Item) -> NSMenuItem {
+            let line = NSMenuItem(title: item.title, action: item.children.isEmpty ? #selector(pick(_:)) : nil, keyEquivalent: "")
+            line.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
+            if item.children.isEmpty {
+                line.target = holder
+                line.tag = holder.actions.count
+                holder.actions.append(item.action)
+            } else {
+                let sub = NSMenu()
+                item.children.forEach { sub.addItem(make($0)) }
+                line.submenu = sub
+            }
+            return line
+        }
         for item in items {
             guard let item else { menu.addItem(.separator()); continue }
-            let entry = NSMenuItem(title: item.title, action: #selector(pick(_:)), keyEquivalent: "")
-            entry.target = holder
-            entry.tag = holder.actions.count
-            entry.image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
-            holder.actions.append(item.action)
-            menu.addItem(entry)
+            menu.addItem(make(item))
         }
         current = holder
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
@@ -1148,6 +1174,65 @@ final class PopMenu: NSObject {
     @objc private func pick(_ sender: NSMenuItem) {
         guard actions.indices.contains(sender.tag) else { return }
         actions[sender.tag]()
+    }
+}
+
+/// Desplaza la página sola mientras se arrastra algo y el puntero se acerca al borde de arriba o de abajo
+/// (o lo pasa). Cuanto más cerca del borde, más deprisa.
+final class DragAutoScroll {
+    static let shared = DragAutoScroll()
+    private var timer: Timer?
+    private weak var scroll: NSScrollView?
+    private var moved: ((CGFloat) -> Void)?
+    private let edge: CGFloat = 90
+    private let top: CGFloat = 26
+
+    /// `moved` recibe cuánto se ha desplazado el contenido (positivo: hacia abajo), para recolocar lo arrastrado.
+    func start(_ moved: @escaping (CGFloat) -> Void) {
+        stop()
+        self.moved = moved
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        scroll = nil
+        moved = nil
+    }
+
+    /// La zona con desplazamiento vertical que hay bajo el puntero (la de la página, no la de una tabla ancha).
+    private func find(in window: NSWindow, at p: CGPoint) -> NSScrollView? {
+        var view = window.contentView?.hitTest(p)
+        while let v = view {
+            if let s = v as? NSScrollView, let doc = s.documentView, doc.frame.height > s.contentView.bounds.height + 1 { return s }
+            view = v.superview
+        }
+        return nil
+    }
+
+    private func tick() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        let p = window.mouseLocationOutsideOfEventStream
+        if scroll == nil { scroll = find(in: window, at: p) }
+        guard let scroll, let doc = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let frame = scroll.convert(scroll.bounds, to: nil)   // en la ventana: y crece hacia arriba
+        var speed: CGFloat = 0
+        if p.y > frame.maxY - edge { speed = -min(1, (p.y - (frame.maxY - edge)) / edge) }
+        else if p.y < frame.minY + edge { speed = min(1, ((frame.minY + edge) - p.y) / edge) }
+        guard speed != 0 else { return }
+        let step = speed * top                                // positivo: se ve más abajo del contenido
+        let limit = max(0, doc.frame.height - clip.bounds.height)
+        var origin = clip.bounds.origin
+        let before = origin.y
+        origin.y = min(limit, max(0, origin.y + (doc.isFlipped ? step : -step)))
+        guard origin.y != before else { return }
+        clip.setBoundsOrigin(origin)
+        scroll.reflectScrolledClipView(clip)
+        moved?(doc.isFlipped ? origin.y - before : before - origin.y)
     }
 }
 
@@ -1226,6 +1311,10 @@ struct BlockChrome<Content: View>: View {
     var bare = false
     /// Además de quitar el bloque de la página, eliminar lo que enlaza (una subpágina): va al Archivo.
     var onArchive: (() -> Void)? = nil
+    /// Una línea suelta (una subpágina): además del asa, lleva los tres puntos y el botón derecho.
+    var dots = false
+    /// «Color»: pinta el fondo del bloque (nil: sin color).
+    var onColor: ((String?) -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @State private var hover = false
     @Environment(\.blockDrag) private var drag
@@ -1240,25 +1329,58 @@ struct BlockChrome<Content: View>: View {
             if let onBeside { items.append(.init(title: "Poner al lado del bloque de arriba", symbol: "rectangle.split.2x1", action: onBeside)) }
         }
         if let onWrap { items.append(.init(title: "Meter en un cubo", symbol: "shippingbox", action: onWrap)) }
+        if let onColor {
+            let colors = [PopMenu.Item(title: "Sin color", symbol: "circle.slash", action: { onColor(nil) })]
+                + PageTint.names.map { name, label in PopMenu.Item(title: label, symbol: "circle.fill", action: { onColor(name) }) }
+            items.append(.init(title: "Color", symbol: "paintpalette", action: {}, children: colors))
+        }
         items.append(nil)
-        items.append(.init(title: deleteTitle, symbol: onArchive == nil ? "trash" : "minus.circle", action: onDelete))
-        if let onArchive { items.append(.init(title: "Eliminar la página (va al Archivo)", symbol: "trash", action: onArchive)) }
+        // Una subpágina se archiva (nada de «quitar el enlace»); lo demás se quita de la página.
+        if let onArchive { items.append(.init(title: "Archivar la página", symbol: "archivebox", action: onArchive)) }
+        else { items.append(.init(title: deleteTitle, symbol: "trash", action: onDelete)) }
         PopMenu.show(items)
     }
 
     @ViewBuilder
     private var menuItems: some View {
-        if let onLeaveRow { Button(leaveTitle) { onLeaveRow() } }
+        if let onLeaveRow {
+            Button(leaveTitle) { onLeaveRow() }
+        } else if !bare {
+            Button("Subir") { onUp() }
+            Button("Bajar") { onDown() }
+            if let onBeside { Button("Poner al lado del bloque de arriba") { onBeside() } }
+        }
         if let onWrap { Button("Meter en un cubo") { onWrap() } }
+        if let onColor {
+            Menu("Color") {
+                Button("Sin color") { onColor(nil) }
+                Divider()
+                ForEach(PageTint.names, id: \.0) { name, label in Button(label) { onColor(name) } }
+            }
+        }
         Divider()
-        Button(deleteTitle, role: onArchive == nil ? .destructive : nil) { onDelete() }
-        if let onArchive { Button("Eliminar la página (va al Archivo)", role: .destructive) { onArchive() } }
+        if let onArchive { Button("Archivar la página") { onArchive() } }
+        else { Button(deleteTitle, role: .destructive) { onDelete() } }
     }
 
     var body: some View {
         if bare {
             content()
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.05 : 0)).padding(-3))
+                // Los tres puntos: el mismo menú que el botón derecho, para quien no lo tenga a mano.
+                .overlay(alignment: .topTrailing) {
+                    if hover {
+                        Button { showMenu() } label: {
+                            Image(systemName: "ellipsis").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
+                                .frame(width: 22, height: 18)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(2)
+                        .help("Opciones")
+                    }
+                }
                 .onHover { hover = $0 }
                 .contextMenu { menuItems }
         } else {
@@ -1287,6 +1409,20 @@ struct BlockChrome<Content: View>: View {
                     .onEnded { _ in if let dragId { drag?.ended(dragId) } })
                 .onTapGesture { showMenu() }
             content()
+                .overlay(alignment: .trailing) {
+                    if dots, hover {
+                        Button { showMenu() } label: {
+                            Image(systemName: "ellipsis").font(.system(size: 12, weight: .bold)).foregroundStyle(.secondary)
+                                .frame(width: 26, height: 22)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 4)
+                        .help("Opciones")
+                    }
+                }
+                .contextMenu { if dots { menuItems } }
         }
         .onHover { hover = $0 }
     }
@@ -1423,7 +1559,10 @@ struct SimpleTable: View {
     static func split(_ raw: String) -> (color: String?, text: String) {
         let cell = withoutWidth(raw)
         guard cell.hasPrefix("{"), let end = cell.firstIndex(of: "}") else { return (nil, cell) }
-        let name = String(cell[cell.index(after: cell.startIndex)..<end])
+        var name = String(cell[cell.index(after: cell.startIndex)..<end])
+        // También como lo escribe Notion (y los agentes que copian de allí): «{color:gray_bg}», «{blue_background}».
+        if name.hasPrefix("color:") { name.removeFirst(6) }
+        for tail in ["_background", "_bg"] where name.hasSuffix(tail) { name.removeLast(tail.count) }
         guard colors.contains(name) else { return (nil, cell) }
         return (name, String(cell[cell.index(after: end)...]).trimmingCharacters(in: .whitespaces))
     }
@@ -2053,7 +2192,7 @@ struct InlineDatabase: View {
         }
         .contextMenu {
             Button("Abrir a pantalla completa") { model.route = .page(dbId) }
-            if let onArchive { Button("Eliminar (va al Archivo)") { onArchive() } }
+            if let onArchive { Button("Archivar") { onArchive() } }
             else { Button("Quitar de la página") { confirmRemove = true } }
         }
         .confirmationDialog("¿Quitar la base de datos de esta página?", isPresented: $confirmRemove) {
@@ -2182,7 +2321,10 @@ struct CodeEditor: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: CodeTextView, context: Context) -> CGSize? {
-        let width = (proposal.width ?? 600) >= 80 ? (proposal.width ?? 600) : 600
+        // Cuando preguntan sin un ancho de verdad, se responde con el último ancho conocido: así el texto no se
+        // vuelve a componer entero a otro ancho solo para contestar.
+        let fallback = tv.lastWidth ?? (tv.bounds.width > 80 ? tv.bounds.width : 600)
+        let width = (proposal.width ?? 0) >= 80 && (proposal.width ?? 0) < 20000 ? (proposal.width ?? fallback) : fallback
         return CGSize(width: width, height: tv.height(forWidth: width))
     }
 
@@ -2211,12 +2353,32 @@ final class CodeTextView: NSTextView {
         typingAttributes = [.font: CodeTextView.codeFont, .foregroundColor: NSColor.labelColor]
     }
 
+    /// El último ancho al que se midió de verdad.
+    private(set) var lastWidth: CGFloat?
+    /// Altos ya calculados, por ancho. Componer un bloque largo es caro y SwiftUI pregunta muchas veces seguidas.
+    private var heights: [Int: CGFloat] = [:]
+
+    override func didChangeText() {
+        heights.removeAll()
+        super.didChangeText()
+    }
+
+    override var string: String {
+        get { super.string }
+        set { heights.removeAll(); super.string = newValue }
+    }
+
     func height(forWidth width: CGFloat) -> CGFloat {
         guard let lm = layoutManager, let tc = textContainer else { return 20 }
+        let key = Int(width.rounded())
+        if let known = heights[key] { return known }
         if abs(tc.size.width - width) > 0.5 { tc.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude) }
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
-        return max(18, ceil(used))
+        let result = max(18, ceil(used))
+        heights[key] = result
+        lastWidth = width
+        return result
     }
 
     override var intrinsicContentSize: NSSize {

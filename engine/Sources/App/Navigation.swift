@@ -16,6 +16,16 @@ final class PassScrollView: NSScrollView {
     }
 }
 
+/// El contenido de una zona con desplazamiento horizontal. Recuerda cuánto mide: medir una tabla entera es caro
+/// y SwiftUI lo pregunta varias veces seguidas. Se olvida en cuanto el contenido cambia de tamaño.
+final class FitHostingView: NSHostingView<AnyView> {
+    var fit: CGSize?
+    override func invalidateIntrinsicContentSize() {
+        fit = nil
+        super.invalidateIntrinsicContentSize()
+    }
+}
+
 struct HScroll<Content: View>: NSViewRepresentable {
     @EnvironmentObject var model: AppModel
     @ViewBuilder var content: () -> Content
@@ -30,7 +40,7 @@ struct HScroll<Content: View>: NSViewRepresentable {
         sv.drawsBackground = false
         sv.verticalScrollElasticity = .none
         sv.horizontalScrollElasticity = .automatic
-        let host = NSHostingView(rootView: AnyView(content().environmentObject(model)))
+        let host = FitHostingView(rootView: AnyView(content().environmentObject(model)))
         host.translatesAutoresizingMaskIntoConstraints = false
         sv.documentView = host
         let clip = sv.contentView
@@ -43,16 +53,20 @@ struct HScroll<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ sv: PassScrollView, context: Context) {
-        (sv.documentView as? NSHostingView<AnyView>)?.rootView = AnyView(content().environmentObject(model))
+        if let host = sv.documentView as? FitHostingView {
+            host.rootView = AnyView(content().environmentObject(model))
+            host.fit = nil
+        }
         if sv.scrollerStyle != .legacy { sv.scrollerStyle = .legacy }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView sv: PassScrollView, context: Context) -> CGSize? {
-        let host = sv.documentView as? NSHostingView<AnyView>
+        let host = sv.documentView as? FitHostingView
         // Hueco para la barra de desplazamiento horizontal, para que no tape la última línea.
         let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: sv.scrollerStyle)
-        let h = (host?.fittingSize.height ?? 100) + max(scroller, 12)
-        return CGSize(width: proposal.width ?? host?.fittingSize.width ?? 600, height: h)
+        let fit = host?.fit ?? host?.fittingSize ?? CGSize(width: 600, height: 100)
+        host?.fit = fit
+        return CGSize(width: proposal.width ?? fit.width, height: fit.height + max(scroller, 12))
     }
 }
 

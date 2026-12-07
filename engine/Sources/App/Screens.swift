@@ -439,7 +439,7 @@ private struct PageMenu: ViewModifier {
             Button("Bajar") { model.shift(page.id, by: 1) }
             if page.parent != nil { Button("Sacar a la raíz") { model.move(page.id, into: nil) } }
             Divider()
-            Button("Eliminar (va al Archivo)") { model.setArchived(page.id, true) }
+            Button("Archivar") { model.setArchived(page.id, true) }
         }
     }
 }

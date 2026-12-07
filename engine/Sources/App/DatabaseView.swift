@@ -22,9 +22,16 @@ struct PropertyEditor: View {
             .buttonStyle(.plain)
             .help(on ? "Cuenta en el total. Pulsa para desactivarlo." : "No cuenta en el total. Pulsa para activarlo.")
         case .checkbox:
-            Toggle("", isOn: Binding(get: { value?.isTrue ?? false }, set: { onChange(.bool($0)) }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
+            // Dibujada a mano: una casilla del sistema por celda pesa mucho al abrir tablas largas.
+            let on = value?.isTrue ?? false
+            Button { onChange(.bool(!on)) } label: {
+                Image(systemName: on ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 15))
+                    .foregroundStyle(on ? AnyShapeStyle(Theme.green) : AnyShapeStyle(.secondary))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         case .date:
             DateCell(value: value, onChange: onChange)
         case .select, .multiSelect:
@@ -75,23 +82,46 @@ struct PropertyEditor: View {
 }
 
 /// Campo de texto que guarda al pulsar Intro o al salir del campo.
+///
+/// Mientras no se escribe en él es un texto normal: el campo de verdad solo existe en la celda que se está
+/// editando. Una tabla con cientos de campos de texto a la vez tarda segundos en abrirse.
 struct CommitField: View {
     let initial: String
     var placeholder = ""
     var bold = false
     let onCommit: (String) -> Void
     @State private var text = ""
+    @State private var editing = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(placeholder, text: $text)
-            .textFieldStyle(.plain)
-            .fontWeight(bold ? .medium : .regular)
-            .focused($focused)
-            .onAppear { text = initial }
-            .onChange(of: initial) { if !focused { text = initial } }
-            .onSubmit { commit() }
-            .onChange(of: focused) { if !focused { commit() } }
+        if editing {
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .fontWeight(bold ? .medium : .regular)
+                .focused($focused)
+                .onAppear {
+                    DispatchQueue.main.async {
+                        focused = true
+                        // El cursor al final, sin seleccionar todo: así un clic no deja el texto a punto de borrarse.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor else { return }
+                            editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
+                        }
+                    }
+                }
+                .onSubmit { commit(); editing = false }
+                .onChange(of: focused) { if !focused { commit(); editing = false } }
+        } else {
+            Text(initial.isEmpty ? (placeholder.isEmpty ? " " : placeholder) : initial)
+                .fontWeight(bold ? .medium : .regular)
+                .foregroundStyle(initial.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { text = initial; editing = true }
+        }
     }
 
     private func commit() {
@@ -666,14 +696,14 @@ struct DbTableRow: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 44)
                 .opacity(hover ? 1 : 0)
-                .help("Eliminar fila (va al Archivo)")
+                .help("Archivar la fila")
         }
         .background(hover ? Color.primary.opacity(0.035) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
         .onHover { hover = $0 }
         .contextMenu {
             Button("Abrir como página", action: onOpen)
-            Button("Eliminar fila", role: .destructive) { doc.archiveRow(row.id) }
+            Button("Archivar la fila") { doc.archiveRow(row.id) }
         }
     }
 }
@@ -746,7 +776,7 @@ struct BoardColumn: View {
                     .draggable(row.id)
                     .contextMenu {
                         Button("Abrir") { onOpen(row.id) }
-                        if let onDelete { Button("Eliminar", role: .destructive) { onDelete(row.id) } }
+                        if let onDelete { Button("Archivar") { onDelete(row.id) } }
                     }
             }
             Button(action: onAdd) { Label("Nueva", systemImage: "plus").font(.callout).foregroundStyle(.secondary) }

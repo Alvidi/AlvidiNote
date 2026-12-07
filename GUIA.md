@@ -23,6 +23,7 @@ Una página es un documento. Puede tener otras páginas dentro, sin límite.
 - **Icono**: pulsa el icono de la página para elegir un emoji o subir una imagen.
 - **Ordenar**: arrastra las páginas en la barra lateral para cambiarlas de sitio o meterlas dentro de otra.
 - **Color**: botón derecho sobre una página en la barra lateral → «Color». Sirve para distinguir proyectos de un vistazo.
+- **Opciones**: al pasar el ratón por una página salen tres puntos «···» con lo mismo que el botón derecho. Pasa igual en casi todo: subpáginas, noticias, lo que hay dentro de un cubo.
 - **Bloquear**: menú «···» → «Bloquear página», para leerla sin cambiarla por accidente.
 
 ### Meter cosas en una página: la barra «/»
@@ -34,6 +35,8 @@ Escribe **/** al principio de una línea y elige qué poner. Hay tres grupos:
 3. **Enlaces**: una carpeta o archivo de tu Mac, un programa o una web. Se enlazan, no se copian.
 
 También puedes **arrastrar una carpeta o un archivo desde el Finder** a la página: queda como enlace. Una imagen arrastrada se pone como imagen.
+
+Una subpágina colocada en la página puede llevar **color de fondo**: en su menú (los tres puntos o el botón derecho) → «Color».
 
 ### Cubos
 
@@ -53,6 +56,7 @@ Un cubo es una caja con título donde agrupas bloques: páginas, enlaces, tabler
 - Los demás bloques tienen una **flechita verde** a su izquierda al pasar el ratón: arrástrala para moverlos, o púlsala para ver su menú.
 - Suelta un bloque sobre el **lado** de otro y comparten fila (hasta tres). Suéltalo **encima o debajo** y cambia el orden.
 - Mientras arrastras, una etiqueta sigue al puntero y una marca verde enseña dónde va a caer.
+- Si llevas algo hacia el borde de arriba o de abajo, la página se desplaza sola.
 
 ### Deshacer
 
@@ -60,13 +64,13 @@ Las flechas de la barra superior, o **⌘Z** y **⇧⌘Z**, deshacen y rehacen l
 
 ### Nada se pierde
 
-Lo que eliminas va al **Archivo** (abajo, en la barra lateral). Desde ahí se restaura o se borra para siempre. También van al Archivo las notas rápidas que tires.
+Lo que quitas va al **Archivo** (abajo, en la barra lateral); por eso en los menús se llama «Archivar». Desde ahí se restaura o se borra para siempre. También van al Archivo las notas rápidas.
 
 Si dentro de una página hay algo que no está colocado en su texto (por ejemplo, algo creado por un agente), aparece al final en «Dentro, sin colocar en la página», con un botón para colocarlo y una papelera.
 
 ## Bases de datos, tableros y cuentas
 
-- **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero.
+- **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero. Una celda se edita pulsándola.
 - **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras.
 - **Cuentas**: una tabla de gastos con su total.
 - **Fechas al calendario**: si la base de datos tiene un campo de fecha, el botón «Conectar al calendario» hace que sus filas salgan en el Calendario, cada una en su día. No se escriben en el calendario de Apple.
@@ -75,12 +79,30 @@ Si dentro de una página hay algo que no está colocado en su texto (por ejemplo
 
 - **Inicio**: un resumen de todo. Sus bloques se reordenan arrastrando, se encogen con su flecha y se quitan con la ✕.
 - **Calendario**: usa los calendarios de tu Mac (los que tengas en la app Calendario, incluidos los de Google o iCloud). Con «Calendarios» eliges cuáles ver. Con dos dedos pasas de mes.
-- **Enlaces web** y **Enlaces locales**: tus webs y tus carpetas más usadas, a un clic.
+- **Enlaces web** y **Enlaces locales**: tus webs y tus carpetas más usadas, a un clic. Una carpeta se añade arrastrándola desde el Finder a la sección, a su bloque de Inicio o a su fila de la barra lateral.
 - **Notas rápidas**: papelitos de colores para apuntar algo al vuelo.
-- **Prensa**: las últimas noticias de los periódicos que tú añadas. Se leen dentro de la app, sin anuncios, y con «Guardar» una noticia pasa a ser una página tuya.
+- **Prensa**: las últimas noticias de los periódicos que tú añadas. Se leen dentro de la app, sin anuncios.
 - **Inversiones**: carteras y seguimiento, escritos a mano. No se conecta a ningún banco.
 
 En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arriba del todo para recargar.
+
+## Calendario
+
+- **Un clic** en un evento lo señala (borde verde). **Doble clic** lo abre.
+- **Varios a la vez**: con Mayúsculas o ⌘ y clic se van sumando.
+- **Copiar y pegar**: ⌘C copia lo señalado; pulsa el día de destino y ⌘V lo pega. Cada copia es un evento nuevo, independiente del original. Si copias varios, conservan los días que había entre ellos.
+- **Mover**: arrastra un evento a otro día. Si es uno de varios señalados, se mueven todos.
+- **Borrar**: la tecla de borrar elimina lo señalado, siempre con pregunta antes.
+- **Varios días**: un evento que dura varios días se ve como una sola barra. Al guardarlo eliges «Todo junto» o «Partido: un evento por día». Partido crea eventos sueltos: puedes quitar un día y dejar los demás. En uno que ya existe: botón derecho → «Partir en días sueltos».
+- **Doble clic en un día vacío** crea un evento.
+
+## Prensa
+
+- **Añadir periódicos**: «+ Añadir» → pega la web. AlvidiNote busca sola dónde publica sus noticias.
+- **Grupos**: en esa misma ventana, cada grupo es una columna. Creas uno en «Grupo nuevo» y arrastras a él los periódicos. El nombre se cambia con el lápiz; la ✕ deshace el grupo.
+- **Leer por tema**: arriba salen «Todas» y tus grupos. Para leer un solo periódico, hazle su propio grupo.
+- **Cada noticia** tiene tres puntos: leer aquí, abrir en el navegador, copiar el enlace, guardar en Enlaces web o guardar como página.
+- El bloque de Inicio usa los mismos grupos.
 
 ## Tus datos
 
@@ -91,7 +113,7 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 
 ## Agentes de IA
 
-AlvidiNote puede dejar que un asistente (Claude u otro compatible con MCP) lea y escriba en tu cuaderno: crear páginas, apuntar eventos, añadir notas, enlaces o periódicos.
+AlvidiNote puede dejar que un asistente (Claude u otro compatible con MCP) lea y escriba en tu cuaderno: crear páginas (con icono de emoji o de imagen), bases de datos con sus etiquetas de colores, apuntar eventos, añadir notas, enlaces o periódicos.
 
 - Se configura en **Opciones → Agentes**. Hay un modo de solo lectura.
 - El agente trabaja con los archivos de tu Mac. No se envía nada a ningún servidor de AlvidiNote, porque no existe.

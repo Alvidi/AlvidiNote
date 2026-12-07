@@ -176,13 +176,13 @@ struct UnplacedChildren: View {
                             Image(systemName: "trash").font(.caption).foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("Eliminar (va al Archivo)")
+                        .help("Archivar")
                     }
                     .contextMenu {
                         Button("Abrir") { doc.flush(); model.route = .page(child.id) }
                         Button("Colocar en la página") { place([child]) }
                         Divider()
-                        Button("Eliminar (va al Archivo)", role: .destructive) { model.setArchived(child.id, true) }
+                        Button("Archivar") { model.setArchived(child.id, true) }
                     }
                 }
             }
