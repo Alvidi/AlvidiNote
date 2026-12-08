@@ -24,6 +24,7 @@ Una página es un documento. Puede tener otras páginas dentro, sin límite.
 - **Icono**: pulsa el icono de la página para elegir un emoji o subir una imagen.
 - **Ordenar**: arrastra las páginas en la barra lateral para cambiarlas de sitio o meterlas dentro de otra.
 - **Color**: botón derecho sobre una página en la barra lateral → «Color». Sirve para distinguir proyectos de un vistazo.
+- **Cambiar el nombre** sin abrirla: tres puntos o botón derecho en la barra lateral → «Cambiar el nombre».
 - **Opciones**: al pasar el ratón por una página salen tres puntos «···» con lo mismo que el botón derecho. Pasa igual en casi todo: subpáginas, noticias, lo que hay dentro de un cubo.
 - **Bloquear**: menú «···» → «Bloquear página», para leerla sin cambiarla por accidente.
 
@@ -76,13 +77,14 @@ Las flechas de la barra superior, o **⌘Z** y **⇧⌘Z**, deshacen y rehacen l
 
 Lo que quitas va al **Archivo** (abajo, en la barra lateral); por eso en los menús se llama «Archivar». Desde ahí se restaura o se borra para siempre. También van al Archivo las notas rápidas.
 
-Si dentro de una página hay algo que no está colocado en su texto (por ejemplo, algo creado por un agente), aparece al final en «Dentro, sin colocar en la página», con un botón para colocarlo y una papelera.
+Todo lo que hay dentro de una página se ve en ella. Si algo entra sin colocarse (lo crea un agente, o lo arrastras en la barra lateral), aparece solo al final de la página.
 
 ## Bases de datos, tableros y cuentas
 
 - **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero. Una celda se edita pulsándola.
 - **Agrupar y filtrar**: pulsa la cabecera de una columna de selección → «Agrupar por…» o «Filtrar». La tabla sale por apartados, o solo con las filas que cumplen.
-- **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras.
+- **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras. «+ Nueva» crea la tarjeta y la deja lista para escribirle el nombre. Al pasar el ratón por una tarjeta salen el lápiz (cambiar el nombre) y los tres puntos. Pulsando el nombre de una columna se cambia; sus tres puntos dan color o la quitan.
+- **Tabla o tablero**: el nombre de la vista, arriba a la izquierda, es un menú para pasar de una a otra.
 - **Cuentas**: una tabla de gastos con su total.
 - **Fechas al calendario**: si la base de datos tiene un campo de fecha, el botón «Conectar al calendario» hace que sus filas salgan en el Calendario, cada una en su día. No se escriben en el calendario de Apple.
 

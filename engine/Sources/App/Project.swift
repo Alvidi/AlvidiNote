@@ -151,7 +151,12 @@ struct UnplacedChildren: View {
 
     var body: some View {
         let list = unplaced
-        if !list.isEmpty {
+        if !list.isEmpty, !(model.byId[doc.id]?.isLocked ?? false) {
+            // Como en Notion: lo que hay dentro de una página siempre está en ella. Si algo entró sin colocarse
+            // (lo creó un agente, o se arrastró en la barra lateral), se coloca solo al final, sin preguntar.
+            Color.clear.frame(height: 0)
+                .task(id: list.map(\.id)) { place(list) }
+        } else if !list.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Dentro, sin colocar en la página").font(.headline).foregroundStyle(.secondary)

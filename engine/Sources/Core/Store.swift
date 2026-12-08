@@ -593,26 +593,37 @@ final class Store {
         return s.replacingOccurrences(of: #"[*_`~]"#, with: "", options: .regularExpression)
     }
 
+    /// Busca en títulos, texto y propiedades. Con varias palabras, valen las páginas que las tienen todas (en el
+    /// título o en el texto, juntas o separadas); la frase exacta puntúa más.
     func search(_ query: String, limit: Int = 20) -> [Hit] {
         let q = norm(query.trimmingCharacters(in: .whitespaces))
         guard !q.isEmpty else { return [] }
+        let words = q.split(separator: " ").map(String.init).filter { !$0.isEmpty }
         var hits: [(Hit, Double)] = []
         for meta in list() {
             let title = norm(meta.title)
+            let text = searchText(meta)
+            let body = text?.normalized ?? ""
             var score: Double = title.contains(q) ? (title.hasPrefix(q) ? 3 : 2) : 0
+            if body.contains(q) { score += 1 }
+            if score == 0, words.count > 1, words.allSatisfy({ title.contains($0) || body.contains($0) }) {
+                // Todas las palabras, aunque no vayan seguidas. Cuantas más estén en el título, mejor.
+                score = 0.6 + 0.4 * Double(words.filter { title.contains($0) }.count) / Double(words.count)
+            }
+            guard score > 0 else { continue }
             var snippet = ""
-            if let text = searchText(meta) {
-                let flat = text.flat
+            if let text {
                 let n = text.normalized
-                if let r = n.range(of: q) {
-                    score += 1
+                // El fragmento, alrededor de la frase; si no está entera, de la primera palabra que aparezca.
+                let found = n.range(of: q).map { ($0, q.count) } ?? words.lazy.compactMap { w in n.range(of: w).map { ($0, w.count) } }.first
+                if let (r, length) = found {
                     let pos = n.distance(from: n.startIndex, to: r.lowerBound)
-                    let chars = Array(flat)
-                    let start = max(0, pos - 50), end = min(chars.count, pos + q.count + 70)
+                    let chars = Array(text.flat)
+                    let start = max(0, pos - 50), end = min(chars.count, pos + length + 70)
                     if start < end { snippet = (start > 0 ? "…" : "") + String(chars[start..<end]).trimmingCharacters(in: .whitespaces) + "…" }
                 }
             }
-            if score > 0 { hits.append((Hit(meta: meta, snippet: snippet), score - (meta.archived ? 2.5 : 0))) }
+            hits.append((Hit(meta: meta, snippet: snippet), score - (meta.archived ? 2.5 : 0)))
         }
         return hits.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.meta.updated > $1.0.meta.updated }.prefix(limit).map(\.0)
     }

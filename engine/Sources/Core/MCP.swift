@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.9.0"
+    static let version = "0.11.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -11,7 +11,7 @@ enum MCPServer {
     - CALENDARIO («apúntame», cita, viaje, cumpleaños, recordatorio con fecha): `calendar_save_event`. Para ver qué hay: `calendar_events`. No crees páginas ni bases de datos para esto. Los calendarios hacen de etiquetas: elige por su nombre el que encaje con el tema (un viaje, en el de vacaciones; algo personal, en el de diario) y no lo dejes en el de por defecto si otro encaja mejor. `calendar_list` te los enseña.
     - NOTAS RÁPIDAS (sticky notes, pósits, «apunta esto»): `notes_add`. Para verlas: `notes_list`. Para cambiar una: `notes_update`.
     - ENLACES (webs guardadas y carpetas del Mac): `links_list`, `links_add`, `links_remove`.
-    - PRENSA (los periódicos que lee el usuario): `press_sources` para ver cuáles tiene, `press_add` y `press_remove` para ponerle o quitarle uno, `press_news` para leer los titulares.
+    - PRENSA (los periódicos que lee el usuario): `press_sources` para ver cuáles tiene, `press_add` y `press_remove` para ponerle o quitarle uno, `press_group` para ordenarlos en grupos (Videojuegos, Humor…; el usuario lee por grupo), `press_news` para leer los titulares.
     - IMÁGENES en una página: `add_image` (la copia a los datos del usuario; no pegues direcciones de internet en el texto, que caducan).
     - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos.
     - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
@@ -19,6 +19,13 @@ enum MCPServer {
     - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red).
     - DESPLEGABLES (un título que esconde su texto; los «toggle» de Notion): una línea `<!-- desplegable: Título -->`, debajo el texto en Markdown y, para cerrar, `<!-- /desplegable -->`. DESTACADOS (los «callout»): `<!-- destacado: 💡 | blue -->`, el texto, y `<!-- /destacado -->` (icono y color: gray, brown, orange, yellow, green, blue, purple, pink, red).
     - ETIQUETAS de una base de datos (select): su color se da al crearla, con {name, color}, o después con `set_options`.
+    - MAQUETAR una página (lo que el usuario hace con «/»). Cada bloque es una línea propia, con una línea en blanco antes y después:
+      · Cubo (una caja con título que agrupa bloques): `<!-- cubo: Título -->`, dentro las líneas de sus bloques y, para cerrar, `<!-- /cubo -->`. Dentro solo van bloques (subpáginas, bases de datos, enlaces), no texto.
+      · Fila (hasta tres bloques uno al lado de otro): `<!-- fila -->`, los bloques, `<!-- /fila -->`.
+      · Enlace a una web o a una carpeta, archivo o programa del Mac: `<!-- enlace: Nombre | https://… -->` o `<!-- enlace: Nombre | /ruta/en/el/Mac -->` (más cómodo con `project_access`).
+      · «Editado hace poco» (lo pendiente y lo último tocado dentro de la página): `<!-- widget:recientes -->`.
+      · Una subpágina o una base de datos ya creadas: `<!-- pagina:ID -->` y `<!-- base:ID -->` (con color de fondo: `<!-- pagina:ID blue -->`).
+    - Si `about` nombra una herramienta que no te aparece, es que tu programa arrancó antes de que AlvidiNote se actualizara: dile al usuario que lo cierre del todo en el Mac (⌘Q) y lo vuelva a abrir. No intentes suplirla de otra forma.
     - En el texto de una página puede haber líneas como `<!-- widget:… -->`, `<!-- enlace: … -->`, `<!-- fila -->`, `<!-- cubo: Título -->` o `<!-- base:… -->`: son bloques que el usuario ha colocado. No las borres ni las cambies al editar.
     Fechas: «2027-03-20» para un día entero, «2027-03-20T19:00» para una hora (hora local del Mac). Donde se pide el id de una página vale su título exacto. Las respuestas son cortas a propósito; pide más con `limit` solo si hace falta. No hace falta tocar la pantalla del usuario para nada de esto. Todo se guarda solo en el Mac del usuario: no apuntes sus cosas en ningún otro sitio. Si una herramienta dice que la app no responde, díselo al usuario tal cual.
     """
@@ -129,10 +136,17 @@ struct Tools {
         return [
             tool("outline", "Índice de páginas", "Árbol de páginas con sus ids. Sin `from` empieza desde la raíz.",
                  ["from": s("id o título de la página desde la que listar"), "depth": n("niveles (por defecto 3)")], readOnly: true),
-            tool("search", "Buscar", "Busca en títulos, contenido y propiedades. Devuelve id, ruta y un fragmento.",
+            tool("search", "Buscar", "Busca en títulos, contenido y propiedades. Con varias palabras encuentra las páginas que las tienen todas, vayan o no seguidas. Devuelve id, ruta y un fragmento.",
                  ["query": str, "limit": n("máximo de resultados (10)")], required: ["query"], readOnly: true),
-            tool("read_page", "Leer página", "Contenido Markdown de una página. Si es una base de datos devuelve sus propiedades y filas como tabla.",
-                 ["id": pid, "limit": n("máximo de filas si es base de datos (50)")], required: ["id"], readOnly: true),
+            tool("read_page", "Leer página", "Contenido Markdown de una página. Si es una base de datos devuelve sus propiedades y filas como tabla. Una página muy larga llega por partes: la respuesta dice cuántas hay y se piden con `part`.",
+                 ["id": pid, "limit": n("máximo de filas si es base de datos (50)"), "part": n("qué parte de una página larga (1, 2…)")], required: ["id"], readOnly: true),
+            tool("set_property", "Propiedades de una base de datos",
+                 "Añade, renombra o quita una propiedad (columna) de una base de datos que ya existe. action=add necesita `type` (y `options` si es select); action=rename necesita `new_name`; action=remove la quita junto con sus valores. La propiedad de tipo title no se puede quitar.",
+                 ["database": pid, "action": ["type": "string", "enum": ["add", "rename", "remove"]] as [String: Any],
+                  "property": s("nombre de la propiedad"), "new_name": str,
+                  "type": ["type": "string", "enum": PropType.allCases.map(\.rawValue).filter { $0 != "title" }] as [String: Any],
+                  "options": ["type": "array", "items": [:] as [String: Any], "description": "para select: nombres, o {name, color}"] as [String: Any]],
+                 required: ["database", "action", "property"]),
             tool("create_page", "Crear página", "Crea una página con contenido Markdown. Sin `parent` va a la raíz.",
                  ["title": str, "parent": s("id o título de la página padre"), "content": s("Markdown"), "icon": s("un emoji"),
                   "icon_image": s("en vez de un emoji: ruta completa en el Mac de una imagen para usarla de icono")], required: ["title"]),
@@ -206,13 +220,17 @@ struct Tools {
                  ["id": s("id de la nota"), "text": s("el texto nuevo (sustituye al anterior)"),
                   "color": ["type": "string", "enum": ["amarillo", "rosa", "verde", "azul"]] as [String: Any]], required: ["id"]),
 
-            tool("press_sources", "Prensa: ver periódicos", "Sección Prensa. Los periódicos y webs de noticias que sigue el usuario.", [:], readOnly: true),
+            tool("press_sources", "Prensa: ver periódicos", "Sección Prensa. Los periódicos y webs de noticias que sigue el usuario, con el grupo de cada uno.", [:], readOnly: true),
+            tool("press_group", "Prensa: agrupar periódicos",
+                 "Sección Prensa. Mete uno o varios periódicos en un grupo; el grupo se crea solo si no existía. Con `group` vacío, los saca de su grupo. Un grupo existe mientras tenga algún periódico.",
+                 ["names": ["type": "array", "items": str, "description": "nombres de los periódicos (ver press_sources)"] as [String: Any],
+                  "group": s("nombre del grupo, por ejemplo Humor; vacío para dejarlos sin grupo")], required: ["names"]),
             tool("press_news", "Prensa: leer titulares",
                  "Sección Prensa. Los últimos titulares, del más reciente al más antiguo, con su enlace.",
                  ["source": s("solo los de este periódico (nombre)"), "limit": n("máximo de titulares (15)")], readOnly: true),
             tool("press_add", "Prensa: añadir periódico",
                  "Sección Prensa. Añade un periódico o web de noticias: basta su dirección principal (marca.com). AlvidiNote busca sola dónde publica los titulares; puede tardar unos segundos.",
-                 ["url": s("dirección de la web, por ejemplo marca.com")], required: ["url"]),
+                 ["url": s("dirección de la web, por ejemplo marca.com"), "group": s("opcional: el grupo en el que meterlo (se crea si no existe)")], required: ["url"]),
             tool("press_remove", "Prensa: quitar periódico", "Sección Prensa. Quita un periódico por su nombre (ver press_sources).",
                  ["name": s("nombre del periódico")], required: ["name"]),
 
@@ -398,7 +416,56 @@ struct Tools {
             }.joined(separator: "\n")
 
         case "read_page":
-            return try readPage(try page("id"), limit: max(1, min(500, int("limit", 50))))
+            let full = try readPage(try page("id"), limit: max(1, min(500, int("limit", 50))))
+            // Una página larga se entrega por partes, cortadas por líneas, para no llenar la conversación de golpe.
+            let size = 14000
+            guard full.count > size + 2000 || a["part"] != nil else { return full }
+            var parts: [String] = [], current = ""
+            for line in full.components(separatedBy: "\n") {
+                if current.count + line.count > size, !current.isEmpty { parts.append(current); current = "" }
+                current += (current.isEmpty ? "" : "\n") + line
+            }
+            if !current.isEmpty { parts.append(current) }
+            let wanted = min(max(1, int("part", 1)), parts.count)
+            let note = parts.count == 1 ? "" : "[Parte \(wanted) de \(parts.count)." + (wanted < parts.count ? " Para seguir, pide read_page con part=\(wanted + 1)." : " Es la última.") + "]\n\n"
+            return note + parts[wanted - 1]
+
+        case "set_property":
+            let id = try page("database")
+            try checkUnlocked(id)
+            let db = try store.get(id)
+            guard db.meta.isDatabase else { throw StoreError("«\(db.meta.displayTitle)» no es una base de datos.") }
+            var schema = db.meta.schema ?? []
+            let name = try need("property")
+            let action = try need("action")
+            var done = ""
+            switch action {
+            case "add":
+                guard findProp(schema, name) == nil else { throw StoreError("Ya hay una propiedad «\(name)». Las que hay: \(schemaLine(db.meta))") }
+                guard let type = PropType(rawValue: str("type") ?? ""), type != .title else { throw StoreError("Falta «type» (uno de: \(PropType.allCases.map(\.rawValue).filter { $0 != "title" }.joined(separator: ", "))).") }
+                var def = PropDef(id: slugify(name) + "_" + String(UUID().uuidString.prefix(4)).lowercased(), name: name, type: type, options: nil)
+                if type == .select || type == .multiSelect { def.options = Self.options(a["options"]) }
+                schema.append(def)
+                done = "Añadida la propiedad «\(name)» (\(type.rawValue))"
+            case "rename":
+                guard let i = schema.firstIndex(where: { norm($0.name) == norm(name) || $0.id == name }) else { throw StoreError("No hay ninguna propiedad «\(name)». Las que hay: \(schemaLine(db.meta))") }
+                let fresh = try need("new_name")
+                guard findProp(schema, fresh) == nil || norm(fresh) == norm(schema[i].name) else { throw StoreError("Ya hay otra propiedad «\(fresh)».") }
+                schema[i].name = fresh
+                done = "«\(name)» ahora se llama «\(fresh)»"
+            case "remove":
+                guard let i = schema.firstIndex(where: { norm($0.name) == norm(name) || $0.id == name }) else { throw StoreError("No hay ninguna propiedad «\(name)». Las que hay: \(schemaLine(db.meta))") }
+                guard schema[i].type != .title else { throw StoreError("«\(schema[i].name)» es el nombre de cada fila y no se puede quitar.") }
+                let gone = schema.remove(at: i)
+                for row in store.children(of: id, includeArchived: true) where row.props?[gone.id] != nil {
+                    try store.update(row.id) { $0.meta.props?[gone.id] = nil }
+                }
+                done = "Quitada la propiedad «\(gone.name)» y sus valores"
+            default:
+                throw StoreError("No entiendo action=«\(action)». Valen: add, rename, remove.")
+            }
+            let saved = try store.update(id) { $0.meta.schema = schema }
+            return done + ". Propiedades ahora: " + schemaLine(saved.meta)
 
         case "create_page":
             let parent = try optPage("parent")
@@ -577,9 +644,21 @@ struct Tools {
             var props = row?.meta.props ?? [:]
             var title = row?.meta.title ?? ""
             var unknown: [String] = []
+            var warnings: [String] = []
             for (key, raw) in a["values"] as? [String: Any] ?? [:] {
                 guard let def = findProp(schema, key) else { unknown.append(key); continue }
                 if def.type == .title { title = (raw as? String) ?? "\(raw)"; continue }
+                // Lo que no encaja con el tipo no se guarda a medias ni en silencio: se dice.
+                let text = ((raw as? String) ?? (raw is NSNull ? "" : "\(raw)")).trimmingCharacters(in: .whitespaces)
+                if def.type == .number, !(raw is NSNumber), !text.isEmpty, Double(text.replacingOccurrences(of: ",", with: ".")) == nil {
+                    throw StoreError("«\(def.name)» es un número y «\(text)» no lo es. Escribe solo la cifra, por ejemplo 12.5.")
+                }
+                if def.type == .date, !text.isEmpty {
+                    guard text.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression) != nil else {
+                        throw StoreError("«\(def.name)» es una fecha y «\(text)» no tiene la forma AAAA-MM-DD. " + AgentDate.today())
+                    }
+                    if text.count > 10 { warnings.append("«\(def.name)» guarda solo el día: la hora de «\(text)» no se ha guardado") }
+                }
                 props[def.id] = coerce(def, raw)
             }
             if !unknown.isEmpty { throw StoreError("Propiedades desconocidas: \(unknown.joined(separator: ", ")). Existen: \(schemaLine(db.meta))") }
@@ -595,6 +674,7 @@ struct Tools {
                 saved = try store.create(title: title, parent: dbId, content: content ?? "", props: props)
             }
             return "\(row == nil ? "Fila creada" : "Fila actualizada"): \(saved.meta.displayTitle) [\(saved.meta.id)]"
+                + (warnings.isEmpty ? "" : "\nAVISO: " + warnings.joined(separator: "; ") + ".")
 
         case "about":
             return AgentDate.today() + "\n\n" + MCPServer.guide
@@ -623,7 +703,13 @@ struct Tools {
         case "press_news":
             return try AgentBridge.ask(root: store.root, op: "news", args: a, queueable: false)
         case "press_add":
-            return try AgentBridge.ask(root: store.root, op: "news_add", args: ["url": try need("url")], queueable: false)
+            var args: [String: Any] = ["url": try need("url")]
+            if let group = str("group") { args["group"] = group }
+            return try AgentBridge.ask(root: store.root, op: "news_add", args: args, queueable: false)
+        case "press_group":
+            var args: [String: Any] = ["group": a["group"] as? String ?? ""]
+            if let names = a["names"] as? [String] { args["names"] = names } else if let one = a["names"] as? String { args["names"] = [one] }
+            return try AgentBridge.ask(root: store.root, op: "news_group", args: args, queueable: false)
         case "press_remove":
             return try AgentBridge.ask(root: store.root, op: "news_remove", args: ["name": try need("name")], queueable: false)
         case "links_remove":

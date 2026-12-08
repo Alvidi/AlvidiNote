@@ -119,6 +119,8 @@ Está pensado para que a un agente le resulte fácil, también a los modelos peq
 | `project_access` | Apunta en una página un enlace suyo (una web, o una carpeta o programa del Mac) |
 | `create_database` / `query_database` / `upsert_row` | Trabaja con bases de datos |
 | `set_options` | Pone las etiquetas de un campo de una base de datos, con su color |
+| `set_property` | Añade, renombra o quita una columna de una base de datos que ya existe |
+| `press_group` | Ordena los periódicos de Prensa en grupos |
 | `add_image` | Añade una imagen a una página (se copia a tus datos) |
 | `calendar_list` / `calendar_events` / `calendar_save_event` / `calendar_delete_event` | Calendario: ver, crear, cambiar y eliminar eventos |
 | `notes_list` / `notes_add` / `notes_update` / `notes_delete` | Notas rápidas |

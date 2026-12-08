@@ -371,8 +371,17 @@ struct DatabaseView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 if !isTasks {
-                    tab("table", "Tabla", "tablecells")
-                    tab("board", "Tablero", "rectangle.split.3x1")
+                    // Solo se nombra la vista que se está viendo; la otra queda dentro del menú, para no
+                    // tener a la vista una pestaña que no se usa.
+                    Menu {
+                        Button("Ver como tabla" + (view.kind == "board" ? "" : "  ✓")) { var v = view; v.kind = "table"; doc.setView(v) }
+                        Button("Ver como tablero" + (view.kind == "board" ? "  ✓" : "")) { var v = view; v.kind = "board"; doc.setView(v) }
+                    } label: {
+                        Label(view.kind == "board" ? "Tablero" : "Tabla", systemImage: view.kind == "board" ? "rectangle.split.3x1" : "tablecells")
+                            .font(.callout.weight(.semibold))
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .help("Cambiar entre tabla y tablero")
                 }
                 if showsBoard {
                     let selects = schema.filter { $0.type == .select }
@@ -670,11 +679,13 @@ struct DatabaseView: View {
                             BoardColumn(title: col.key.isEmpty ? "Sin \(g.name.lowercased())" : col.key, color: col.color, rows: items, schema: schema, group: g,
                                         onOpen: { model.route = .page($0) },
                                         onDrop: { id in doc.setValue(row: id, def: g, value: col.key.isEmpty ? nil : .text(col.key)) },
-                                        onAdd: {
-                                            if let id = doc.addRow(props: col.key.isEmpty ? nil : [g.id: .text(col.key)]) { model.route = .page(id) }
+                                        onAdd: { doc.addRow(props: col.key.isEmpty ? nil : [g.id: .text(col.key)]) },
+                                        onRename: { id, text in
+                                            if let title = schema.first(where: { $0.type == .title }) { doc.setValue(row: id, def: title, value: .text(text)) }
                                         },
                                         onDelete: { doc.archiveRow($0) },
-                                        onRemoveColumn: col.key.isEmpty ? nil : { removeColumn(col.key, from: g) })
+                                        onRemoveColumn: col.key.isEmpty ? nil : { removeColumn(col.key, from: g) },
+                                        onRenameColumn: col.key.isEmpty ? nil : { name, color in renameColumn(col.key, to: name, color: color, in: g) })
                         }
                     }
                     addColumn(to: g)
@@ -723,6 +734,21 @@ private extension DatabaseView {
     }
 
     /// Quita la columna. Sus tarjetas no se pierden: pasan a «Sin estado».
+    /// Cambia el nombre (y, si se pide, el color) de una columna del tablero: la opción y todas sus tarjetas.
+    func renameColumn(_ name: String, to new: String, color: String? = nil, in g: PropDef) {
+        let fresh = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fresh.isEmpty else { return }
+        let taken = fresh != name && (g.options ?? []).contains { $0.name == fresh }
+        guard !taken else { return }
+        // Primero la opción nueva en su sitio; luego las tarjetas; así ninguna se queda sin columna.
+        let options = (g.options ?? []).map { $0.name == name ? SelectOption(name: fresh, color: color ?? $0.color) : $0 }
+        let updated = PropDef(id: g.id, name: g.name, type: g.type, options: options)
+        doc.updateSchema(schema.map { $0.id == g.id ? updated : $0 })
+        if fresh != name {
+            for row in doc.rows where (row.props?[g.id]?.display ?? "") == name { doc.setValue(row: row.id, def: updated, value: .text(fresh)) }
+        }
+    }
+
     func removeColumn(_ name: String, from g: PropDef) {
         for row in doc.rows where (row.props?[g.id]?.display ?? "") == name { doc.setValue(row: row.id, def: g, value: nil) }
         let options = (g.options ?? []).filter { $0.name != name }
@@ -838,6 +864,88 @@ struct BudgetSummary: View {
 
 struct BoardCol: Hashable { let key: String; let color: String }
 
+/// Una tarjeta del tablero: un clic la abre; al pasar el ratón salen el lápiz (cambiar el nombre) y los tres puntos.
+struct BoardCardRow<Card: View>: View {
+    let onOpen: () -> Void
+    let onRename: (() -> Void)?
+    let onDelete: (() -> Void)?
+    @ViewBuilder let card: () -> Card
+    @State private var hover = false
+
+    @ViewBuilder
+    private var menu: some View {
+        Button("Abrir", action: onOpen)
+        if let onRename { Button("Cambiar el nombre", action: onRename) }
+        if let onDelete {
+            Divider()
+            Button("Archivar", action: onDelete)
+        }
+    }
+
+    var body: some View {
+        Button(action: onOpen) { card() }
+            .buttonStyle(.plain)
+            .overlay(alignment: .topTrailing) {
+                if hover {
+                    HStack(spacing: 0) {
+                        if let onRename {
+                            Button(action: onRename) {
+                                Image(systemName: "pencil").frame(width: 26, height: 22).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Cambiar el nombre")
+                            Divider().frame(height: 14)
+                        }
+                        Menu { menu } label: {
+                            Image(systemName: "ellipsis").frame(width: 26, height: 22).contentShape(Rectangle())
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .help("Opciones")
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .windowBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
+                    .padding(6)
+                }
+            }
+            .onHover { hover = $0 }
+            .contextMenu { menu }
+    }
+}
+
+/// Una tarjeta del tablero mientras se le escribe el nombre: Intro (o pulsar fuera) lo guarda.
+struct BoardCardEditor: View {
+    let initial: String
+    let onDone: (String) -> Void
+    @State private var text = ""
+    @State private var finished = false
+    @FocusState private var focused: Bool
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        onDone(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    var body: some View {
+        TextField("Escribe el nombre y pulsa Intro", text: $text)
+            .textFieldStyle(.plain)
+            .fontWeight(.medium)
+            .focused($focused)
+            .onSubmit(finish)
+            .onChange(of: focused) { if !focused { finish() } }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.green, lineWidth: 1.5))
+            .onAppear {
+                text = initial
+                DispatchQueue.main.async { focused = true }
+            }
+    }
+}
+
 struct BoardColumn: View {
     let title: String
     let color: String
@@ -846,33 +954,63 @@ struct BoardColumn: View {
     let group: PropDef
     let onOpen: (String) -> Void
     let onDrop: (String) -> Void
-    let onAdd: () -> Void
+    /// Crea una tarjeta y devuelve su id: se queda en el tablero, con el nombre listo para escribirlo.
+    let onAdd: () -> String?
+    var onRename: ((String, String) -> Void)? = nil
     var onDelete: ((String) -> Void)? = nil
     var onRemoveColumn: (() -> Void)? = nil
+    /// Nombre nuevo y, si cambia, color nuevo.
+    var onRenameColumn: ((String, String?) -> Void)? = nil
     @State private var targeted = false
+    @State private var renaming = false
+    @State private var newName = ""
+    @State private var hoverHead = false
+    /// La tarjeta a la que se le está escribiendo el nombre.
+    @State private var editing: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                OptionChip(name: title, color: color)
-                Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary)
-                Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                if renaming {
+                    // El nombre de la columna, editable en el sitio: Intro lo guarda.
+                    TextField("Nombre de la columna", text: $newName)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { onRenameColumn?(newName, nil); renaming = false }
+                    Button("Vale") { onRenameColumn?(newName, nil); renaming = false }.buttonStyle(.borderless)
+                } else {
+                    OptionChip(name: title, color: color)
+                        .onTapGesture { if onRenameColumn != nil { newName = title; renaming = true } }
+                        .help(onRenameColumn == nil ? "" : "Pulsa para cambiar el nombre")
+                    Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
+                    if hoverHead {
+                        Menu { headMenu } label: { Image(systemName: "ellipsis").frame(width: 22, height: 20).contentShape(Rectangle()) }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                            .foregroundStyle(.secondary).help("Opciones de la columna")
+                        Button { editing = onAdd() } label: { Image(systemName: "plus").frame(width: 22, height: 20).contentShape(Rectangle()) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Tarjeta nueva en esta columna")
+                    }
+                }
             }
             .padding(.horizontal, 4)
+            .frame(minHeight: 24)
             .contentShape(Rectangle())
-            .contextMenu {
-                if let onRemoveColumn { Button("Quitar esta columna", role: .destructive, action: onRemoveColumn) }
-            }
+            .onHover { hoverHead = $0 }
+            .contextMenu { headMenu }
             ForEach(rows) { row in
-                Button { onOpen(row.id) } label: { card(row) }
-                    .buttonStyle(.plain)
-                    .draggable(row.id)
-                    .contextMenu {
-                        Button("Abrir") { onOpen(row.id) }
-                        if let onDelete { Button("Archivar") { onDelete(row.id) } }
+                if editing == row.id {
+                    BoardCardEditor(initial: row.title) { text in
+                        if text != row.title { onRename?(row.id, text) }
+                        if editing == row.id { editing = nil }
                     }
+                } else {
+                    BoardCardRow(onOpen: { onOpen(row.id) },
+                                 onRename: onRename == nil ? nil : { editing = row.id },
+                                 onDelete: onDelete.map { delete in { delete(row.id) } }) { card(row) }
+                        .draggable(row.id)
+                }
             }
-            Button(action: onAdd) { Label("Nueva", systemImage: "plus").font(.callout).foregroundStyle(.secondary) }
+            Button { editing = onAdd() } label: { Label("Nueva", systemImage: "plus").font(.callout).foregroundStyle(.secondary) }
                 .buttonStyle(.borderless)
                 .padding(.horizontal, 4)
         }
@@ -883,6 +1021,20 @@ struct BoardColumn: View {
             for id in ids { onDrop(id) }
             return true
         } isTargeted: { targeted = $0 }
+    }
+
+    @ViewBuilder
+    private var headMenu: some View {
+        if let onRenameColumn {
+            Button("Cambiar el nombre") { newName = title; renaming = true }
+            Menu("Color") {
+                ForEach(PageTint.names, id: \.0) { name, label in Button(label) { onRenameColumn(title, name) } }
+            }
+        }
+        if let onRemoveColumn {
+            Divider()
+            Button("Quitar esta columna", role: .destructive, action: onRemoveColumn)
+        }
     }
 
     private func card(_ row: PageMeta) -> some View {

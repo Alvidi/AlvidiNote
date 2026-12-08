@@ -270,6 +270,9 @@ struct TreeRow: View {
     let onDrop: (String) -> Void
     @EnvironmentObject var model: AppModel
     @State private var hover = false
+    @State private var renaming = false
+    @State private var newName = ""
+    @FocusState private var nameFocused: Bool
     private var tint: Color? { PageTint.color(page.color) }
 
     var body: some View {
@@ -285,8 +288,17 @@ struct TreeRow: View {
     }
 
     /// Las opciones de la página: salen con el botón derecho y con los tres puntos que aparecen al pasar el ratón.
+    private func finishRename(save: Bool) {
+        guard renaming else { return }
+        renaming = false
+        if save { model.rename(page.id, to: newName.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
     @ViewBuilder
     private var menu: some View {
+        if !page.isLocked {
+            Button("Cambiar el nombre") { newName = page.title; renaming = true }
+        }
         if !page.isDatabase {
             Button("Nueva subpágina") { model.createPage(parent: page.id) }
             Divider()
@@ -326,11 +338,22 @@ struct TreeRow: View {
                 .contentShape(Rectangle())
                 .onTapGesture { if hasKids { withAnimation(.easeOut(duration: 0.12)) { model.setExpanded(page.id, !open) } } }
             PageIcon(meta: page).frame(width: 18)
-            Text(page.displayTitle).lineLimit(1)
-                .fontWeight(tint == nil ? .regular : .semibold)
-                .foregroundStyle(tint ?? Color.primary)
+            if renaming {
+                // El nombre, editable aquí mismo: Intro (o pulsar fuera) lo guarda; Esc lo deja como estaba.
+                TextField("Sin título", text: $newName)
+                    .textFieldStyle(.plain)
+                    .focused($nameFocused)
+                    .onSubmit { finishRename(save: true) }
+                    .onExitCommand { finishRename(save: false) }
+                    .onChange(of: nameFocused) { if !nameFocused { finishRename(save: true) } }
+                    .onAppear { DispatchQueue.main.async { nameFocused = true } }
+            } else {
+                Text(page.displayTitle).lineLimit(1)
+                    .fontWeight(tint == nil ? .regular : .semibold)
+                    .foregroundStyle(tint ?? Color.primary)
+            }
             Spacer(minLength: 0)
-            if hover, dragId == nil {
+            if hover, dragId == nil, !renaming {
                 // Los tres puntos: lo mismo que el botón derecho, para quien no lo tenga a mano.
                 Menu { menu } label: {
                     Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)

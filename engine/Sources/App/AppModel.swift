@@ -431,6 +431,14 @@ final class AppModel: ObservableObject {
         if let parent { setExpanded(parent, true) }
     }
 
+    /// Cambia el nombre de una página desde fuera de ella (la barra lateral).
+    func rename(_ id: String, to title: String) {
+        guard let store, let page = byId[id], page.title != title else { return }
+        Journal.log("Cambia el nombre de " + self.title(id))
+        perform { try store.update(id) { $0.meta.title = title } }
+        diskChanged.send()
+    }
+
     /// Duplica una página o una base de datos con todo lo que lleva dentro (subpáginas, filas, bases de datos).
     /// La copia queda justo debajo de la original. Devuelve su id.
     @discardableResult

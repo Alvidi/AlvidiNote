@@ -127,7 +127,16 @@ final class AgentDesk {
         if op == "news_add" {
             guard let news, let url = a["url"] as? String, !url.isEmpty else { throw StoreError("Falta el parámetro «url».") }
             if let problem = await news.add(address: url) { throw StoreError(problem) }
-            return "Periódico añadido: \(news.sources.last?.name ?? url). Ya sale en Prensa."
+            var note = ""
+            if let group = (a["group"] as? String)?.trimmingCharacters(in: .whitespaces), !group.isEmpty, let added = news.sources.last {
+                news.setGroup(added.id, group)
+                note = " En el grupo «\(group)»."
+            }
+            guard let added = news.sources.last else { return "Periódico añadido." + note }
+            if !news.items.contains(where: { $0.source == added.name }) {
+                return "Añadido «\(added.name)», PERO ahora mismo no da ningún titular: puede que esa web no publique noticias de una forma que AlvidiNote sepa leer. Díselo al usuario; si no sirve, quítalo con press_remove." + note
+            }
+            return "Periódico añadido: \(added.name). Ya sale en Prensa." + note
         }
         // Una imagen de internet: se baja y se guarda con los datos, para que no dependa de un enlace que caduca.
         guard let raw = a["path"] as? String, let url = URL(string: raw) else { throw StoreError("Falta el parámetro «path».") }
@@ -187,7 +196,30 @@ final class AgentDesk {
         case "news_sources":
             let sources = news?.sources ?? []
             if sources.isEmpty { return "No hay ningún periódico en Prensa." }
-            return sources.map { "- \($0.name) — " + ($0.feed.count > 80 ? String($0.feed.prefix(80)) + "…" : $0.feed) }.joined(separator: "\n")
+            let groups = news?.groups ?? []
+            let head = groups.isEmpty ? "Todavía no hay grupos (se crean con press_group).\n" : "Grupos: " + groups.joined(separator: ", ") + "\n"
+            return head + sources.map { "- \($0.name) [" + ($0.group ?? "sin grupo") + "] — " + ($0.feed.count > 80 ? String($0.feed.prefix(80)) + "…" : $0.feed) }.joined(separator: "\n")
+
+        case "news_group":
+            // Mete uno o varios periódicos en un grupo (el grupo se crea solo); sin grupo, los saca del suyo.
+            guard let news else { throw StoreError("Prensa no está disponible.") }
+            let names = (a["names"] as? [String]) ?? str("name").map { [$0] } ?? []
+            guard !names.isEmpty else { throw StoreError("Falta «names»: los nombres de los periódicos (ver press_sources).") }
+            let group = (str("group") ?? "").trimmingCharacters(in: .whitespaces)
+            func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
+            var done: [String] = [], missing: [String] = []
+            for name in names {
+                let q = fold(name)
+                if let found = news.sources.first(where: { fold($0.name) == q }) ?? news.sources.first(where: { fold($0.name).contains(q) }) {
+                    news.setGroup(found.id, group.isEmpty ? nil : group)
+                    done.append(found.name)
+                } else {
+                    missing.append(name)
+                }
+            }
+            var out = done.isEmpty ? "No se ha cambiado ninguno." : (group.isEmpty ? "Sin grupo ahora: " : "En el grupo «\(group)»: ") + done.joined(separator: ", ") + "."
+            if !missing.isEmpty { out += " No hay ningún periódico llamado: " + missing.joined(separator: ", ") + ". Los que hay: " + news.sources.map(\.name).joined(separator: ", ") + "." }
+            return out
 
         case "news_remove":
             guard let news, let name = str("name") else { throw StoreError("Falta el parámetro «name».") }
