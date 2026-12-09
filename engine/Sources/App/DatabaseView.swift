@@ -870,8 +870,11 @@ struct BoardCardRow<Card: View>: View {
     }
 
     var body: some View {
-        Button(action: onOpen) { card() }
-            .buttonStyle(.plain)
+        // No es un botón a propósito: un botón se queda el ratón y no dejaría arrastrar la tarjeta a otra columna.
+        card()
+            .pressGlow(8)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
             .overlay(alignment: .topTrailing) {
                 if hover {
                     HStack(spacing: 0) {

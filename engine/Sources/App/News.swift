@@ -100,8 +100,12 @@ final class NewsStore: ObservableObject {
 
     /// Añade una web cualquiera: busca dónde publica sus titulares. Devuelve un aviso si no lo encuentra.
     func add(address raw: String) async -> String? {
+        NewsFeed.refused = nil
         guard let found = await NewsFeed.discover(raw) else {
-            return "No encuentro los titulares de esa web: no todas los publican de forma que se puedan leer desde fuera. Si en la web hay un enlace «RSS», pega ese."
+            if let code = NewsFeed.refused {
+                return "Esa web no deja entrar a AlvidiNote ahora mismo (ha respondido con un \(code)). Suele ser un bloqueo temporal o por exceso de peticiones; prueba más tarde."
+            }
+            return "No encuentro los titulares de esa web: no todas los publican de forma que se puedan leer desde fuera. Si en la web hay un enlace «RSS», pega ese. (\(NewsFeed.firstTrace))"
         }
         guard !sources.contains(where: { $0.feed == found.feed }) else { return "Ese periódico ya lo tienes." }
         sources.append(found)
@@ -181,11 +185,37 @@ enum NewsFeed {
         return URLSession(configuration: config)
     }()
 
+    /// Cómo se presenta AlvidiNote cuando una web rechaza a quien dice ser un navegador (Reddit, por ejemplo,
+    /// corta a los que se hacen pasar por Safari y deja pasar a los programas que dicen quiénes son).
+    /// El último «no» de una web (403, 429…), para poder decir por qué no se han podido leer sus titulares.
+    static var refused: Int?
+    /// Qué pasó con la primera dirección que se pidió, para poder explicar un fallo.
+    static var trace = ""
+    static var firstTrace = ""
+
+    private static let ownAgent = "macos:com.alvidinote.app:1.0 (lector personal de titulares)"
+
     /// Descarga una dirección. Devuelve también dónde ha acabado, por si la web redirige a otro sitio.
     private static func fetchFollowing(_ url: URL) async -> (data: Data, final: URL)? {
-        guard let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true else { return nil }
-        return (data, response.url ?? url)
+        func attempt(_ agent: String?) async -> (data: Data, final: URL, status: Int)? {
+            var request = URLRequest(url: url)
+            if let agent { request.setValue(agent, forHTTPHeaderField: "User-Agent") }
+            do {
+                let (data, response) = try await session.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+                trace = "respuesta \(status), \(data.count) bytes, empieza por «\(String(decoding: data.prefix(70), as: UTF8.self).replacingOccurrences(of: "\n", with: " "))»"
+                return (data, response.url ?? url, status)
+            } catch {
+                trace = "sin respuesta: \(error.localizedDescription)"
+                return nil
+            }
+        }
+        // Reddit va directo con el nombre propio; a los demás solo si rechazan el primer intento.
+        let reddit = (url.host ?? "").hasSuffix("reddit.com")
+        guard var got = await attempt(reddit ? ownAgent : nil) else { return nil }
+        if [401, 403, 429].contains(got.status), let again = await attempt(reddit ? nil : ownAgent) { got = again }
+        guard (200..<300).contains(got.status) else { if [401, 403, 429].contains(got.status) { refused = got.status }; return nil }
+        return (got.data, got.final)
     }
 
     private static func fetch(_ url: URL) async -> Data? { await fetchFollowing(url)?.data }
@@ -275,7 +305,9 @@ enum NewsFeed {
         }
 
         // 1. Se descarga lo que ha puesto. Puede ser ya el canal, o la portada de la web.
-        guard let first = await fetchFollowing(url) else { return nil }
+        let got = await fetchFollowing(url)
+        firstTrace = trace
+        guard let first = got else { return nil }
         let page = first.final
         let parsed = FeedParser(source: "").parse(first.data)
         if !parsed.items.isEmpty {

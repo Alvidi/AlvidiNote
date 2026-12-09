@@ -382,6 +382,7 @@ private struct MoneySheet: View {
             Text("Apuntar en «\(investment.name)»").font(.title2.weight(.semibold))
             Form {
                 DatePicker("Día", selection: $date, displayedComponents: .date)
+                    .environment(\.locale, Locale.padded)
                 Picker("Movimiento", selection: $withdrawing) {
                     Text("Meto dinero").tag(false)
                     Text("Saco dinero").tag(true)

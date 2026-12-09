@@ -19,6 +19,11 @@ struct EventDraft: Identifiable {
     }
 }
 
+extension Locale {
+    /// Para los campos de fecha: día y mes siempre con dos cifras (09/03/2027), que el formato español deja en «9/ 3/2027».
+    static let padded = Locale(identifier: "en_GB")
+}
+
 struct EventEditor: View {
     @EnvironmentObject var store: CalendarStore
     @Environment(\.dismiss) private var dismiss
@@ -42,7 +47,9 @@ struct EventEditor: View {
             Form {
                 Toggle("Todo el día", isOn: $draft.event.allDay)
                 DatePicker("Empieza", selection: $draft.event.start, displayedComponents: draft.event.allDay ? [.date] : [.date, .hourAndMinute])
+                    .environment(\.locale, Locale.padded)
                 DatePicker("Termina", selection: $draft.event.end, displayedComponents: draft.event.allDay ? [.date] : [.date, .hourAndMinute])
+                    .environment(\.locale, Locale.padded)
                 Picker("Calendario", selection: $draft.event.tag) {
                     ForEach(store.accounts, id: \.title) { account in
                         Section(account.title) {
@@ -87,6 +94,7 @@ struct EventEditor: View {
                         DatePicker("Se repite hasta", selection: Binding(
                             get: { draft.event.repeatUntil ?? draft.event.start },
                             set: { draft.event.repeatUntil = $0 }), displayedComponents: [.date])
+                            .environment(\.locale, Locale.padded)
                     }
                 }
                 TextField("Lugar", text: $draft.event.place)
