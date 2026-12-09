@@ -146,7 +146,6 @@ struct HomeScreen: View {
     }
 
     var body: some View {
-        let _ = Perf.hit("Inicio")
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 12) {
@@ -259,7 +258,6 @@ private struct HomeItem<Content: View>: View {
     @State private var hover = false
 
     var body: some View {
-        let _ = Perf.hit("BloqueInicio")
         Group {
             if collapsed {
                 // Encogido queda solo el nombre, en el mismo sitio y con la misma letra que cuando está abierto.
@@ -362,7 +360,6 @@ struct FolderGrid: View {
     @State private var target: SidebarDrop?
 
     var body: some View {
-        let _ = Perf.hit("Carpetas")
         AdaptiveGrid(minimum: 220, spacing: 12, masonry: true) {
             ForEach(roots) { page in
                 FolderCard(page: page)

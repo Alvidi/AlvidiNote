@@ -162,7 +162,6 @@ struct HomeStickies: View {
     @EnvironmentObject var store: StickyStore
 
     var body: some View {
-        let _ = Perf.hit("Notas")
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Notas rápidas").font(.headline).foregroundStyle(.secondary)

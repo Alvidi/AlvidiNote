@@ -221,7 +221,6 @@ struct PageScreen: View {
     }
 
     var body: some View {
-        let _ = Perf.hit("Pagina")
         Group {
             if doc.missing {
                 ContentUnavailableView("Esta página ya no existe", systemImage: "doc.questionmark")

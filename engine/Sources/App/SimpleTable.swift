@@ -1,0 +1,646 @@
+import SwiftUI
+import AppKit
+
+// MARK: - Tabla simple (como la /tabla de Notion)
+
+private struct PageColumnKey: EnvironmentKey { static let defaultValue: CGFloat = 740 }
+extension EnvironmentValues {
+    var pageColumn: CGFloat {
+        get { self[PageColumnKey.self] }
+        set { self[PageColumnKey.self] = newValue }
+    }
+}
+
+struct SimpleTable: View {
+    let rows: [[String]]
+    let onChange: ([[String]]) -> Void
+    let onRemove: () -> Void
+    @State private var confirmRemove = false
+    @Environment(\.isEnabled) private var enabled
+
+    static let colors = ["gray", "brown", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "red"]
+    /// Los colores que se ofrecen en los menús, con su nombre.
+    static let palette: [(String, String)] = [("gray", "Gris"), ("brown", "Marrón"), ("orange", "Naranja"), ("yellow", "Amarillo"),
+                                              ("green", "Verde"), ("blue", "Azul"), ("purple", "Morado"), ("pink", "Rosa"), ("red", "Rojo")]
+
+    private static let widthMark = try! NSRegularExpression(pattern: #"^\{w:(\d{2,4})\} ?"#)
+
+    /// El ancho fijado para una columna: lo lleva la celda de la primera fila, «{w:140} Nombre».
+    static func width(of cell: String) -> CGFloat? {
+        guard let m = widthMark.firstMatch(in: cell, range: NSRange(location: 0, length: (cell as NSString).length)) else { return nil }
+        return Double((cell as NSString).substring(with: m.range(at: 1))).map { CGFloat($0) }
+    }
+
+    /// Los anchos de columna los lleva la primera fila. Si las filas cambian de sitio, se quedan arriba,
+    /// en la fila que ahora sea la primera, y no se van con la que se movió.
+    static func carryWidths(from old: [[String]], to new: [[String]]) -> [[String]] {
+        guard let head = old.first, !new.isEmpty else { return new }
+        let widths = head.map { width(of: $0) }
+        guard widths.contains(where: { $0 != nil }) else { return new }
+        var out = new.map { $0.map(withoutWidth) }
+        for c in 0..<min(widths.count, out[0].count) {
+            if let w = widths[c] { out[0][c] = "{w:\(Int(w))} " + out[0][c] }
+        }
+        return out
+    }
+
+    private static func withoutWidth(_ cell: String) -> String {
+        widthMark.stringByReplacingMatches(in: cell, range: NSRange(location: 0, length: (cell as NSString).length), withTemplate: "")
+    }
+
+    /// Recompone una celda con otro color o texto, conservando el ancho de columna que llevara.
+    static func compose(from old: String, color: String?, text: String) -> String {
+        let mark = width(of: old).map { "{w:\(Int($0))} " } ?? ""
+        return mark + (color.map { "{\($0)} " } ?? "") + text
+    }
+
+    /// Una celda puede empezar por «{color}» para llevar color de fondo: "{blue} texto".
+    static func split(_ raw: String) -> (color: String?, text: String) {
+        let cell = withoutWidth(raw)
+        guard cell.hasPrefix("{"), let end = cell.firstIndex(of: "}") else { return (nil, cell) }
+        var name = String(cell[cell.index(after: cell.startIndex)..<end])
+        // También como lo escribe Notion (y los agentes que copian de allí): «{color:gray_bg}», «{blue_background}».
+        if name.hasPrefix("color:") { name.removeFirst(6) }
+        for tail in ["_background", "_bg"] where name.hasSuffix(tail) { name.removeLast(tail.count) }
+        guard colors.contains(name) else { return (nil, cell) }
+        return (name, String(cell[cell.index(after: end)...]).trimmingCharacters(in: .whitespaces))
+    }
+
+    static func tint(_ name: String) -> Color {
+        switch name {
+        case "gray": return .gray
+        case "brown": return .brown
+        case "orange": return .orange
+        case "yellow": return .yellow
+        case "green": return .green
+        case "teal": return .green   // Notion llama «teal» a su verde
+        case "blue": return .blue
+        case "purple": return .purple
+        case "pink": return .pink
+        default: return .red
+        }
+    }
+
+    var body: some View {
+        TableGrid(rows: rows, editable: enabled, onChange: onChange, onRemove: { confirmRemove = true })
+            .confirmationDialog("¿Quitar esta tabla de la página?", isPresented: $confirmRemove) {
+                Button("Quitar tabla", role: .destructive) { onRemove() }
+            } message: {
+                Text("La versión anterior queda en el historial de la página.")
+            }
+    }
+}
+
+/// La tabla se dibuja de una pieza (no una vista por celda): así una tabla de cientos de celdas no frena la página.
+struct TableGrid: NSViewRepresentable {
+    let rows: [[String]]
+    let editable: Bool
+    let onChange: ([[String]]) -> Void
+    let onRemove: () -> Void
+
+    func makeNSView(context: Context) -> PassScrollView {
+        let sv = PassScrollView()
+        sv.hasHorizontalScroller = true
+        sv.hasVerticalScroller = false
+        sv.autohidesScrollers = true
+        sv.scrollerStyle = .overlay
+        sv.drawsBackground = false
+        sv.verticalScrollElasticity = .none
+        let grid = TableGridView()
+        sv.documentView = grid
+        apply(grid)
+        return sv
+    }
+
+    func updateNSView(_ sv: PassScrollView, context: Context) {
+        if let grid = sv.documentView as? TableGridView { apply(grid) }
+    }
+
+    private func apply(_ grid: TableGridView) {
+        grid.onChange = onChange
+        grid.onRemove = onRemove
+        grid.editable = editable
+        if grid.rows != rows { grid.rows = rows }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView sv: PassScrollView, context: Context) -> CGSize? {
+        guard let grid = sv.documentView as? TableGridView else { return nil }
+        let size = grid.contentSize
+        guard let proposed = proposal.width, proposed.isFinite else { return CGSize(width: size.width, height: size.height) }
+        // Cuando SwiftUI tantea con anchos mínimos, la tabla dice que puede encoger (tiene desplazamiento propio).
+        let available = max(proposed, min(size.width, 160))
+        // Si no cabe a lo ancho, se deja sitio a la barra de desplazamiento.
+        return size.width > available ? CGSize(width: available, height: size.height + 14) : CGSize(width: size.width, height: size.height)
+    }
+}
+
+private final class ClosureItem: NSMenuItem {
+    private var handler: (() -> Void)?
+    convenience init(_ title: String, _ handler: @escaping () -> Void) {
+        self.init(title: title, action: #selector(run), keyEquivalent: "")
+        self.handler = handler
+        target = self
+    }
+    @objc private func run() { handler?() }
+}
+
+final class TableGridView: NSView, NSTextFieldDelegate {
+    var rows: [[String]] = [] { didSet { relayout() } }
+    var onChange: (([[String]]) -> Void)?
+    var onRemove: (() -> Void)?
+    var editable = true
+
+    private var texts: [[NSAttributedString]] = []
+    private var tints: [[String?]] = []
+    private var colX: [CGFloat] = [0]
+    private var rowY: [CGFloat] = [0]
+    private var editor: NSTextField?
+    private var editing: (r: Int, c: Int)?
+
+    private static let padX: CGFloat = 10
+    private static let padY: CGFloat = 9
+    private static let fontSize: CGFloat = 14
+    /// Renglones holgados dentro de la celda, como en Notion: un texto largo en una columna estrecha se lee bien.
+    private static let cellParagraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineSpacing = 4.5
+        return p
+    }()
+
+    /// Margen a la izquierda y arriba para las asas de fila y de columna; a la derecha y abajo, para las barras «+».
+    static let marginX: CGFloat = 22
+    private static let marginY: CGFloat = 20
+    private static let bar: CGFloat = 18
+    private var ox: CGFloat { Self.marginX }
+    private var oy: CGFloat { Self.marginY }
+    private var gridWidth: CGFloat { colX.last ?? 0 }
+    private var gridHeight: CGFloat { rowY.last ?? 0 }
+    private var hover: (r: Int, c: Int)? { didSet { if hover?.r != oldValue?.r || hover?.c != oldValue?.c { needsDisplay = true } } }
+    private var inside = false { didSet { if inside != oldValue { needsDisplay = true } } }
+    /// Fila o columna que se está arrastrando, y la línea donde caería.
+    private var dragBand: (isRow: Bool, index: Int)?
+    private var dropLine: Int?
+    /// Por dónde va el puntero mientras se arrastra, y a qué distancia del principio de la fila o columna se cogió.
+    private var dragAt: CGFloat = 0
+    private var dragGrab: CGFloat = 0
+    /// El asa sobre la que está el puntero (para resaltarla): fila, columna o ninguna.
+    private var hotHandle: Bool? { didSet { if hotHandle != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+    var contentSize: NSSize { NSSize(width: ox + gridWidth + 1 + Self.bar + 4, height: oy + gridHeight + 1 + Self.bar + 4) }
+
+    /// Texto de una celda con su formato: negrita, cursiva y enlaces ya sin los símbolos de Markdown.
+    private static func attributed(_ text: String, header: Bool) -> NSAttributedString {
+        let base = NSFont.systemFont(ofSize: fontSize, weight: header ? .medium : .regular)
+        let out = NSMutableAttributedString(string: text, attributes: [.font: base, .foregroundColor: NSColor.labelColor, .paragraphStyle: cellParagraph])
+        func strip(_ rx: NSRegularExpression, group: Int, trait: NSFontTraitMask?) {
+            for m in rx.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
+                let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: group)))
+                if let trait {
+                    inner.enumerateAttribute(.font, in: NSRange(location: 0, length: inner.length)) { value, range, _ in
+                        if let f = value as? NSFont { inner.addAttribute(.font, value: NSFontManager.shared.convert(f, toHaveTrait: trait), range: range) }
+                    }
+                }
+                out.replaceCharacters(in: m.range, with: inner)
+            }
+        }
+        // Texto con color («{{blue|texto}}»), como los resaltados de Notion.
+        for m in MarkdownStyler.inlineColor.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
+            let name = (out.string as NSString).substring(with: m.range(at: 1))
+            let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: 3)))
+            let whole = NSRange(location: 0, length: inner.length)
+            if m.range(at: 2).location != NSNotFound { inner.addAttribute(.backgroundColor, value: MarkdownStyler.washColor(name), range: whole) }
+            else { inner.addAttribute(.foregroundColor, value: MarkdownStyler.inkColor(name), range: whole) }
+            out.replaceCharacters(in: m.range, with: inner)
+        }
+        strip(MarkdownStyler.link, group: 1, trait: nil)
+        strip(MarkdownStyler.bold, group: 2, trait: .boldFontMask)
+        strip(MarkdownStyler.italic, group: 2, trait: .italicFontMask)
+        return out
+    }
+
+    private func relayout() {
+        let cols = rows.map(\.count).max() ?? 0
+        texts = []
+        tints = []
+        for (r, row) in rows.enumerated() {
+            var line: [NSAttributedString] = [], colors: [String?] = []
+            for c in 0..<cols {
+                let parts = SimpleTable.split(c < row.count ? row[c] : "")
+                line.append(Self.attributed(parts.text, header: r == 0))
+                colors.append(parts.color)
+            }
+            texts.append(line)
+            tints.append(colors)
+        }
+        // Ancho de cada columna según su contenido, entre un mínimo y un máximo; lo largo salta de línea.
+        var widths = [CGFloat](repeating: 80, count: cols)
+        for line in texts {
+            for (c, t) in line.enumerated() { widths[c] = max(widths[c], min(380, ceil(t.size().width) + Self.padX * 2 + 2)) }
+        }
+        // Una columna con el ancho fijado (las tablas traídas de Notion) lo respeta; lo largo salta de línea.
+        if let head = rows.first {
+            for c in 0..<min(cols, head.count) { if let fixed = SimpleTable.width(of: head[c]) { widths[c] = max(48, min(900, fixed)) } }
+        }
+        colX = [0]
+        for w in widths { colX.append(colX[colX.count - 1] + w) }
+        rowY = [0]
+        for line in texts {
+            var h: CGFloat = 37
+            for (c, t) in line.enumerated() where t.length > 0 {
+                let box = t.boundingRect(with: NSSize(width: widths[c] - Self.padX * 2, height: .greatestFiniteMagnitude),
+                                         options: [.usesLineFragmentOrigin, .usesFontLeading])
+                h = max(h, ceil(box.height) + Self.padY * 2)
+            }
+            rowY.append(rowY[rowY.count - 1] + h)
+        }
+        setFrameSize(contentSize)
+        if let e = editing {
+            if e.r < texts.count, e.c < cols { editor?.frame = editorFrame(e.r, e.c) } else { cancelEdit() }
+        }
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override var intrinsicContentSize: NSSize { contentSize }
+
+    private func cellRect(_ r: Int, _ c: Int) -> NSRect {
+        NSRect(x: ox + colX[c], y: oy + rowY[r], width: colX[c + 1] - colX[c], height: rowY[r + 1] - rowY[r])
+    }
+
+    private func cell(at p: NSPoint) -> (r: Int, c: Int)? {
+        let p = NSPoint(x: p.x - ox, y: p.y - oy)
+        guard let r = rowY.dropFirst().firstIndex(where: { p.y < $0 }), let c = colX.dropFirst().firstIndex(where: { p.x < $0 }),
+              p.x >= 0, p.y >= 0 else { return nil }
+        return (r - 1, c - 1)
+    }
+
+    override func draw(_ dirty: NSRect) {
+        guard let width = colX.last, let height = rowY.last, !texts.isEmpty else { return }
+        for r in 0..<texts.count {
+            if oy + rowY[r + 1] < dirty.minY || oy + rowY[r] > dirty.maxY { continue }
+            for c in 0..<texts[r].count {
+                if ox + colX[c + 1] < dirty.minX || ox + colX[c] > dirty.maxX { continue }
+                let rect = cellRect(r, c)
+                if let name = tints[r][c] {
+                    NSColor(SimpleTable.tint(name)).withAlphaComponent(0.24).setFill()
+                    rect.fill(using: .sourceOver)
+                } else if r == 0 {
+                    NSColor.labelColor.withAlphaComponent(0.045).setFill()
+                    rect.fill(using: .sourceOver)
+                }
+                if let e = editing, e.r == r, e.c == c { continue }
+                texts[r][c].draw(with: rect.insetBy(dx: Self.padX, dy: Self.padY), options: [.usesLineFragmentOrigin, .usesFontLeading])
+            }
+        }
+        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        for x in colX { NSRect(x: ox + x, y: oy, width: 1, height: height).fill(using: .sourceOver) }
+        for y in rowY { NSRect(x: ox, y: oy + y, width: width + 1, height: 1).fill(using: .sourceOver) }
+        guard editable, inside else { return }
+        // Barras «+»: a la derecha añade una columna; abajo, una fila.
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        let right = rightBar, bottom = bottomBar
+        NSBezierPath(roundedRect: right, xRadius: 4, yRadius: 4).fill()
+        NSBezierPath(roundedRect: bottom, xRadius: 4, yRadius: 4).fill()
+        NSColor.secondaryLabelColor.setStroke()
+        for box in [right, bottom] {
+            let plus = NSBezierPath()
+            plus.move(to: NSPoint(x: box.midX - 4, y: box.midY)); plus.line(to: NSPoint(x: box.midX + 4, y: box.midY))
+            plus.move(to: NSPoint(x: box.midX, y: box.midY - 4)); plus.line(to: NSPoint(x: box.midX, y: box.midY + 4))
+            plus.lineWidth = 1.4
+            plus.stroke()
+        }
+        // Fila o columna que se está moviendo: queda atenuada en su sitio, una copia sigue al puntero
+        // y una línea marca dónde caerá (como en Notion).
+        if let band = dragBand {
+            let rect = band.isRow ? NSRect(x: ox, y: oy + rowY[band.index], width: width, height: rowY[band.index + 1] - rowY[band.index])
+                                  : NSRect(x: ox + colX[band.index], y: oy, width: colX[band.index + 1] - colX[band.index], height: height)
+            NSColor.windowBackgroundColor.withAlphaComponent(0.55).setFill()
+            rect.fill(using: .sourceOver)
+            if let line = dropLine {
+                Theme.greenNS.setFill()
+                if band.isRow, line < rowY.count { NSRect(x: ox, y: oy + rowY[line] - 1, width: width, height: 3).fill() }
+                if !band.isRow, line < colX.count { NSRect(x: ox + colX[line] - 1, y: oy, width: 3, height: height).fill() }
+            }
+            var ghost = rect
+            if band.isRow { ghost.origin.y = min(max(oy - 6, dragAt - dragGrab), oy + height - rect.height + 6) }
+            else { ghost.origin.x = min(max(ox - 6, dragAt - dragGrab), ox + width - rect.width + 6) }
+            let shape = NSBezierPath(roundedRect: ghost, xRadius: 5, yRadius: 5)
+            Theme.greenNS.withAlphaComponent(0.2).setFill()
+            shape.fill()
+            Theme.greenNS.withAlphaComponent(0.9).setStroke()
+            shape.lineWidth = 1.5
+            shape.stroke()
+        }
+        // Asas de la fila y la columna bajo el ratón: clic para el menú, arrastrar para mover.
+        if let h = hover, h.r < rowY.count - 1, h.c < colX.count - 1 {
+            drawHandle(rowHandle(h.r), vertical: true, hot: hotHandle == true || dragBand?.isRow == true)
+            drawHandle(columnHandle(h.c), vertical: false, hot: hotHandle == false || dragBand?.isRow == false)
+        }
+    }
+
+    /// Un asa con sus seis puntitos, como las de Notion.
+    private func drawHandle(_ rect: NSRect, vertical: Bool, hot: Bool) {
+        NSColor.labelColor.withAlphaComponent(hot ? 0.3 : 0.14).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        NSColor.labelColor.withAlphaComponent(hot ? 0.9 : 0.55).setFill()
+        for i in 0..<3 {
+            for j in 0..<2 {
+                let a = CGFloat(i - 1) * 5, b = CGFloat(j) * 4 - 2
+                let center = vertical ? NSPoint(x: rect.midX + b, y: rect.midY + a) : NSPoint(x: rect.midX + a, y: rect.midY + b)
+                NSBezierPath(ovalIn: NSRect(x: center.x - 1, y: center.y - 1, width: 2, height: 2)).fill()
+            }
+        }
+    }
+
+    private var rightBar: NSRect { NSRect(x: ox + gridWidth + 4, y: oy, width: Self.bar - 2, height: gridHeight) }
+    private var bottomBar: NSRect { NSRect(x: ox, y: oy + gridHeight + 4, width: gridWidth, height: Self.bar - 2) }
+    private func rowHandle(_ r: Int) -> NSRect {
+        NSRect(x: ox - 17, y: oy + (rowY[r] + rowY[r + 1]) / 2 - 13, width: 13, height: 26)
+    }
+    private func columnHandle(_ c: Int) -> NSRect {
+        NSRect(x: ox + (colX[c] + colX[c + 1]) / 2 - 13, y: oy - 17, width: 26, height: 13)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for t in trackingAreas where t.owner === self { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    /// La fila y la columna que corresponden a un punto, también en los márgenes (para las asas).
+    private func band(at p: NSPoint) -> (r: Int?, c: Int?) {
+        let r = rowY.dropFirst().firstIndex(where: { p.y - oy < $0 }).map { $0 - 1 }
+        let c = colX.dropFirst().firstIndex(where: { p.x - ox < $0 }).map { $0 - 1 }
+        return (p.y >= oy ? r : nil, p.x >= ox ? c : nil)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        inside = bounds.contains(p)
+        if let hit = cell(at: p) { hover = hit }
+        else {
+            // En el margen se mantiene la otra coordenada: así se puede llegar al asa sin que desaparezca.
+            let b = band(at: p)
+            if let old = hover { hover = (b.r ?? old.r, b.c ?? old.c) }
+        }
+        // Sobre el margen de las asas, el cursor de «coger» y el asa resaltada.
+        let onRow = editable && p.x < ox && p.y >= oy && p.y <= oy + gridHeight
+        let onColumn = editable && p.y < oy && p.x >= ox && p.x <= ox + gridWidth
+        let hot: Bool? = onRow ? true : (onColumn ? false : nil)
+        if hot != hotHandle {
+            hotHandle = hot
+            (hot == nil ? NSCursor.arrow : NSCursor.openHand).set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        inside = false
+        hover = nil
+        if hotHandle != nil { hotHandle = nil; NSCursor.arrow.set() }
+    }
+
+    /// Mientras se arrastra una fila hacia un borde de la ventana, la página se desliza sola (y la tabla,
+    /// de lado, al arrastrar una columna): así se puede llevar una fila a cualquier punto de una tabla larga.
+    private func edgeScroll(isRow: Bool, mouseInWindow: NSPoint) -> Bool {
+        var scroll: NSScrollView? = enclosingScrollView
+        if isRow {
+            // El scroll de dentro es el horizontal de la tabla; el de la página es el siguiente hacia arriba.
+            var view = scroll?.superview
+            scroll = nil
+            while let v = view { if let found = v as? NSScrollView { scroll = found; break }; view = v.superview }
+        }
+        guard let scroll, let doc = scroll.documentView else { return false }
+        let clip = scroll.contentView
+        let p = clip.convert(mouseInWindow, from: nil)
+        let bounds = clip.bounds
+        let zone: CGFloat = 60
+        var origin = bounds.origin
+        if isRow {
+            let toTop = clip.isFlipped ? p.y - bounds.minY : bounds.maxY - p.y
+            let toBottom = clip.isFlipped ? bounds.maxY - p.y : p.y - bounds.minY
+            var step: CGFloat = 0
+            if toBottom < zone { step = min(28, (zone - toBottom) * 0.4 + 2) }
+            else if toTop < zone { step = -min(28, (zone - toTop) * 0.4 + 2) }
+            guard step != 0 else { return false }
+            origin.y += clip.isFlipped ? step : -step
+            origin.y = min(max(0, origin.y), max(0, doc.frame.height - bounds.height))
+        } else {
+            var step: CGFloat = 0
+            if bounds.maxX - p.x < zone { step = min(28, (zone - (bounds.maxX - p.x)) * 0.4 + 2) }
+            else if p.x - bounds.minX < zone { step = -min(28, (zone - (p.x - bounds.minX)) * 0.4 + 2) }
+            guard step != 0 else { return false }
+            origin.x = min(max(0, origin.x + step), max(0, doc.frame.width - bounds.width))
+        }
+        guard abs(origin.y - bounds.origin.y) > 0.5 || abs(origin.x - bounds.origin.x) > 0.5 else { return false }
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+        return true
+    }
+
+    // MARK: Editar una celda
+
+    private func editorFrame(_ r: Int, _ c: Int) -> NSRect {
+        cellRect(r, c).insetBy(dx: Self.padX - 2, dy: Self.padY - 1)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard editable else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if let hit = cell(at: p) { beginEdit(hit.r, hit.c); return }
+        if editor != nil { window?.makeFirstResponder(self) }
+        let b = band(at: p)
+        if rightBar.insetBy(dx: -3, dy: 0).contains(p) { addColumn(); return }
+        if bottomBar.insetBy(dx: 0, dy: -3).contains(p) { addRow(); return }
+        // Asas: arrastrar mueve la fila o la columna; un clic abre su menú.
+        if p.x < ox, let r = b.r, r < rows.count { trackHandle(from: p, isRow: true, index: r) }
+        else if p.y < oy, let c = b.c { trackHandle(from: p, isRow: false, index: c) }
+    }
+
+    /// El borde (entre filas o entre columnas) más cercano al puntero.
+    private func nearestEdge(_ edges: [CGFloat], _ value: CGFloat) -> Int {
+        var best = 0
+        for (i, edge) in edges.enumerated() where abs(edge - value) < abs(edges[best] - value) { best = i }
+        return best
+    }
+
+    private func trackHandle(from start: NSPoint, isRow: Bool, index: Int) {
+        var dragging = false
+        // Cualquier fila se puede mover, también la primera; la que quede arriba hace de cabecera.
+        let movable = true
+        // Un pulso periódico mantiene vivo el arrastre con el ratón quieto en un borde: la página sigue deslizándose.
+        NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.016)
+        defer { NSEvent.stopPeriodicEvents() }
+        dragGrab = isRow ? start.y - (oy + rowY[index]) : start.x - (ox + colX[index])
+        while let event = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic]) {
+            let inWindow = event.type == .periodic ? (window?.mouseLocationOutsideOfEventStream ?? .zero) : event.locationInWindow
+            if event.type == .periodic {
+                guard dragging, edgeScroll(isRow: isRow, mouseInWindow: inWindow) else { continue }
+            }
+            let p = convert(inWindow, from: nil)
+            if event.type == .leftMouseUp { break }
+            if movable, !dragging, hypot(p.x - start.x, p.y - start.y) > 3 { dragging = true; dragBand = (isRow, index); NSCursor.closedHand.set() }
+            if dragging {
+                dragAt = isRow ? p.y : p.x
+                dropLine = isRow ? nearestEdge(rowY, p.y - oy) : nearestEdge(colX, p.x - ox)
+                needsDisplay = true
+                displayIfNeeded()
+            }
+        }
+        NSCursor.arrow.set()
+        let target = dropLine
+        dragBand = nil
+        dropLine = nil
+        needsDisplay = true
+        if dragging {
+            let what = isRow ? "fila" : "columna"
+            guard let target else { Journal.log("Tabla: arrastra la \(what) \(index + 1) y la suelta sin destino (no había línea de destino)"); return }
+            let dest = target > index ? target - 1 : target
+            guard dest != index else { Journal.log("Tabla: arrastra la \(what) \(index + 1) y la suelta en su mismo sitio"); return }
+            Journal.log("Tabla: mueve la \(what) \(index + 1) al puesto \(dest + 1) (de \(isRow ? rows.count : (rows.first?.count ?? 0)))")
+            if isRow {
+                var copy = rows
+                guard index < copy.count else { return }
+                let row = copy.remove(at: index)
+                copy.insert(row, at: min(dest, copy.count))
+                onChange?(SimpleTable.carryWidths(from: rows, to: copy))
+            } else {
+                onChange?(rows.map { row in
+                    var x = row
+                    guard index < x.count else { return x }
+                    let cell = x.remove(at: index)
+                    x.insert(cell, at: min(dest, x.count))
+                    return x
+                })
+            }
+        } else {
+            let menu = NSMenu()
+            if isRow { rowItems(index, into: menu) } else { columnItems(index, into: menu) }
+            guard menu.items.count > 0 else { return }
+            menu.popUp(positioning: nil, at: NSPoint(x: start.x, y: start.y + 6), in: self)
+        }
+    }
+
+    private func addRow() { onChange?(rows + [Array(repeating: "", count: rows.first?.count ?? 1)]) }
+    private func addColumn() {
+        let n = (rows.first?.count ?? 0) + 1
+        onChange?(rows.enumerated().map { i, r in r + [i == 0 ? "Columna \(n)" : ""] })
+    }
+
+    private func colorMenu(_ title: String, _ paint: @escaping (String?) -> Void) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        sub.addItem(ClosureItem("Sin color") { paint(nil) })
+        for (name, label) in SimpleTable.palette { sub.addItem(ClosureItem(label) { paint(name) }) }
+        item.submenu = sub
+        return item
+    }
+
+    private func rowItems(_ r: Int, into menu: NSMenu) {
+        let rows = self.rows
+        let cols = rows.first?.count ?? 1
+        let change: ([[String]]) -> Void = { [weak self] in self?.onChange?($0) }
+        if r > 0 { menu.addItem(ClosureItem("Insertar fila encima") { var c = rows; c.insert(Array(repeating: "", count: cols), at: r); change(c) }) }
+        menu.addItem(ClosureItem("Insertar fila debajo") { var c = rows; c.insert(Array(repeating: "", count: cols), at: r + 1); change(c) })
+        if r > 0 {
+            menu.addItem(ClosureItem("Duplicar fila") { var c = rows; c.insert(rows[r], at: r + 1); change(c) })
+            menu.addItem(ClosureItem("Subir fila") { var c = rows; c.swapAt(r, r - 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
+            if r < rows.count - 1 { menu.addItem(ClosureItem("Bajar fila") { var c = rows; c.swapAt(r, r + 1); change(c) }) }
+        }
+        if r == 0, rows.count > 1 {
+            menu.addItem(ClosureItem("Bajar fila") { var c = rows; c.swapAt(0, 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
+        }
+        menu.addItem(colorMenu("Color de la fila") { name in
+            var c = rows
+            c[r] = c[r].map { SimpleTable.compose(from: $0, color: name, text: SimpleTable.split($0).text) }
+            change(c)
+        })
+        if r > 0 {
+            menu.addItem(.separator())
+            menu.addItem(ClosureItem("Eliminar fila") { var c = rows; c.remove(at: r); change(c) })
+        }
+    }
+
+    private func columnItems(_ c: Int, into menu: NSMenu) {
+        let rows = self.rows
+        let cols = rows.first?.count ?? 1
+        let change: ([[String]]) -> Void = { [weak self] in self?.onChange?($0) }
+        menu.addItem(ClosureItem("Insertar columna a la izquierda") { change(rows.map { var x = $0; x.insert("", at: min(c, x.count)); return x }) })
+        menu.addItem(ClosureItem("Insertar columna a la derecha") { change(rows.map { var x = $0; x.insert("", at: min(c + 1, x.count)); return x }) })
+        menu.addItem(ClosureItem("Duplicar columna") { change(rows.map { var x = $0; if c < x.count { x.insert(x[c], at: c + 1) }; return x }) })
+        if c > 0 { menu.addItem(ClosureItem("Mover a la izquierda") { change(rows.map { var x = $0; if c < x.count { x.swapAt(c, c - 1) }; return x }) }) }
+        if c < cols - 1 { menu.addItem(ClosureItem("Mover a la derecha") { change(rows.map { var x = $0; if c + 1 < x.count { x.swapAt(c, c + 1) }; return x }) }) }
+        menu.addItem(colorMenu("Color de la columna") { name in
+            change(rows.map { var x = $0; if c < x.count { x[c] = SimpleTable.compose(from: x[c], color: name, text: SimpleTable.split(x[c]).text) }; return x })
+        })
+        if cols > 1 {
+            menu.addItem(.separator())
+            menu.addItem(ClosureItem("Eliminar columna") { change(rows.map { var x = $0; if c < x.count { x.remove(at: c) }; return x }) })
+        }
+    }
+
+    private func beginEdit(_ r: Int, _ c: Int) {
+        if editor != nil { window?.makeFirstResponder(self) }   // cierra (y guarda) la celda anterior
+        guard r < rows.count else { return }
+        let field = NSTextField(string: SimpleTable.split(c < rows[r].count ? rows[r][c] : "").text)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: Self.fontSize, weight: r == 0 ? .medium : .regular)
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.usesSingleLineMode = false
+        field.lineBreakMode = .byWordWrapping
+        field.delegate = self
+        field.frame = editorFrame(r, c)
+        addSubview(field)
+        editor = field
+        editing = (r, c)
+        needsDisplay = true
+        window?.makeFirstResponder(field)
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = editor, obj.object as? NSTextField === field, let e = editing else { return }
+        let new = field.stringValue.replacingOccurrences(of: "\n", with: " ")
+        cancelEdit()
+        guard e.r < rows.count, e.c < rows[e.r].count else { return }
+        let parts = SimpleTable.split(rows[e.r][e.c])
+        if new != parts.text { set(e.r, e.c, color: parts.color, text: new) }
+    }
+
+    private func cancelEdit() {
+        let field = editor
+        editor = nil
+        editing = nil
+        field?.delegate = nil
+        DispatchQueue.main.async { field?.removeFromSuperview() }
+        needsDisplay = true
+    }
+
+    private func set(_ r: Int, _ c: Int, color: String?, text: String) {
+        var copy = rows
+        while copy[r].count <= c { copy[r].append("") }
+        copy[r][c] = SimpleTable.compose(from: copy[r][c], color: color, text: text)
+        onChange?(copy)
+    }
+
+    // MARK: Menú (clic derecho)
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard editable, let hit = cell(at: convert(event.locationInWindow, from: nil)), hit.r < rows.count else { return nil }
+        let r = hit.r, c = hit.c
+        let parts = SimpleTable.split(c < rows[r].count ? rows[r][c] : "")
+        let menu = NSMenu()
+        menu.addItem(colorMenu("Color de la celda") { [weak self] name in self?.set(r, c, color: name, text: parts.text) })
+        menu.addItem(.separator())
+        rowItems(r, into: menu)
+        menu.addItem(.separator())
+        columnItems(c, into: menu)
+        menu.addItem(.separator())
+        menu.addItem(ClosureItem("Quitar tabla") { [weak self] in self?.onRemove?() })
+        return menu
+    }
+}

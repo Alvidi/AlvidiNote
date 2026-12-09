@@ -15,7 +15,6 @@ final class ScrollRouter {
     private var moveMonitor: Any?
     /// La zona que está recibiendo el gesto en curso: todo el gesto (y su inercia) va a la misma.
     private weak var active: NSScrollView?
-    private weak var lastLogged: NSScrollView?
 
     func install() {
         guard monitor == nil else { return }
@@ -45,10 +44,6 @@ final class ScrollRouter {
             let vertical = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
             target = pick(in: window, at: givenPoint ?? event.locationInWindow, vertical: vertical)
             active = target
-            if Perf.on, let target, target !== lastLogged {
-                lastLogged = target
-                FileHandle.standardError.write(Data("REPARTO a \(type(of: target)) \(Int(target.frame.width))x\(Int(target.frame.height)) contenido=\(Int(target.documentView?.frame.height ?? 0))\n".utf8))
-            }
         }
         guard let target else { return false }
         target.scrollWheel(with: event)

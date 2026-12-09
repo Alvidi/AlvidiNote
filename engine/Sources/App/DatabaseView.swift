@@ -449,19 +449,6 @@ struct DatabaseView: View {
         _ = doc.addRow(props: p.isEmpty ? nil : p)
     }
 
-    private func tab(_ kind: String, _ title: String, _ icon: String) -> some View {
-        let active = view.kind == kind
-        return Button { var v = view; v.kind = kind; doc.setView(v) } label: {
-            Label(title, systemImage: icon)
-                .font(.callout.weight(active ? .semibold : .regular))
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .overlay(alignment: .bottom) { if active { Rectangle().fill(Color.primary).frame(height: 2).offset(y: 5) } }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(active ? Color.primary : Color.secondary)
-    }
-
     private func width(_ def: PropDef) -> CGFloat {
         if let w = liveWidths[def.id] { return w }
         if let w = view.widths?[def.id] { return CGFloat(w) }

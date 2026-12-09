@@ -124,6 +124,32 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 - **Copia de seguridad** (Opciones): una al día, cada una en su archivo con fecha. Tú eliges la carpeta: local, un disco externo o una carpeta de iCloud Drive, Google Drive o Dropbox. AlvidiNote no se conecta a ninguna cuenta: solo deja el archivo en esa carpeta. Las copias se pueden cifrar con contraseña; si la pierdes, esas copias no se pueden abrir.
 - **Diario** (Opciones → «Mostrar el diario»): un registro de lo que se hace en la app (qué se abre, se crea, se mueve y qué errores salen). No guarda lo que escribes. Sirve para entender qué pasó cuando algo falla.
 
+## Atajos de teclado
+
+| Para | Teclas |
+|---|---|
+| Buscar en todo | ⌘K o ⌘P |
+| Nueva página | ⌘N |
+| Nueva pestaña · cerrarla | ⌘T · ⌘W |
+| Ir a la pestaña 1, 2, 3… | ⌘1, ⌘2, ⌘3… |
+| Pestaña siguiente · anterior | ⌃Tab · ⌃⇧Tab |
+| Ir a Inicio, Calendario, Enlaces web, Enlaces locales, Inversiones, Notas rápidas, Prensa | ⌃⌘1 … ⌃⌘7 |
+| Atrás · adelante | ⌃⌘← · ⌃⌘→ (también ⌘[ y ⌘]) |
+| Mostrar u ocultar la barra lateral | ⌃⌘S |
+| Deshacer · rehacer | ⌘Z · ⇧⌘Z |
+
+Escribiendo en una página, con las mismas teclas que Notion:
+
+| Para | Teclas |
+|---|---|
+| Negrita · cursiva | ⌘B · ⌘I |
+| Tachado · código | ⇧⌘S · ⌘E |
+| Texto normal | ⌥⌘0 |
+| Título grande, mediano, pequeño | ⌥⌘1, ⌥⌘2, ⌥⌘3 |
+| Casilla · lista · lista numerada | ⌥⌘4 · ⌥⌘5 · ⌥⌘6 |
+| Marcar o desmarcar la casilla de la línea | ⌘Intro |
+| Subir o bajar la línea | ⇧⌘↑ · ⇧⌘↓ |
+
 ## Agentes de IA
 
 AlvidiNote puede dejar que un asistente (Claude u otro compatible con MCP) lea y escriba en tu cuaderno: crear páginas (con icono de emoji o de imagen), bases de datos con sus etiquetas de colores, apuntar eventos, añadir notas, enlaces o periódicos.

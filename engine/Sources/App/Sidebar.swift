@@ -28,15 +28,6 @@ final class SidebarTargets {
     }
 }
 
-/// El puntero, en las coordenadas de la ventana que usa SwiftUI (origen arriba a la izquierda).
-enum Pointer {
-    static var global: CGPoint? {
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let content = window.contentView else { return nil }
-        let p = window.mouseLocationOutsideOfEventStream
-        return CGPoint(x: p.x, y: content.bounds.height - p.y)
-    }
-}
-
 private struct RowFrames: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
@@ -58,7 +49,6 @@ struct Sidebar: View {
     private static let space = "barraLateral"
 
     var body: some View {
-        let _ = Perf.hit("Barra")
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
                 // El buscador, arriba del todo y con forma de campo (como en Notion).
@@ -72,6 +62,7 @@ struct Sidebar: View {
                 .padding(.horizontal, 8)
                 .frame(height: 28)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.07)))
+                .pressGlow(7)
                 .contentShape(Rectangle())
                 .onTapGesture { model.showSearch = true }
                 .help("Buscar en el cuaderno (⌘K)")
@@ -254,6 +245,7 @@ private struct NavRow: View {
         .padding(.horizontal, 8)
         .frame(height: 28)
         .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.primary.opacity(0.12) : (hover ? Color.primary.opacity(0.06) : Color.clear)))
+        .pressGlow()
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
         .onHover { hover = $0 }
@@ -276,7 +268,6 @@ struct TreeRow: View {
     private var tint: Color? { PageTint.color(page.color) }
 
     var body: some View {
-        let _ = Perf.hit("FilaBarra")
         let kids = model.sidebarChildren(of: page.id)
         let open = model.expanded.contains(page.id)
         VStack(alignment: .leading, spacing: 1) {
@@ -386,6 +377,7 @@ struct TreeRow: View {
         }
         .opacity(dragId == page.id ? 0.35 : 1)
         .background(Sidebar.frameReader(page.id))
+        .pressGlow()
         .contentShape(Rectangle())
         .onTapGesture { model.route = .page(page.id) }
         // Arrastrar: empieza en cuanto el puntero se mueve unos puntos, sin esperar.

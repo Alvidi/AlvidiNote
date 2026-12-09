@@ -96,7 +96,6 @@ struct TabBar: View {
     }
 
     var body: some View {
-        let _ = Perf.hit("Pestanas")
         HStack(spacing: 0) {
             ForEach(Array(model.tabs.enumerated()), id: \.offset) { index, route in
                 TabItem(index: index, route: route, width: tabWidth)
@@ -138,6 +137,7 @@ private struct TabItem: View {
         // Cuadradas y pegadas, con una raya entre una y otra; la abierta se ve más clara (como en Notion).
         .background(RoundedRectangle(cornerRadius: 3).fill(active ? Color.primary.opacity(0.14) : (hover ? Color.primary.opacity(0.06) : Color.clear)))
         .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1).padding(.vertical, 5) }
+        .pressGlow(3)
         .contentShape(Rectangle())
         .onTapGesture { model.selectTab(index) }
         .onHover { hover = $0 }

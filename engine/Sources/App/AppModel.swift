@@ -60,6 +60,29 @@ final class AppModel: ObservableObject {
         route = tabs[index]
     }
 
+    /// Atajos que no caben en los menús: los de Notion y los que sí existen en un teclado español,
+    /// donde «[» y «]» no se pueden pulsar junto a ⌘.
+    private func installExtraShortcuts() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+            let handled: Bool = MainActor.assumeIsolated {
+                guard !self.needsSetup, event.window?.attachedSheet == nil else { return false }
+                if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "p" { self.showSearch = true; return true }
+                if flags == [.control, .command], event.keyCode == 123, self.canGoBack { self.goBack(); return true }
+                if flags == [.control, .command], event.keyCode == 124, self.canGoForward { self.goForward(); return true }
+                return false
+            }
+            return handled ? nil : event
+        }
+    }
+
+    /// La pestaña de al lado, dando la vuelta al llegar al final.
+    func stepTab(_ delta: Int) {
+        guard tabs.count > 1 else { return }
+        selectTab((activeTab + delta + tabs.count) % tabs.count)
+    }
+
     func closeTab(_ index: Int) {
         guard tabs.count > 1, tabs.indices.contains(index) else { return }
         tabs.remove(at: index)
@@ -121,10 +144,8 @@ final class AppModel: ObservableObject {
     private var pendingRefresh: DispatchWorkItem?
 
     init() {
-        Perf.start()
         ScrollRouter.shared.install()
-        Perf.selfTestIfAsked()
-        Perf.openTestIfAsked(self)
+        installExtraShortcuts()
         if let dir = AppSettings.dataDir { open(dir) }
         // Para pruebas y capturas: «-abrir <id>» abre directamente esa página.
         if let id = UserDefaults.standard.string(forKey: "abrir"), !id.isEmpty { route = .page(id) }

@@ -14,6 +14,12 @@ struct AlvidiNoteApp: App {
     @StateObject private var stickies = StickyStore()
     @StateObject private var news = NewsStore()
 
+    /// Las secciones fijas, en el orden de la barra lateral: ⌃⌘1, ⌃⌘2…
+    private static let sections: [(title: String, route: Route)] = [
+        ("Inicio", .home), ("Calendario", .calendar), ("Enlaces web", .links), ("Enlaces locales", .localLinks),
+        ("Inversiones", .invest), ("Notas rápidas", .notes), ("Prensa", .news),
+    ]
+
     /// Pasa al calendario las filas con fecha de las bases de datos conectadas.
     private func linkCalendar() {
         calendar.openPage = { [weak model] id in model?.route = .page(id) }
@@ -43,13 +49,24 @@ struct AlvidiNoteApp: App {
                     .keyboardShortcut("n")
                     .disabled(model.needsSetup)
             }
-            CommandGroup(after: .textEditing) {
+            CommandGroup(after: .newItem) {
                 Button("Nueva pestaña") { model.newTab() }.keyboardShortcut("t")
+                // Con una sola pestaña, ⌘W sigue cerrando la ventana, como siempre.
+                Button("Cerrar la pestaña") { model.closeTab(model.activeTab) }
+                    .keyboardShortcut("w")
+                    .disabled(model.tabs.count < 2)
+            }
+            CommandGroup(after: .textEditing) {
                 Button("Buscar en el cuaderno…") { model.showSearch = true }
                     .keyboardShortcut("k")
                     .disabled(model.needsSetup)
             }
             CommandGroup(before: .sidebar) {
+                Button("Mostrar u ocultar la barra lateral") {
+                    NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
+                }
+                .keyboardShortcut("s", modifiers: [.control, .command])
+                Divider()
                 Button("Atrás") { model.goBack() }
                     .keyboardShortcut("[")
                     .disabled(!model.canGoBack)
@@ -57,6 +74,26 @@ struct AlvidiNoteApp: App {
                     .keyboardShortcut("]")
                     .disabled(!model.canGoForward)
                 Divider()
+            }
+            CommandMenu("Ir") {
+                ForEach(Array(Self.sections.enumerated()), id: \.offset) { index, section in
+                    Button(section.title) { model.route = section.route }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.control, .command])
+                }
+                .disabled(model.needsSetup)
+                Divider()
+                Button("Pestaña siguiente") { model.stepTab(1) }
+                    .keyboardShortcut(.tab, modifiers: .control)
+                    .disabled(model.tabs.count < 2)
+                Button("Pestaña anterior") { model.stepTab(-1) }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                    .disabled(model.tabs.count < 2)
+                Divider()
+                ForEach(0..<9, id: \.self) { index in
+                    Button("Pestaña \(index + 1)") { model.selectTab(index) }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                        .disabled(index >= model.tabs.count)
+                }
             }
             CommandGroup(replacing: .help) {
                 Button("Abrir la carpeta de datos") {
@@ -106,7 +143,6 @@ struct RootView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        let _ = Perf.hit("Raiz")
         Group {
             if model.needsSetup {
                 WelcomeScreen()

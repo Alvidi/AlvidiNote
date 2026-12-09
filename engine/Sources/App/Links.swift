@@ -323,7 +323,6 @@ struct LinkIcon: View {
     @EnvironmentObject var store: LinkStore
 
     var body: some View {
-        let _ = Perf.hit("IconoEnlace")
         Group {
             if let image = store.icon(for: link) {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
@@ -365,6 +364,7 @@ private struct LinkTile: View {
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
+        .pressGlow(12)
         .contentShape(Rectangle())
         .onTapGesture { store.open(link) }
         .reorderable(link, in: store)
@@ -401,7 +401,6 @@ struct HomeLinks: View {
     @State private var dropping = false
 
     var body: some View {
-        let _ = Perf.hit("EnlacesInicio")
         let _ = store.iconRevision
         let items = local ? store.local : store.web
         if !items.isEmpty {
@@ -434,6 +433,7 @@ struct HomeLinks: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                .pressGlow(10)
                 .contentShape(Rectangle())
                 .onTapGesture { store.open(link) }
                 .reorderable(link, in: store)

@@ -21,19 +21,6 @@ extension ProjectAccess {
     }
 }
 
-/// Los iconos del Finder se piden una vez por ruta.
-@MainActor
-private enum AccessIcons {
-    private static var cache: [String: NSImage] = [:]
-    static func icon(_ path: String) -> NSImage {
-        if let hit = cache[path] { return hit }
-        let image = NSWorkspace.shared.icon(forFile: path)
-        image.size = NSSize(width: 32, height: 32)
-        cache[path] = image
-        return image
-    }
-}
-
 /// El marco de un cubo (y de «Editado hace poco»): flecha para encogerlo, título y, a la derecha, sus botones.
 struct ProjectBlock<Trailing: View, Content: View>: View {
     let key: String
@@ -238,6 +225,7 @@ struct AccessTile: View {
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
+        .pressGlow(12)
         .contentShape(Rectangle())
         .onTapGesture { item.open() }
         .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(PageBlocks.space))
