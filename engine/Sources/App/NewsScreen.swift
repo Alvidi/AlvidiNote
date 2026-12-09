@@ -537,12 +537,14 @@ struct HomeNews: View {
     @EnvironmentObject var model: AppModel
     /// El mismo grupo que en la sección de Prensa.
     @AppStorage("prensaGrupo") private var groupRaw = ""
+    /// Cuántas noticias caben en la fila: cuatro, y hasta seis en pantallas anchas.
+    @State private var slots = 4
 
     var body: some View {
         let groups = store.groups
         let group = groups.contains(groupRaw) ? groupRaw : ""
         let names = group.isEmpty ? Set<String>() : store.names(inGroup: group)
-        let latest = names.isEmpty ? Array(store.items.prefix(4)) : Array(store.items.lazy.filter { names.contains($0.source) }.prefix(4))
+        let latest = names.isEmpty ? Array(store.items.prefix(slots)) : Array(store.items.lazy.filter { names.contains($0.source) }.prefix(slots))
         if !store.sources.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -562,10 +564,16 @@ struct HomeNews: View {
                 if latest.isEmpty {
                     Text(store.loading ? "Buscando noticias…" : "Sin noticias por ahora.").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    // Siempre las cuatro últimas, en una fila que ocupa todo el ancho.
+                    // Las últimas, en una fila que ocupa todo el ancho.
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(latest) { item in HomeNewsCard(item: item).frame(minWidth: 0, maxWidth: .infinity) }
                     }
+                    .background(GeometryReader { geo in
+                        Color.clear.onChange(of: geo.size.width, initial: true) { _, width in
+                            let fit = min(6, max(4, Int(width / 300)))
+                            if fit != slots { slots = fit }
+                        }
+                    })
                 }
             }
             .homeBlock()

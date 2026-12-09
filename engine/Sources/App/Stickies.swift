@@ -190,6 +190,8 @@ private struct StickyCard: View {
         TextEditor(text: $text)
             .font(.callout)
             .scrollContentBackground(.hidden)
+            // Sin barra de desplazamiento: con ratón, macOS la deja fija y se ve como una franja blanca sobre el papel.
+            .scrollIndicators(.never)
             .focused($focused)
             .padding(.horizontal, 6).padding(.top, 20).padding(.bottom, 6)
             .frame(height: height)

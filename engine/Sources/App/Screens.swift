@@ -201,7 +201,8 @@ struct HomeScreen: View {
                 .onPreferenceChange(HomeHeights.self) { heights = $0 }
                 .padding(.bottom, 40)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // En una pantalla panorámica el contenido no se estira de lado a lado: se queda centrado, como en Notion.
+            .frame(maxWidth: 1760, alignment: .leading)
             .padding(.horizontal, 48)
             .frame(maxWidth: .infinity)
         }
