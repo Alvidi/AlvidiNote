@@ -9,18 +9,23 @@ struct NewsScreen: View {
     @State private var managing = false
     /// El grupo elegido (vacío: todos). Lo comparte el bloque de Inicio.
     @AppStorage("prensaGrupo") private var groupRaw = ""
+    /// El periódico elegido para leer solo de él (vacío: ninguno). También lo comparte Inicio.
+    @AppStorage("prensaPeriodico") private var sourceRaw = ""
 
     private var group: String { store.groups.contains(groupRaw) ? groupRaw : "" }
+    private var source: String { store.sources.contains { $0.name == sourceRaw } ? sourceRaw : "" }
 
     /// «Todas» y un botón por grupo. Para leer solo un periódico se le hace su propio grupo.
     /// Sin desplazamiento de lado: lo que no cabe en una fila baja a la siguiente.
     private var chips: some View {
         VStack(alignment: .leading, spacing: 10) {
             ChipFlow(spacing: 8) {
-                NewsChip(title: "Todas", selected: group.isEmpty) { groupRaw = "" }
+                // Elegir un grupo suelta el periódico suelto, y al revés: se lee de una cosa o de la otra.
+                NewsChip(title: "Todas", selected: group.isEmpty && source.isEmpty) { groupRaw = ""; sourceRaw = "" }
                 ForEach(store.groups, id: \.self) { name in
-                    NewsChip(title: name, selected: group == name) { groupRaw = name }
+                    NewsChip(title: name, selected: group == name && source.isEmpty) { groupRaw = name; sourceRaw = "" }
                 }
+                NewsSourcePicker()
                 Button { managing = true } label: {
                     Label("Añadir", systemImage: "plus").font(.callout)
                         .padding(.horizontal, 10).frame(height: 28)
@@ -34,7 +39,7 @@ struct NewsScreen: View {
     }
 
     var body: some View {
-        let names = group.isEmpty ? Set<String>() : store.names(inGroup: group)
+        let names = !source.isEmpty ? Set([source]) : (group.isEmpty ? Set<String>() : store.names(inGroup: group))
         let shown = names.isEmpty ? store.items : store.items.filter { names.contains($0.source) }
         ScrollViewReader { proxy in
         ScrollView {
@@ -148,6 +153,68 @@ private struct NewsChip: View {
             .contentShape(Capsule())
             .onTapGesture(perform: action)
             .onHover { hover = $0 }
+    }
+}
+
+/// «Un periódico»: para leer solo de uno. Es un botón más de la fila; al pulsarlo sale la lista de periódicos,
+/// ordenada por grupos. Con uno elegido enseña su nombre en verde y una ✕ para volver a leer de todos.
+struct NewsSourcePicker: View {
+    var small = false
+    @EnvironmentObject var store: NewsStore
+    @AppStorage("prensaPeriodico") private var sourceRaw = ""
+    @State private var hover = false
+
+    private var picked: String { store.sources.contains { $0.name == sourceRaw } ? sourceRaw : "" }
+    /// Los periódicos por grupos, y al final los que no tienen ninguno.
+    private var sections: [(title: String, names: [String])] {
+        var out = store.groups.map { group in (group, store.sources.filter { $0.group == group }.map(\.name).sorted()) }
+        let loose = store.sources.filter { ($0.group ?? "").isEmpty }.map(\.name).sorted()
+        if !loose.isEmpty { out.append((out.isEmpty ? "" : "Sin grupo", loose)) }
+        return out.map { (title: $0.0, names: $0.1) }
+    }
+
+    var body: some View {
+        let on = !picked.isEmpty
+        HStack(spacing: 4) {
+            Menu {
+                Picker("Periódico", selection: $sourceRaw) {
+                    Text("Todos los periódicos").tag("")
+                    ForEach(sections, id: \.title) { section in
+                        Section(section.title) {
+                            ForEach(section.names, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "newspaper").font(.system(size: small ? 10 : 11))
+                    Text(on ? picked : "Un periódico").lineLimit(1)
+                    if !on { Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.6) }
+                }
+                .font((small ? Font.caption : Font.callout).weight(on ? .semibold : .regular))
+                .foregroundStyle(on ? Color.white : Color.primary)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            if on {
+                Button { sourceRaw = "" } label: {
+                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.white.opacity(0.9))
+                        .frame(width: 16, height: 16).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Volver a leer de todos")
+            }
+        }
+        .padding(.leading, small ? 10 : 12).padding(.trailing, on ? 6 : (small ? 10 : 12))
+        .frame(height: small ? 24 : 28)
+        .background(Capsule().fill(on ? Theme.green : Color.primary.opacity(hover ? 0.12 : 0.07)))
+        .onHover { hover = $0 }
+        .help(on ? "Leyendo solo \(picked)" : "Leer solo de un periódico")
     }
 }
 
@@ -547,13 +614,15 @@ struct HomeNews: View {
     @EnvironmentObject var model: AppModel
     /// El mismo grupo que en la sección de Prensa.
     @AppStorage("prensaGrupo") private var groupRaw = ""
+    @AppStorage("prensaPeriodico") private var sourceRaw = ""
     /// Cuántas noticias caben en la fila: cuatro, y hasta seis en pantallas anchas.
     @State private var slots = 4
 
     var body: some View {
         let groups = store.groups
         let group = groups.contains(groupRaw) ? groupRaw : ""
-        let names = group.isEmpty ? Set<String>() : store.names(inGroup: group)
+        let source = store.sources.contains { $0.name == sourceRaw } ? sourceRaw : ""
+        let names = !source.isEmpty ? Set([source]) : (group.isEmpty ? Set<String>() : store.names(inGroup: group))
         let latest = names.isEmpty ? Array(store.items.prefix(slots)) : Array(store.items.lazy.filter { names.contains($0.source) }.prefix(slots))
         if !store.sources.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
@@ -563,13 +632,12 @@ struct HomeNews: View {
                     Spacer()
                     Button("Ver más") { model.route = .news }.buttonStyle(.borderless)
                 }
-                if !groups.isEmpty {
-                    ChipFlow(spacing: 6) {
-                        NewsChip(title: "Todas", selected: group.isEmpty, small: true) { groupRaw = "" }
-                        ForEach(groups, id: \.self) { name in
-                            NewsChip(title: name, selected: group == name, small: true) { groupRaw = name }
-                        }
+                ChipFlow(spacing: 6) {
+                    NewsChip(title: "Todas", selected: group.isEmpty && source.isEmpty, small: true) { groupRaw = ""; sourceRaw = "" }
+                    ForEach(groups, id: \.self) { name in
+                        NewsChip(title: name, selected: group == name && source.isEmpty, small: true) { groupRaw = name; sourceRaw = "" }
                     }
+                    NewsSourcePicker(small: true)
                 }
                 if latest.isEmpty {
                     Text(store.loading ? "Buscando noticias…" : "Sin noticias por ahora.").font(.callout).foregroundStyle(.secondary)

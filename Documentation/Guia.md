@@ -115,7 +115,8 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 - **Cuándo se actualiza**: al entrar en Prensa o en Inicio, si han pasado más de 15 minutos, y cuando pulsas actualizar. Las noticias no se guardan: se bajan cada vez.
 - **Leer**: al pulsar una noticia se abre a la derecha, sin salir de la app, y la lista se queda en ella.
 - **Grupos**: en esa misma ventana, cada grupo es una columna. Creas uno en «Grupo nuevo» y arrastras a él los periódicos. El nombre se cambia con el lápiz; la ✕ deshace el grupo.
-- **Leer por tema**: arriba salen «Todas» y tus grupos. Para leer un solo periódico, hazle su propio grupo.
+- **Leer por tema**: arriba salen «Todas» y tus grupos.
+- **Leer de un solo periódico**: el botón «Un periódico», en esa misma fila, abre la lista de los tuyos. Con uno elegido, el botón se pone verde con su nombre; su ✕ o «Todas» vuelven a enseñarlo todo.
 - **Cada noticia** tiene tres puntos: leer aquí, abrir en el navegador, copiar el enlace, guardar en Enlaces web o guardar como página.
 - El bloque de Inicio usa los mismos grupos.
 
