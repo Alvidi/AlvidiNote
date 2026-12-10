@@ -20,8 +20,16 @@ AlvidiNote/
     ├── Tools/         importador de Notion
     ├── Tests/         datos de ejemplo para las pruebas
     ├── build.sh       compila la app
-    └── Compilar AlvidiNote.command   doble clic para compilar
+    ├── Compilar AlvidiNote.command   doble clic: compila y cambia tu app
+    ├── Probar AlvidiNote.command     doble clic: compila y abre una copia de pruebas, sin tocar tu app
+    └── Instalar lo probado.command   doble clic: pasa a tu app lo último probado, sin recompilar
 ```
+
+### Probar sin tocar la app de verdad
+
+`Probar AlvidiNote.command` compila, pasa las pruebas automáticas del editor de texto (`AlvidiNote pruebas`, resultado en `engine/build/pruebas-editor.txt`) y abre **AlvidiNote Pruebas**: el mismo programa con los datos de ejemplo de `engine/Tests/ejemplo`, copiados de nuevo cada vez a `engine/build/datos de prueba`. Esa copia no lee ni escribe tus datos ni tus ajustes, no hace copias de seguridad, no atiende a asistentes y no toca los programas aparte. Tu AlvidiNote sigue abierta mientras tanto.
+
+Cuando lo probado está bien, `Instalar lo probado.command` lo pasa a tu app. Las mismas pruebas del editor se pasan en GitHub en cada subida.
 
 Está escrito en Swift (SwiftUI y AppKit), sin dependencias externas. Necesita macOS 14 o posterior.
 

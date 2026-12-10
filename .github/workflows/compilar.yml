@@ -50,6 +50,9 @@ jobs:
           grep -q "| Jinete | 20 |" mcp.txt
           grep -q "Versiones de" mcp.txt
 
+      - name: Pruebas del editor de texto
+        run: engine/build/AlvidiNote.app/Contents/MacOS/AlvidiNote pruebas
+
       - name: Capturas de pantalla
         if: github.event_name != 'pull_request'
         continue-on-error: true

@@ -5,6 +5,11 @@ if CommandLine.arguments.dropFirst().first == "mcp" {
     MCPServer.run()
 }
 
+// «AlvidiNote pruebas» pasa las pruebas del editor de texto sin abrir ninguna ventana y sale con 0 si todas van bien.
+if CommandLine.arguments.dropFirst().first == "pruebas" {
+    SelfTest.run()
+}
+
 // En la carpeta de desarrollo (hay un «engine/build» junto a la app) los avisos internos se guardan
 // en engine/build/app.log para poder depurar. En una instalación normal no se escribe nada.
 do {

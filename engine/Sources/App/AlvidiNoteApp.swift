@@ -31,7 +31,7 @@ struct AlvidiNoteApp: App {
     }
 
     var body: some Scene {
-        Window(Solo.current?.title ?? "AlvidiNote", id: Solo.current.map { "solo-" + $0.rawValue } ?? "main") {
+        Window(Solo.current?.title ?? (TestMode.on ? "AlvidiNote · PRUEBAS" : "AlvidiNote"), id: Solo.current.map { "solo-" + $0.rawValue } ?? "main") {
             Group {
                 // Los programas aparte de Calendario y Prensa son este mismo programa enseñando solo esa parte.
                 if let solo = Solo.current { SoloRoot(kind: solo) } else { RootView() }
@@ -51,7 +51,8 @@ struct AlvidiNoteApp: App {
                     calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root)
                     linkCalendar()
                     // Las copias de seguridad, los asistentes y el mantenimiento de los programas aparte los lleva solo el principal.
-                    guard Solo.current == nil else { return }
+                    // La copia de pruebas tampoco: ni copias a iCloud, ni asistentes, ni programas aparte.
+                    guard Solo.current == nil, !TestMode.on else { return }
                     BackupCenter.shared.start(root: root)
                     AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, markets: markets, model: model)
                     SoloApps.shared.refreshIfStale()

@@ -18,6 +18,8 @@ enum AppSettings {
     }
 
     private static func write(_ obj: [String: Any]) {
+        // La copia de pruebas no toca los ajustes de la app de verdad.
+        if TestMode.on { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: file, options: .atomic)
@@ -26,6 +28,7 @@ enum AppSettings {
 
     static var dataDir: URL? {
         get {
+            if TestMode.on { return TestMode.dataDir }
             if let env = ProcessInfo.processInfo.environment["ALVIDINOTE_DATA"], !env.isEmpty { return URL(fileURLWithPath: env) }
             if let p = read()["dataDir"] as? String, FileManager.default.fileExists(atPath: p) {
                 return URL(fileURLWithPath: p, isDirectory: true)
