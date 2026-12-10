@@ -44,6 +44,8 @@ final class PageDoc: ObservableObject {
         let kids = store.children(of: id)
         if p.meta.isDatabase { rows = kids; children = [] } else { children = kids; rows = [] }
         parentDb = p.meta.parent.flatMap { try? store.get($0) }.flatMap { $0.meta.isDatabase ? $0 : nil }
+        if p.meta.isDatabase, let fixed = adoptLooseOptions(store, db: p, rows: kids) { page = fixed; known = fixed.meta.updated }
+        if let db = parentDb, let fixed = adoptLooseOptions(store, db: db, rows: store.children(of: db.meta.id)) { parentDb = fixed }
     }
 
     func reloadFromDisk() {
@@ -156,6 +158,46 @@ final class PageDoc: ObservableObject {
 
     func updateSchema(_ schema: [PropDef]) { save { $0.meta.schema = schema } }
 
+    /// Cambia las opciones (etiquetas) de una propiedad: colores, nombres o quitar una. Vale desde la base de datos y desde
+    /// la ficha de una de sus filas. Las filas que llevaban la opción renombrada o quitada se ponen al día.
+    func editOptions(def: PropDef, options: [SelectOption], rename: (String, String)? = nil, removed: String? = nil) {
+        guard let store else { return }
+        let dbId = page?.meta.isDatabase == true ? id : (parentDb?.meta.id ?? id)
+        do {
+            let db = try store.update(dbId) { p in
+                p.meta.schema = (p.meta.schema ?? []).map { $0.id == def.id ? PropDef(id: $0.id, name: $0.name, type: $0.type, options: options) : $0 }
+            }
+            for row in store.children(of: dbId, includeArchived: true) {
+                guard let value = row.props?[def.id] else { continue }
+                var names = value.strings
+                if let rename { names = names.map { $0 == rename.0 ? rename.1 : $0 } }
+                if let removed { names.removeAll { $0 == removed } }
+                guard names != value.strings else { continue }
+                let fresh: PropValue? = names.isEmpty ? nil : (def.type == .select ? .text(names[0]) : .list(names))
+                try store.update(row.id) { p in
+                    var props = p.meta.props ?? [:]
+                    props[def.id] = fresh
+                    p.meta.props = props
+                }
+            }
+            if dbId == id { page = db; known = db.meta.updated } else {
+                parentDb = db
+                if let p = try? store.get(id) { page = p; known = p.meta.updated }
+            }
+            reloadRows()
+        } catch {}
+    }
+
+    /// Etiquetas que alguna fila lleva puestas pero no están en la lista de opciones (se crearon cuando la ficha
+    /// de una fila no las apuntaba): se añaden, para que salgan en el desplegable y tengan su color.
+    private func adoptLooseOptions(_ store: Store, db: Page, rows: [PageMeta]) -> Page? {
+        var schema = db.meta.schema ?? []
+        var changed = false
+        for row in rows { if let props = row.props, ensureOptions(&schema, props) { changed = true } }
+        guard changed else { return nil }
+        return try? store.update(db.meta.id) { $0.meta.schema = schema }
+    }
+
     func setView(_ view: DbView) { save { $0.meta.view = view } }
 
     func addRow(props: [String: PropValue]? = nil) -> String? {
@@ -173,7 +215,8 @@ final class PageDoc: ObservableObject {
     /// Guarda un valor en una fila (de esta base de datos) y crea opciones nuevas si hace falta.
     func setValue(row rowId: String, def: PropDef, value: PropValue?, schemaOwner: PageDoc? = nil) {
         guard let store else { return }
-        let dbId = schemaOwner?.id ?? id
+        // En la ficha de una fila, las opciones viven en su base de datos, no en la fila.
+        let dbId = schemaOwner?.id ?? (page?.meta.isDatabase == true ? id : (parentDb?.meta.id ?? id))
         do {
             if def.type == .title {
                 try store.update(rowId) { $0.meta.title = value?.display ?? "" }
@@ -517,6 +560,7 @@ struct RowProperties: View {
                     PropertyEditor(def: def, value: doc.page?.meta.props?[def.id], activeToggle: db.meta.view?.budget?.active == def.id) { v in
                         doc.setValue(row: doc.id, def: def, value: v, schemaOwner: nil)
                     }
+                    .optionsEditor { options, rename, removed in doc.editOptions(def: def, options: options, rename: rename, removed: removed) }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(minHeight: 30)

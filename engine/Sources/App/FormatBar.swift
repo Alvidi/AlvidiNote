@@ -13,6 +13,9 @@ final class FormatBar: NSPanel {
     /// Cuando la barra sirve a la celda de una tabla: quién la ha pedido y qué hacer con cada botón.
     private(set) weak var cellOwner: AnyObject?
     private var cellAction: ((Kind) -> Void)?
+    /// La caja de texto de la celda: si deja de tener el cursor, la barra se quita sola.
+    private weak var cellField: NSView?
+    private var watcher: NSObjectProtocol?
     private let buttons = NSStackView()
 
     private init() {
@@ -70,6 +73,8 @@ final class FormatBar: NSPanel {
         glass.wantsLayer = true
         glass.layer?.cornerRadius = 8
         glass.layer?.masksToBounds = true
+        // La forma redondeada va también como máscara del material: sin ella, la sombra de la ventana dibujaba un marco cuadrado.
+        glass.maskImage = Self.roundedMask(radius: 8)
         glass.layer?.borderWidth = 1
         glass.layer?.borderColor = NSColor.separatorColor.cgColor
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -79,6 +84,36 @@ final class FormatBar: NSPanel {
             stack.topAnchor.constraint(equalTo: glass.topAnchor), stack.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
         ])
         contentView = glass
+    }
+
+    private static func roundedMask(radius: CGFloat) -> NSImage {
+        let edge = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }
+
+    /// La barra no se queda colgada: si quien la pidió ya no tiene el cursor (se cambió de página, se cerró la celda…), se quita.
+    private func stillWanted() -> Bool {
+        if cellOwner != nil {
+            guard let field = cellField, let window = field.window else { return false }
+            return window.firstResponder === field
+        }
+        guard let owner, let window = owner.window else { return false }
+        return window.firstResponder === owner
+    }
+
+    private func watch() {
+        guard watcher == nil else { return }
+        watcher = NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.isVisible, !self.stillWanted() else { return }
+            self.hide()
+        }
     }
 
     override var canBecomeKey: Bool { false }
@@ -105,8 +140,9 @@ final class FormatBar: NSPanel {
     }
 
     /// La misma barra, reducida, para el texto seleccionado dentro de una celda de tabla.
-    func show(forCell cell: AnyObject, in host: NSWindow, at rect: NSRect, action: @escaping (Kind) -> Void) {
+    func show(forCell cell: AnyObject, field: NSView, in host: NSWindow, at rect: NSRect, action: @escaping (Kind) -> Void) {
         owner = nil
+        cellField = field
         cellOwner = cell
         cellAction = action
         limit(toCell: true)
@@ -122,6 +158,8 @@ final class FormatBar: NSPanel {
         origin.x = min(max(origin.x, area.minX), area.maxX - size.width)
         if origin.y + size.height > area.maxY - 40 { origin.y = rect.minY - size.height - 8 }
         setFrame(NSRect(origin: origin, size: size), display: true)
+        invalidateShadow()
+        watch()
         if parent !== host {
             parent?.removeChildWindow(self)
             host.addChildWindow(self, ordered: .above)

@@ -91,30 +91,80 @@ final class MarkdownTextView: NSTextView {
         (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
-    override var acceptableDragTypes: [NSPasteboard.PasteboardType] { super.acceptableDragTypes + [.fileURL] }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + [.fileURL, .tiff, .png] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+    }
+
+    /// Lo que se arrastra no siempre es un archivo: la miniatura de una captura de pantalla o una foto de otro programa
+    /// llegan como «promesa» de archivo, y una imagen de una web, como la imagen suelta.
+    private func promises(_ sender: NSDraggingInfo) -> [NSFilePromiseReceiver] {
+        (sender.draggingPasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver]) ?? []
+    }
+
+    private func carriesImage(_ sender: NSDraggingInfo) -> Bool {
+        !promises(sender).isEmpty || sender.draggingPasteboard.availableType(from: [.tiff, .png]) != nil
+    }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        isEditable && !droppedFiles(sender).isEmpty ? .copy : super.draggingEntered(sender)
+        isEditable && (!droppedFiles(sender).isEmpty || carriesImage(sender)) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        isEditable && !droppedFiles(sender).isEmpty ? .copy : super.draggingUpdated(sender)
+        isEditable && (!droppedFiles(sender).isEmpty || carriesImage(sender)) ? .copy : super.draggingUpdated(sender)
+    }
+
+    /// Guarda la imagen con los datos y la pone en el texto, en su propia línea, a la altura de `at`.
+    @discardableResult
+    private func placeImage(_ data: Data, name: String, at: Int) -> Bool {
+        guard let path = saveImage?(data, name) else { return false }
+        let ns = string as NSString
+        // Siempre entre líneas, nunca partiendo una por la mitad.
+        let spot = min(at, ns.length)
+        let line = ns.lineRange(for: NSRange(location: spot, length: 0))
+        let end = NSMaxRange(line)
+        let atLineEnd = end > line.location && ns.character(at: end - 1) == 10 ? end - 1 : end
+        let label = (name as NSString).deletingPathExtension
+        let text = "\n![\(label)](\(path))" + (atLineEnd == ns.length ? "\n" : "")
+        let range = NSRange(location: atLineEnd, length: 0)
+        guard shouldChangeText(in: range, replacementString: text) else { return false }
+        textStorage?.replaceCharacters(in: range, with: text)
+        didChangeText()
+        return true
     }
 
     /// Una imagen soltada se pone como imagen; una carpeta, un archivo o un programa, como enlace a él.
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let files = droppedFiles(sender)
-        guard isEditable, !files.isEmpty else { return super.performDragOperation(sender) }
+        let at = min(characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)), (string as NSString).length)
+        guard isEditable else { return super.performDragOperation(sender) }
+        if files.isEmpty {
+            let waiting = promises(sender)
+            if !waiting.isEmpty {
+                // El otro programa escribe el archivo en una carpeta de paso; de ahí se copia a los datos.
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("alvidinote-" + UUID().uuidString, isDirectory: true)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for promise in waiting {
+                    promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: .main) { [weak self] url, error in
+                        guard let self, error == nil, let data = try? Data(contentsOf: url), NSImage(data: data) != nil else { return }
+                        self.placeImage(data, name: url.lastPathComponent, at: at)
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
+                Journal.log("Texto: imagen arrastrada desde otro programa")
+                return true
+            }
+            if let image = NSImage(pasteboard: sender.draggingPasteboard), let tiff = image.tiffRepresentation,
+               let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+                Journal.log("Texto: imagen arrastrada (suelta, sin archivo)")
+                return placeImage(png, name: "imagen.png", at: at)
+            }
+            return super.performDragOperation(sender)
+        }
         var links: [URL] = []
         for url in files {
             let isImage = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true
-            if isImage, let data = try? Data(contentsOf: url), let path = saveImage?(data, url.lastPathComponent) {
-                let at = min(characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)), (string as NSString).length)
-                let text = "\n![\(url.deletingPathExtension().lastPathComponent)](\(path))\n"
-                if shouldChangeText(in: NSRange(location: at, length: 0), replacementString: text) {
-                    textStorage?.replaceCharacters(in: NSRange(location: at, length: 0), with: text)
-                    didChangeText()
-                }
+            if isImage, let data = try? Data(contentsOf: url) {
+                placeImage(data, name: url.lastPathComponent, at: at)
             } else {
                 links.append(url)
             }
@@ -233,6 +283,22 @@ final class MarkdownTextView: NSTextView {
     private var typing = false
 
     // MARK: Símbolos escondidos (negrita, cursiva, enlace…): el cursor los salta y borrar no los rompe
+
+    /// La línea de una imagen (sin su salto) si `location` cae en ella.
+    private func imageLine(at location: Int) -> NSRange? {
+        images.first { location >= $0.range.location && location <= NSMaxRange($0.range) }?.range
+    }
+
+    /// Quita del texto una imagen entera, con su salto de línea.
+    private func removeImage(_ line: NSRange) {
+        let ns = string as NSString
+        var range = line
+        if NSMaxRange(range) < ns.length { range.length += 1 } else if range.location > 0 { range = NSRange(location: range.location - 1, length: range.length + 1) }
+        guard shouldChangeText(in: range, replacementString: "") else { return }
+        textStorage?.replaceCharacters(in: range, with: "")
+        didChangeText()
+        setSelectedRange(NSRange(location: min(range.location, (string as NSString).length), length: 0))
+    }
 
     /// El trozo con formato al que pertenece el símbolo escondido que hay en `index` (si lo hay).
     private func markSpan(at index: Int) -> NSRange? {
@@ -357,7 +423,12 @@ final class MarkdownTextView: NSTextView {
         // Los símbolos escondidos de negrita, enlace… se saltan de una vez: cada pulsación de flecha mueve el cursor a la vista.
         if !stillSelecting, ranges.count == 1, let r = ranges.first?.rangeValue {
             if r.length == 0 {
-                ranges = [NSValue(range: NSRange(location: settle(caret: r.location, from: lastCaret), length: 0))]
+                var at = settle(caret: r.location, from: lastCaret)
+                // En la línea de una imagen el cursor solo tiene un sitio: detrás de ella. Yendo hacia atrás, pasa a la línea de arriba.
+                if let image = imageLine(at: at), at != NSMaxRange(image) {
+                    at = lastCaret == NSMaxRange(image) && at < lastCaret && image.location > 0 ? image.location - 1 : NSMaxRange(image)
+                }
+                ranges = [NSValue(range: NSRange(location: at, length: 0))]
             } else if lastSelection.length > 0 || lastSelection.location == r.location || lastSelection.location == NSMaxRange(r) {
                 // Al alargar la selección con ⇧ y las flechas, el extremo que se mueve tampoco se queda a medias.
                 var a = r.location, b = NSMaxRange(r)
@@ -381,6 +452,13 @@ final class MarkdownTextView: NSTextView {
     override func deleteForward(_ sender: Any?) {
         if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
         let sel = selectedRange()
+        // Detrás de una imagen, «suprimir» no le pega la línea de abajo (la estropearía): solo quita una línea vacía.
+        if sel.length == 0, let image = imageLine(at: sel.location), sel.location == NSMaxRange(image) {
+            let ns = string as NSString
+            guard sel.location < ns.length else { return }
+            let next = ns.lineRange(for: NSRange(location: sel.location + 1, length: 0))
+            if sel.location + 1 < ns.length, ns.substring(with: next).trimmingCharacters(in: .newlines).isEmpty == false { return }
+        }
         if sel.length > 0 {
             if touchesMarks(sel) { eraseKeepingMarks(sel, caret: sel.location); return }
         } else {
@@ -399,6 +477,17 @@ final class MarkdownTextView: NSTextView {
         // Borrar en un hueco vacío entre dos bloques lo quita, como en Notion.
         if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
         var sel = selectedRange()
+        if sel.length == 0 {
+            // Con el cursor detrás de una imagen, borrar se la lleva entera.
+            if let image = imageLine(at: sel.location), sel.location == NSMaxRange(image) { removeImage(image); return }
+            // Al principio de la línea de debajo de una imagen: si hay texto, no se pega a la imagen; el cursor sube a ella.
+            let ns = string as NSString
+            if sel.location > 0, sel.location <= ns.length, ns.character(at: sel.location - 1) == 10, imageLine(at: sel.location - 1) != nil {
+                let line = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+                let text = sel.location < ns.length ? ns.substring(with: line).trimmingCharacters(in: .newlines) : ""
+                if !text.isEmpty { setSelectedRange(NSRange(location: sel.location - 1, length: 0)); return }
+            }
+        }
         if sel.length > 0, touchesMarks(sel) { eraseKeepingMarks(sel, caret: sel.location); return }
         if sel.length == 0 {
             // Con símbolos escondidos justo delante, se borra la letra que se ve, no el símbolo.
@@ -911,7 +1000,7 @@ final class MarkdownTextView: NSTextView {
     }
 
     /// Clic en el asa: menú. Arrastrar el asa: mover la línea.
-    private func handleMouseDown(_ event: NSEvent, line: Int) {
+    private func handleMouseDown(_ event: NSEvent, line: Int, click: (() -> Void)? = nil) {
         let start = convert(event.locationInWindow, from: nil)
         var dragging = false
         var target: MarkdownTextView?
@@ -939,7 +1028,10 @@ final class MarkdownTextView: NSTextView {
         let boundary = target?.dropBoundary
         target?.dropBoundary = nil
         dropBoundary = nil
-        guard dragging else { showLineMenu(line, at: start); return }
+        guard dragging else {
+            if let click { click() } else { showLineMenu(line, at: start) }
+            return
+        }
         guard let target, let boundary, lines.indices.contains(line) else {
             Journal.log("Texto: arrastra la línea \(line + 1) y la suelta sin destino válido")
             return
@@ -1142,8 +1234,14 @@ final class MarkdownTextView: NSTextView {
             gutterClick(event, at: p, line: line)
             return
         }
-        for (r, url) in imageRects() where r.contains(p) {
-            if event.clickCount >= 1 { NSWorkspace.shared.open(url) }
+        for (index, item) in imageRects().enumerated() where item.rect.contains(p) {
+            let url = item.url
+            // Una imagen se coge y se arrastra a otro sitio de la página, igual que una línea por su asa. Un clic sin mover la abre.
+            if isEditable, index < images.count {
+                handleMouseDown(event, line: lineIndex(at: images[index].range.location), click: { NSWorkspace.shared.open(url) })
+            } else {
+                NSWorkspace.shared.open(url)
+            }
             return
         }
         if let lm = layoutManager, let tc = textContainer {
@@ -1357,6 +1455,12 @@ final class MarkdownTextView: NSTextView {
     // MARK: Menú «/»
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        // Escribir detrás de una imagen empieza una línea nueva debajo: la imagen no se mezcla con texto.
+        var string = string
+        if let typed = string as? String, !typed.hasPrefix("\n"), selectedRange().length == 0,
+           let image = imageLine(at: selectedRange().location), selectedRange().location == NSMaxRange(image) {
+            string = "\n" + typed
+        }
         // Escribir encima de una selección que pilla símbolos escondidos: primero se borra sin romper el formato.
         let chosen = selectedRange()
         if chosen.length > 0, replacementRange.location == NSNotFound || replacementRange == chosen, touchesMarks(chosen) {

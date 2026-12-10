@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Vista de la página por bloques
 
@@ -660,8 +661,22 @@ struct PageBlocks: View {
     }
 
     /// Soltadas sobre un bloque: dentro del cubo si es un cubo; si no, debajo del bloque más cercano.
+    /// Lo soltado desde el Finder fuera del texto: las imágenes se ponen como imágenes; lo demás, como enlaces.
+    private func dropped(_ urls: [URL]) -> [Segment] {
+        var pictures: [String] = [], rest: [URL] = []
+        for url in urls {
+            let isImage = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true
+            if isImage, let data = try? Data(contentsOf: url), let path = try? model.store?.saveAttachment(data: data, name: url.lastPathComponent) {
+                pictures.append("![\(url.deletingPathExtension().lastPathComponent)](\(path))")
+            } else {
+                rest.append(url)
+            }
+        }
+        return (pictures.isEmpty ? [] : [.text(id: UUID(), pictures.joined(separator: "\n"))]) + links(for: rest)
+    }
+
     private func linkFiles(_ urls: [URL], at point: CGPoint) {
-        let made = links(for: urls)
+        let made = dropped(urls)
         var list = segments
         let hits = frames.filter { $0.value.contains(point) }
         if let box = hits.first(where: { Self.find($0.key, in: segments)?.isBox == true }) {

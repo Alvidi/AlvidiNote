@@ -10,7 +10,15 @@ struct PropertyEditor: View {
     /// En tablas de gastos, la casilla «Activo» se ve como un botón Activo / Inactivo.
     var activeToggle = false
     let onChange: (PropValue?) -> Void
+    /// Para cambiar las etiquetas mismas (color, nombre, quitar una): opciones nuevas, renombrada (de, a) y quitada.
+    var onOptions: (([SelectOption], (String, String)?, String?) -> Void)? = nil
     @State private var showOptions = false
+
+    func optionsEditor(_ edit: @escaping ([SelectOption], (String, String)?, String?) -> Void) -> PropertyEditor {
+        var copy = self
+        copy.onOptions = edit
+        return copy
+    }
 
     var body: some View {
         switch def.type {
@@ -51,7 +59,7 @@ struct PropertyEditor: View {
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showOptions, arrowEdge: .bottom) {
-                OptionPicker(def: def, selected: value?.strings ?? []) { names in
+                OptionPicker(def: def, selected: value?.strings ?? [], onOptions: onOptions) { names in
                     if def.type == .select {
                         onChange(names.last.map { .text($0) })
                         showOptions = false
@@ -191,40 +199,79 @@ struct DateCell: View {
 struct OptionPicker: View {
     let def: PropDef
     @State var selected: [String]
+    /// Si viene, cada etiqueta lleva su menú para cambiarle el color o el nombre, o quitarla.
+    var onOptions: (([SelectOption], (String, String)?, String?) -> Void)? = nil
     let onChange: ([String]) -> Void
     @State private var query = ""
+    @State private var all: [SelectOption]
+    @State private var renaming: String?
+    @State private var newName = ""
+    @FocusState private var nameFocused: Bool
 
-    init(def: PropDef, selected: [String], onChange: @escaping ([String]) -> Void) {
+    init(def: PropDef, selected: [String], onOptions: (([SelectOption], (String, String)?, String?) -> Void)? = nil, onChange: @escaping ([String]) -> Void) {
         self.def = def
         self._selected = State(initialValue: selected)
+        self._all = State(initialValue: def.options ?? [])
+        self.onOptions = onOptions
         self.onChange = onChange
     }
 
     var body: some View {
-        let options = (def.options ?? []).filter { query.isEmpty || norm($0.name).contains(norm(query)) }
-        let exact = (def.options ?? []).contains { norm($0.name) == norm(query.trimmingCharacters(in: .whitespaces)) }
+        let options = all.filter { query.isEmpty || norm($0.name).contains(norm(query)) }
+        let exact = all.contains { norm($0.name) == norm(query.trimmingCharacters(in: .whitespaces)) }
         VStack(alignment: .leading, spacing: 4) {
             TextField("Busca o crea una opción", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
                     let q = query.trimmingCharacters(in: .whitespaces)
                     guard !q.isEmpty else { return }
-                    toggle((def.options ?? []).first { norm($0.name) == norm(q) }?.name ?? q)
+                    toggle(all.first { norm($0.name) == norm(q) }?.name ?? q)
                     query = ""
                 }
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(options, id: \.name) { o in
-                        Button { toggle(o.name) } label: {
-                            HStack {
-                                OptionChip(name: o.name, color: o.color)
-                                Spacer()
-                                if selected.contains(o.name) { Image(systemName: "checkmark").foregroundStyle(Theme.green) }
+                        if renaming == o.name {
+                            TextField("Nombre", text: $newName)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($nameFocused)
+                                .onSubmit { commitName(o) }
+                                .onExitCommand { renaming = nil }
+                                .onAppear { nameFocused = true }
+                        } else {
+                            HStack(spacing: 2) {
+                                Button { toggle(o.name) } label: {
+                                    HStack {
+                                        OptionChip(name: o.name, color: o.color)
+                                        Spacer()
+                                        if selected.contains(o.name) { Image(systemName: "checkmark").foregroundStyle(Theme.green) }
+                                    }
+                                    .padding(.vertical, 3).padding(.horizontal, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if onOptions != nil {
+                                    Menu {
+                                        Section("Color") {
+                                            ForEach(PageTint.names, id: \.0) { name, label in
+                                                Button { recolor(o, name) } label: {
+                                                    if o.color == name { Label(label, systemImage: "checkmark") } else { Text(label) }
+                                                }
+                                            }
+                                        }
+                                        Divider()
+                                        Button("Cambiar el nombre") { newName = o.name; renaming = o.name }
+                                        Button("Quitar esta etiqueta", role: .destructive) { remove(o) }
+                                    } label: {
+                                        Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 22, height: 20).contentShape(Rectangle())
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
+                                    .fixedSize()
+                                    .help("Color, nombre o quitar")
+                                }
                             }
-                            .padding(.vertical, 3).padding(.horizontal, 4)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
                     if !query.trimmingCharacters(in: .whitespaces).isEmpty && !exact {
                         Button { toggle(query.trimmingCharacters(in: .whitespaces)); query = "" } label: {
@@ -241,18 +288,45 @@ struct OptionPicker: View {
             .frame(maxHeight: 260)
         }
         .padding(10)
-        .frame(width: 240)
+        .frame(width: 250)
     }
 
     private func toggle(_ name: String) {
+        if !all.contains(where: { $0.name == name }) { all.append(SelectOption(name: name, color: nextColor(all.map(\.color)))) }
         if def.type == .select { selected = [name] }
         else if let i = selected.firstIndex(of: name) { selected.remove(at: i) }
         else { selected.append(name) }
         onChange(selected)
     }
+
+    private func recolor(_ option: SelectOption, _ color: String) {
+        all = all.map { $0.name == option.name ? SelectOption(name: $0.name, color: color) : $0 }
+        onOptions?(all, nil, nil)
+    }
+
+    private func commitName(_ option: SelectOption) {
+        let fresh = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        renaming = nil
+        guard !fresh.isEmpty, fresh != option.name, !all.contains(where: { $0.name == fresh }) else { return }
+        all = all.map { $0.name == option.name ? SelectOption(name: fresh, color: $0.color) : $0 }
+        selected = selected.map { $0 == option.name ? fresh : $0 }
+        onOptions?(all, (option.name, fresh), nil)
+    }
+
+    /// Quita la etiqueta de la lista y de las filas que la llevaban (las filas no se pierden).
+    private func remove(_ option: SelectOption) {
+        all.removeAll { $0.name == option.name }
+        selected.removeAll { $0 == option.name }
+        onOptions?(all, nil, option.name)
+    }
 }
 
 // MARK: - Base de datos
+
+/// Recuerda qué tarjetas del tablero llevan contenido, para no leerlas del disco en cada redibujado.
+final class CardMarkCache {
+    var items: [String: (stamp: String, mark: String?)] = [:]
+}
 
 struct DatabaseView: View {
     @ObservedObject var doc: PageDoc
@@ -267,6 +341,7 @@ struct DatabaseView: View {
     @State private var renaming: PropDef?
     /// Tablero: el nombre de la columna que se está creando (nil = no se está creando ninguna).
     @State private var newColumn: String?
+    @State private var markCache = CardMarkCache()
 
     /// Las «Tareas» son siempre un tablero: no enseñan la opción de verlas como tabla.
     private var isTasks: Bool { schema.contains { $0.id == "tarea" && $0.type == .title } }
@@ -652,12 +727,28 @@ struct DatabaseView: View {
         return selects.first { $0.id == view.groupBy } ?? selects.first
     }
 
+    /// Qué tarjetas llevan algo escrito dentro, y si hay imágenes: en el tablero solo se ve el nombre.
+    private func cardMarks(_ rows: [PageMeta]) -> [String: String] {
+        guard let store = doc.store else { return [:] }
+        var out: [String: String] = [:]
+        for row in rows {
+            // Cada tarjeta se lee del disco una sola vez, y otra solo si ha cambiado: el tablero se redibuja mucho.
+            if let seen = markCache.items[row.id], seen.stamp == row.updated { out[row.id] = seen.mark; continue }
+            let text = (try? store.get(row.id))?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let mark: String? = text.isEmpty ? nil : (text.contains("![") ? "photo" : "text.alignleft")
+            markCache.items[row.id] = (row.updated, mark)
+            out[row.id] = mark
+        }
+        return out
+    }
+
     @ViewBuilder
     private var board: some View {
         if let g = groupDef {
             let columns: [BoardCol] = (g.options ?? []).map { BoardCol(key: $0.name, color: $0.color) } + [BoardCol(key: "", color: "gray")]
             // Las tarjetas se reparten por columnas de una pasada, en vez de filtrar toda la lista por cada columna.
             let grouped = Dictionary(grouping: visibleRows) { $0.props?[g.id]?.display ?? "" }
+            let marks = cardMarks(visibleRows)
             HScroll {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(columns, id: \.key) { col in
@@ -675,7 +766,7 @@ struct DatabaseView: View {
                                         onRenameColumn: col.key.isEmpty ? nil : { name, color in renameColumn(col.key, to: name, color: color, in: g) },
                                         onMoveColumn: col.key.isEmpty ? nil : { step in moveColumn(col.key, by: step, in: g) },
                                         onDropColumn: col.key.isEmpty ? nil : { moved in moveColumn(moved, onto: col.key, in: g) },
-                                        columnKey: col.key)
+                                        columnKey: col.key, marks: marks)
                         }
                     }
                     addColumn(to: g)
@@ -806,6 +897,7 @@ struct DbTableRow: View {
                         PropertyEditor(def: def, value: row.props?[def.id], compact: true, activeToggle: budget?.active == def.id) { v in
                             doc.setValue(row: row.id, def: def, value: v)
                         }
+                        .optionsEditor { options, rename, removed in doc.editOptions(def: def, options: options, rename: rename, removed: removed) }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -982,6 +1074,8 @@ struct BoardColumn: View {
     /// Otra columna soltada encima de esta: ocupa su sitio.
     var onDropColumn: ((String) -> Void)? = nil
     var columnKey = ""
+    /// Tarjetas que llevan algo escrito dentro (id → símbolo): se avisa con un simbolito.
+    var marks: [String: String] = [:]
     /// Lo que viaja al arrastrar una columna, para distinguirla de una tarjeta.
     static let columnPrefix = "columna:"
     @State private var targeted = false
@@ -1109,7 +1203,14 @@ struct BoardColumn: View {
 
     private func card(_ row: PageMeta) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text((row.emoji.map { $0 + " " } ?? "") + row.displayTitle).fontWeight(.medium)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text((row.emoji.map { $0 + " " } ?? "") + row.displayTitle).fontWeight(.medium)
+                Spacer(minLength: 0)
+                if let mark = marks[row.id] {
+                    Image(systemName: mark).font(.caption).foregroundStyle(.tertiary)
+                        .help(mark == "photo" ? "Lleva imágenes dentro" : "Lleva texto dentro")
+                }
+            }
             ForEach(schema.filter { $0.type != .title && $0.id != group.id }.prefix(3)) { p in
                 if let v = row.props?[p.id], !v.display.isEmpty {
                     if p.type == .select || p.type == .multiSelect {

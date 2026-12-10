@@ -194,7 +194,8 @@ enum MarkdownStyler {
                         size = CGSize(width: h < w * img.size.height / img.size.width ? h * img.size.width / img.size.height : w, height: h)
                     }
                     result.images.append((abs(local), url, size))
-                    hide(local)
+                    // De una imagen se ve la imagen, nunca su línea de texto, ni con el cursor encima.
+                    storage.addAttribute(.mdHide, value: true, range: abs(local))
                     para.paragraphSpacing = size.height + 16
                 }
             } else if line.hasPrefix("|") {

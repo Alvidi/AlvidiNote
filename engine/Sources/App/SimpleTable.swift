@@ -779,7 +779,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
             if FormatBar.shared.cellOwner === self { FormatBar.shared.hide() }
             return
         }
-        FormatBar.shared.show(forCell: self, in: window, at: text.firstRect(forCharacterRange: text.selectedRange(), actualRange: nil)) { [weak self] kind in
+        FormatBar.shared.show(forCell: self, field: text, in: window, at: text.firstRect(forCharacterRange: text.selectedRange(), actualRange: nil)) { [weak self] kind in
             switch kind {
             case .bold: self?.toggleMark(.cellBold, trait: .boldFontMask)
             case .italic: self?.toggleMark(.cellItalic, trait: .italicFontMask)
