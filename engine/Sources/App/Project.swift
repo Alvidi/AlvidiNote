@@ -218,7 +218,7 @@ struct AccessTile: View {
         // lo mueve, sin que una cosa dispare la otra.
         VStack(spacing: 8) {
             LinkIcon(link: link, size: 48)
-            Text(item.name).font(.callout.weight(.medium)).lineLimit(1)
+            Text(item.name).font(.callout.weight(.medium)).lineLimit(3).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Text(subtitle).font(.caption).foregroundStyle(missing ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary)).lineLimit(1).truncationMode(.head)
         }
         .opacity(missing ? 0.6 : 1)

@@ -126,6 +126,7 @@ Está pensado para que a un agente le resulte fácil, también a los modelos peq
 | `notes_list` / `notes_add` / `notes_update` / `notes_delete` | Notas rápidas |
 | `links_list` / `links_add` / `links_remove` | Enlaces web y locales |
 | `press_sources` / `press_news` / `press_add` / `press_remove` | Prensa: periódicos y titulares |
+| `invest_list` / `invest_search` / `invest_add` / `invest_remove` | Inversiones: qué sigues y en qué carteras (nunca cantidades de dinero) |
 | `about` | Qué es cada sección y qué herramienta usar |
 
 El calendario, las notas rápidas, los enlaces y la prensa los atiende la app abierta; si está cerrada, se abre sola por detrás y se vuelve a cerrar al terminar.

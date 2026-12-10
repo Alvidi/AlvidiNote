@@ -53,7 +53,7 @@ struct AlvidiNoteApp: App {
                     // Las copias de seguridad, los asistentes y el mantenimiento de los programas aparte los lleva solo el principal.
                     guard Solo.current == nil else { return }
                     BackupCenter.shared.start(root: root)
-                    AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, model: model)
+                    AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, markets: markets, model: model)
                     SoloApps.shared.refreshIfStale()
                 }
         }

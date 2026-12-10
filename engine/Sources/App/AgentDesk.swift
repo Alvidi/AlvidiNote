@@ -14,6 +14,7 @@ final class AgentDesk {
     private weak var stickies: StickyStore?
     private weak var links: LinkStore?
     private weak var news: NewsStore?
+    private weak var markets: MarketStore?
     private weak var model: AppModel?
     /// La app la ha abierto un agente porque estaba cerrada: cuando termine, se vuelve a cerrar.
     /// Si el usuario se pone a usarla mientras tanto, se queda abierta.
@@ -35,8 +36,9 @@ final class AgentDesk {
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
     }
 
-    func start(root: URL?, calendar: CalendarStore, stickies: StickyStore, links: LinkStore, news: NewsStore, model: AppModel) {
+    func start(root: URL?, calendar: CalendarStore, stickies: StickyStore, links: LinkStore, news: NewsStore, markets: MarketStore, model: AppModel) {
         self.news = news
+        self.markets = markets
         self.model = model
         self.calendar = calendar
         self.stickies = stickies
@@ -98,7 +100,7 @@ final class AgentDesk {
             try? fm.removeItem(at: file)
             let args = request["args"] as? [String: Any] ?? [:]
             // Lo que necesita internet (buscar los titulares de una web, bajar una imagen) contesta cuando acaba.
-            if op == "news_add" || (op == "attach" && ((args["path"] as? String) ?? "").hasPrefix("http")) {
+            if op == "news_add" || op == "invest_search" || op == "invest_add" || (op == "attach" && ((args["path"] as? String) ?? "").hasPrefix("http")) {
                 closeWork?.cancel()
                 Task { @MainActor in
                     do { self.reply(id, ok: true, try await self.handleSlow(op, args)) }
@@ -123,7 +125,39 @@ final class AgentDesk {
         return try store.saveAttachment(data: data, name: name)
     }
 
+    /// Inversiones: buscar un producto y apuntarlo en Seguimiento o en una cartera. Nunca cantidades de dinero:
+    /// eso lo pone el usuario en la app y no se enseña a los asistentes.
+    private func handleInvest(_ op: String, _ a: [String: Any]) async throws -> String {
+        guard let markets else { throw StoreError("Inversiones no está disponible.") }
+        let query = ((a["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { throw StoreError("Falta el parámetro «query».") }
+        let hits = await MarketAPI.search(query)
+        guard !hits.isEmpty else {
+            throw StoreError("No encuentro nada llamado «\(query)». Prueba con el nombre completo de la empresa, su símbolo de bolsa (NVDA, SAN.MC) o su ISIN.")
+        }
+        func line(_ hit: SearchHit) -> String { "- \(hit.symbol) — \(hit.name) · \(hit.kind)" + (hit.exchange.isEmpty ? "" : " · " + hit.exchange) }
+        if op == "invest_search" { return hits.map(line).joined(separator: "\n") }
+
+        // Si ha dado el símbolo exacto, manda ese; si no, el primer resultado, y se dice cuál ha sido.
+        let hit = hits.first { $0.symbol.caseInsensitiveCompare(query) == .orderedSame } ?? hits[0]
+        let others = hits.filter { $0.symbol != hit.symbol }.prefix(4)
+        let tail = others.isEmpty ? "" : "\nSi no era ese, quítalo con invest_remove y añádelo con su símbolo exacto. Otros resultados:\n" + others.map(line).joined(separator: "\n")
+        let wanted = ((a["portfolio"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if wanted.isEmpty {
+            if markets.data.watch.contains(where: { $0.symbol == hit.symbol }) { return "«\(hit.name)» (\(hit.symbol)) ya estaba en Seguimiento." }
+            markets.addWatch(hit)
+            return "Añadido a Seguimiento: \(hit.name) (\(hit.symbol), \(hit.kind))." + tail
+        }
+        func same(_ p: Portfolio) -> Bool { p.name.compare(wanted, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        if !markets.data.portfolios.contains(where: same) { markets.addPortfolio(named: wanted) }
+        guard let portfolio = markets.data.portfolios.first(where: same) else { throw StoreError("No se ha podido crear la cartera «\(wanted)».") }
+        if portfolio.holdings.contains(where: { $0.symbol == hit.symbol }) { return "«\(hit.name)» (\(hit.symbol)) ya estaba en la cartera «\(portfolio.name)»." }
+        markets.addHolding(hit, to: portfolio.id)
+        return "Añadido a la cartera «\(portfolio.name)»: \(hit.name) (\(hit.symbol), \(hit.kind)). Cuántas participaciones tiene y cuánto pagó lo apunta el usuario en la app." + tail
+    }
+
     private func handleSlow(_ op: String, _ a: [String: Any]) async throws -> String {
+        if op == "invest_search" || op == "invest_add" { return try await handleInvest(op, a) }
         if op == "news_add" {
             guard let news, let url = a["url"] as? String, !url.isEmpty else { throw StoreError("Falta el parámetro «url».") }
             if let problem = await news.add(address: url) { throw StoreError(problem) }
@@ -192,6 +226,42 @@ final class AgentDesk {
                 throw StoreError("No hay ninguna nota con ese id. Usa `notes_list` para verlas.")
             }
             return "Nota actualizada."
+
+        case "invest_list":
+            guard let markets else { throw StoreError("Inversiones no está disponible.") }
+            func line(_ holding: Holding) -> String {
+                var text = "- \(holding.name) (\(holding.symbol))"
+                if let quote = markets.quote(holding.symbol) { text += " · " + Money.price(quote.price, quote.currency) }
+                return text
+            }
+            var out: [String] = []
+            out.append(markets.data.watch.isEmpty ? "Seguimiento: vacío." : "Seguimiento:")
+            out += markets.data.watch.map(line)
+            for portfolio in markets.data.portfolios {
+                out.append(portfolio.holdings.isEmpty ? "Cartera «\(portfolio.name)»: vacía." : "Cartera «\(portfolio.name)»:")
+                out += portfolio.holdings.map(line)
+            }
+            out.append("(Las cantidades —participaciones y dinero invertido— son privadas del usuario y no se enseñan aquí.)")
+            return out.joined(separator: "\n")
+
+        case "invest_remove":
+            guard let markets, let what = str("symbol") else { throw StoreError("Falta el parámetro «symbol».") }
+            func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
+            func pick(_ list: [Holding]) -> Holding? {
+                list.first { fold($0.symbol) == fold(what) } ?? list.first { fold($0.name) == fold(what) } ?? list.first { fold($0.name).contains(fold(what)) }
+            }
+            let wanted = (str("portfolio") ?? "").trimmingCharacters(in: .whitespaces)
+            if wanted.isEmpty {
+                guard let found = pick(markets.data.watch) else { throw StoreError("No hay nada llamado «\(what)» en Seguimiento (ver invest_list).") }
+                markets.removeWatch(found.id)
+                return "Quitado de Seguimiento: \(found.name) (\(found.symbol))."
+            }
+            guard let portfolio = markets.data.portfolios.first(where: { fold($0.name) == fold(wanted) }) else {
+                throw StoreError("No hay ninguna cartera llamada «\(wanted)» (ver invest_list).")
+            }
+            guard let found = pick(portfolio.holdings) else { throw StoreError("No hay nada llamado «\(what)» en la cartera «\(portfolio.name)».") }
+            markets.removeHolding(found.id, from: portfolio.id)
+            return "Quitado de la cartera «\(portfolio.name)»: \(found.name) (\(found.symbol))."
 
         case "news_sources":
             let sources = news?.sources ?? []

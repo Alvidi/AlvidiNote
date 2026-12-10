@@ -357,7 +357,8 @@ private struct LinkTile: View {
         // No es un botón a propósito: un botón se queda el ratón y no dejaría arrastrar para reordenar.
         VStack(spacing: 8) {
             LinkIcon(link: link, size: 56)
-            Text(link.title).font(.callout.weight(.medium)).lineLimit(1)
+            // El nombre entero, en las líneas que haga falta: nada de puntos suspensivos.
+            Text(link.title).font(.callout.weight(.medium)).lineLimit(3).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             Text(subtitle).font(.caption).foregroundStyle(missing ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.secondary)).lineLimit(1).truncationMode(.head)
         }
         .opacity(missing ? 0.6 : 1)
@@ -428,7 +429,7 @@ struct HomeLinks: View {
             ForEach(items) { link in
                 VStack(spacing: 6) {
                     LinkIcon(link: link, size: 42)
-                    Text(link.title).font(.caption).lineLimit(1)
+                    Text(link.title).font(.caption).lineLimit(3).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)

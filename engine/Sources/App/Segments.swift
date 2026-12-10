@@ -52,6 +52,11 @@ enum Segments {
 
     static let widgetMarker = try! NSRegularExpression(pattern: #"^<!-- widget:([a-z-]+) -->\s*$"#)
     static let linkMarker = try! NSRegularExpression(pattern: #"^<!-- enlace: (.*?) \| (.+) -->\s*$"#)
+    /// El nombre de verdad de algo del Mac: el de su carpeta o archivo (a los programas se les quita el «.app»).
+    static func realName(ofLocal path: String) -> String {
+        let last = (path as NSString).lastPathComponent
+        return last.hasSuffix(".app") ? String(last.dropLast(4)) : last
+    }
     static func linkLine(_ name: String, _ target: String) -> String {
         let clean = name.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "-->", with: "").replacingOccurrences(of: "\n", with: " ")
         return "<!-- enlace: \(clean) | \(target) -->"
@@ -221,7 +226,10 @@ enum Segments {
             }
             if !inFence, let m = linkMarker.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
                 flushText()
-                out.append(.link(id: UUID(), name: ns.substring(with: m.range(at: 1)), target: ns.substring(with: m.range(at: 2))))
+                let target = ns.substring(with: m.range(at: 2))
+                // Una carpeta, archivo o programa del Mac se llama siempre como se llama de verdad: no admite apodos.
+                let name = target.hasPrefix("/") ? Self.realName(ofLocal: target) : ns.substring(with: m.range(at: 1))
+                out.append(.link(id: UUID(), name: name, target: target))
                 continue
             }
             if !inFence, let m = widgetMarker.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {

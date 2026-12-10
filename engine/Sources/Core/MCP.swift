@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.11.0"
+    static let version = "0.12.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -12,6 +12,7 @@ enum MCPServer {
     - NOTAS RÁPIDAS (sticky notes, pósits, «apunta esto»): `notes_add`. Para verlas: `notes_list`. Para cambiar una: `notes_update`.
     - ENLACES (webs guardadas y carpetas del Mac): `links_list`, `links_add`, `links_remove`.
     - PRENSA (los periódicos que lee el usuario): `press_sources` para ver cuáles tiene, `press_add` y `press_remove` para ponerle o quitarle uno, `press_group` para ordenarlos en grupos (Videojuegos, Humor…; el usuario lee por grupo), `press_news` para leer los titulares.
+    - INVERSIONES (las empresas, fondos y criptomonedas que sigue el usuario): `invest_list` para ver qué tiene en Seguimiento y en sus carteras, `invest_search` para encontrar el símbolo de un producto, `invest_add` para apuntarlo (en Seguimiento, o en una cartera con `portfolio`) y `invest_remove` para quitarlo. Solo se apunta QUÉ sigue: las cantidades de dinero y de participaciones las pone él en la app y no se pueden ver ni cambiar desde aquí. No des consejos de inversión.
     - IMÁGENES en una página: `add_image` (la copia a los datos del usuario; no pegues direcciones de internet en el texto, que caducan).
     - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos.
     - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
@@ -22,7 +23,7 @@ enum MCPServer {
     - MAQUETAR una página (lo que el usuario hace con «/»). Cada bloque es una línea propia, con una línea en blanco antes y después:
       · Cubo (una caja con título que agrupa bloques): `<!-- cubo: Título -->`, dentro las líneas de sus bloques y, para cerrar, `<!-- /cubo -->`. Dentro solo van bloques (subpáginas, bases de datos, enlaces), no texto.
       · Fila (hasta tres bloques uno al lado de otro): `<!-- fila -->`, los bloques, `<!-- /fila -->`.
-      · Enlace a una web o a una carpeta, archivo o programa del Mac: `<!-- enlace: Nombre | https://… -->` o `<!-- enlace: Nombre | /ruta/en/el/Mac -->` (más cómodo con `project_access`).
+      · Enlace a una web o a una carpeta, archivo o programa del Mac: `<!-- enlace: Nombre | https://… -->` o `<!-- enlace: Nombre | /ruta/en/el/Mac -->` (más cómodo con `project_access`). A las carpetas, archivos y programas del Mac NO se les pone nombre: se ven siempre con su nombre real, y el que escribas se ignora.
       · «Editado hace poco» (lo pendiente y lo último tocado dentro de la página): `<!-- widget:recientes -->`.
       · Una subpágina o una base de datos ya creadas: `<!-- pagina:ID -->` y `<!-- base:ID -->` (con color de fondo: `<!-- pagina:ID blue -->`).
     - Si `about` nombra una herramienta que no te aparece, es que tu programa arrancó antes de que AlvidiNote se actualizara: dile al usuario que lo cierre del todo en el Mac (⌘Q) y lo vuelva a abrir. No intentes suplirla de otra forma.
@@ -233,6 +234,19 @@ struct Tools {
                  ["url": s("dirección de la web, por ejemplo marca.com"), "group": s("opcional: el grupo en el que meterlo (se crea si no existe)")], required: ["url"]),
             tool("press_remove", "Prensa: quitar periódico", "Sección Prensa. Quita un periódico por su nombre (ver press_sources).",
                  ["name": s("nombre del periódico")], required: ["name"]),
+
+            tool("invest_list", "Inversiones: ver",
+                 "Sección Inversiones. Lo que el usuario tiene en Seguimiento y en cada cartera, con su símbolo y su precio. No incluye cantidades de dinero.",
+                 [:], readOnly: true),
+            tool("invest_search", "Inversiones: buscar producto",
+                 "Sección Inversiones. Busca una empresa, fondo, ETF o criptomoneda por nombre, símbolo o ISIN y devuelve los símbolos posibles. Úsalo antes de `invest_add` cuando haya dudas (la misma empresa cotiza en varias bolsas).",
+                 ["query": s("nombre, símbolo o ISIN: Nvidia, SAN.MC, ES0113900J37…")], required: ["query"], readOnly: true),
+            tool("invest_add", "Inversiones: añadir",
+                 "Sección Inversiones. Apunta un producto en Seguimiento (o en una cartera, si se da `portfolio`; la cartera se crea si no existe). Con el símbolo exacto se añade ese; con un nombre, el primer resultado, y la respuesta dice cuál ha sido. Para varios productos, una llamada por cada uno.",
+                 ["query": s("símbolo exacto (mejor) o nombre: NVDA, SAN.MC, Nintendo…"), "portfolio": s("opcional: nombre de la cartera; vacío = Seguimiento")], required: ["query"]),
+            tool("invest_remove", "Inversiones: quitar",
+                 "Sección Inversiones. Quita un producto de Seguimiento, o de una cartera si se da `portfolio`. No borra carteras ni apuntes de dinero.",
+                 ["symbol": s("símbolo o nombre del producto (ver invest_list)"), "portfolio": s("opcional: nombre de la cartera; vacío = Seguimiento")], required: ["symbol"]),
 
             tool("add_image", "Páginas: añadir imagen",
                  "Añade una imagen al final de una página. La imagen se copia a los datos del usuario en su Mac, así que no depende de enlaces que caducan. `path` es la ruta completa de un archivo de este Mac o una dirección https.",
@@ -532,9 +546,12 @@ struct Tools {
                     }
                 }
                 var name = (a["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-                if name.isEmpty {
-                    name = web ? (URL(string: target)?.host ?? target).replacingOccurrences(of: "www.", with: "")
-                               : ((target as NSString).lastPathComponent as NSString).deletingPathExtension
+                if !web {
+                    // Lo del Mac se llama como se llama de verdad: el usuario no quiere apodos en sus carpetas y archivos.
+                    let last = (target as NSString).lastPathComponent
+                    name = last.hasSuffix(".app") ? String(last.dropLast(4)) : last
+                } else if name.isEmpty {
+                    name = (URL(string: target)?.host ?? target).replacingOccurrences(of: "www.", with: "")
                 }
                 name = name.replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "-->", with: "")
                 let line = "<!-- enlace: \(name) | \(target) -->"
@@ -714,6 +731,18 @@ struct Tools {
             return try AgentBridge.ask(root: store.root, op: "news_remove", args: ["name": try need("name")], queueable: false)
         case "links_remove":
             return try AgentBridge.ask(root: store.root, op: "link_remove", args: ["url": try need("url")], queueable: false)
+        case "invest_list":
+            return try AgentBridge.ask(root: store.root, op: "invest_list", args: [:], queueable: false)
+        case "invest_search":
+            return try AgentBridge.ask(root: store.root, op: "invest_search", args: ["query": try need("query")], queueable: false)
+        case "invest_add":
+            var args: [String: Any] = ["query": try need("query")]
+            if let portfolio = str("portfolio") { args["portfolio"] = portfolio }
+            return try AgentBridge.ask(root: store.root, op: "invest_add", args: args, queueable: false)
+        case "invest_remove":
+            var args: [String: Any] = ["symbol": try need("symbol")]
+            if let portfolio = str("portfolio") { args["portfolio"] = portfolio }
+            return try AgentBridge.ask(root: store.root, op: "invest_remove", args: args, queueable: false)
         case "add_image":
             let id = try page("id")
             try checkUnlocked(id)
