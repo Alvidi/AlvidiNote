@@ -36,6 +36,7 @@ struct NewsScreen: View {
     var body: some View {
         let names = group.isEmpty ? Set<String>() : store.names(inGroup: group)
         let shown = names.isEmpty ? store.items : store.items.filter { names.contains($0.source) }
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -64,13 +65,21 @@ struct NewsScreen: View {
                 if !store.sources.isEmpty { chips }
                 // A todo lo ancho, en las columnas que quepan. Perezosa: solo se montan las noticias a la vista.
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 320, maximum: 560), spacing: 18, alignment: .top)], alignment: .leading, spacing: 18) {
-                    ForEach(shown) { item in NewsCard(item: item) }
+                    ForEach(shown) { item in NewsCard(item: item).id(item.id) }
                 }
                 // Al abrir o cerrar el panel de lectura cambia el ancho: la rejilla se recoloca desde cero.
                 .id(store.reading == nil)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 48).padding(.bottom, 40)
+        }
+        // Al abrir o cerrar el panel la rejilla cambia de ancho y se recoloca: la lista vuelve a la noticia
+        // que se ha abierto (o a la que se estaba leyendo), para no perder por dónde se iba.
+        .onChange(of: store.reading?.id) { old, new in
+            guard (old == nil) != (new == nil), let target = new ?? old else { return }
+            DispatchQueue.main.async { proxy.scrollTo(target, anchor: .center) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { proxy.scrollTo(target, anchor: .center) }
+        }
         }
         .pullToRefresh("prensa") { await store.refresh() }
         .navigationTitle("Prensa")
