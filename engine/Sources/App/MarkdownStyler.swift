@@ -78,6 +78,9 @@ enum MarkdownStyler {
             let line = ns.substring(with: content)
             let local = NSRange(location: 0, length: (line as NSString).length)
             func abs(_ r: NSRange) -> NSRange { NSRange(location: content.location + r.location, length: r.length) }
+            // Símbolos del principio de la línea que se encogen al final, cuando ya nada más les cambia la letra.
+            var shrunk: [NSRange] = []
+            var pictured = false
             // La línea con el cursor enseña su Markdown; las demás lo esconden.
             let raw = activeLine.map { NSIntersectionRange($0, lineRange).length > 0 || $0.location == lineRange.location } ?? false
             // Los símbolos de bloque (#, -, >) no se enseñan nunca: el título es un título, como en Notion.
@@ -93,7 +96,10 @@ enum MarkdownStyler {
             // como en Notion. Cada símbolo lleva apuntado a qué trozo pertenece, para que el editor sepa saltárselo y borrarlo con él.
             func hideIn(_ r: NSRange, _ span: NSRange) {
                 guard r.length > 0 else { return }
-                storage.addAttributes([.mdHide: true, .mdSpan: NSValue(range: abs(span))], range: abs(r))
+                storage.addAttribute(.mdSpan, value: NSValue(range: abs(span)), range: abs(r))
+                // Justo al principio de la línea los símbolos se encogen en vez de anularse: anulados, la línea dejaba de
+                // contar como inicio de párrafo y se comía el hueco de la línea de arriba (una imagen quedaba debajo del texto).
+                if r.location == 0 { shrunk.append(abs(r)) } else { storage.addAttribute(.mdHide, value: true, range: abs(r)) }
             }
 
             // Bloques de código ```
@@ -200,12 +206,15 @@ enum MarkdownStyler {
                     storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear], range: abs(local))
                     para.minimumLineHeight = 6
                     para.maximumLineHeight = 6
+                    pictured = true
                     para.paragraphSpacing = size.height + 16
                 }
             } else if line.hasPrefix("|") {
                 storage.addAttribute(.font, value: mono, range: lineRange)
             }
             storage.addAttribute(.paragraphStyle, value: para, range: lineRange)
+            // La línea de una imagen no lleva más estilos: su texto no se ve (el subrayado de enlace dejaba un puntito).
+            if pictured { continue }
 
             // Estilos dentro de la línea
             for m in code.matches(in: line, range: local) {
@@ -269,6 +278,10 @@ enum MarkdownStyler {
                 }
                 hideIn(NSRange(location: m.range.location, length: 1), m.range)
                 hideIn(NSRange(location: NSMaxRange(m.range(at: 1)), length: NSMaxRange(m.range) - NSMaxRange(m.range(at: 1))), m.range)
+            }
+            for r in shrunk {
+                storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear], range: r)
+                storage.removeAttribute(.backgroundColor, range: r)
             }
         }
         if let start = fenceStart { result.decor.codeBlocks.append(NSRange(location: start, length: ns.length - start)) }

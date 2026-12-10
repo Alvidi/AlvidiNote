@@ -313,6 +313,19 @@ final class MarkdownTextView: NSTextView {
 
     // MARK: Símbolos escondidos (negrita, cursiva, enlace…): el cursor los salta y borrar no los rompe
 
+    /// El rectángulo de la imagen que hay en la línea `line` (si es una imagen).
+    private func imageRect(line: Int) -> NSRect? {
+        guard let i = images.firstIndex(where: { lineIndex(at: $0.range.location) == line }) else { return nil }
+        let rects = imageRects()
+        return i < rects.count ? rects[i].rect : nil
+    }
+
+    /// La imagen sobre la que está el ratón: enseña su botón de quitar.
+    private var hoverImage: Int? { didSet { if hoverImage != oldValue { needsDisplay = true } } }
+
+    /// El botón ✕ de la esquina de una imagen.
+    private func closeBadge(_ image: NSRect) -> NSRect { NSRect(x: image.maxX - 30, y: image.minY + 8, width: 22, height: 22) }
+
     /// La línea de una imagen (sin su salto) si `location` cae en ella.
     private func imageLine(at location: Int) -> NSRange? {
         images.first { location >= $0.range.location && location <= NSMaxRange($0.range) }?.range
@@ -876,6 +889,21 @@ final class MarkdownTextView: NSTextView {
                 ring.stroke()
             }
             guard let img = imageCache[url.path] else { continue }
+            defer {
+                // Con el ratón encima, la imagen enseña una ✕ para quitarla.
+                if isEditable, hoverImage == index {
+                    let badge = closeBadge(r)
+                    NSColor.black.withAlphaComponent(0.62).setFill()
+                    NSBezierPath(ovalIn: badge).fill()
+                    NSColor.white.setStroke()
+                    let cross = NSBezierPath()
+                    cross.move(to: NSPoint(x: badge.midX - 4, y: badge.midY - 4)); cross.line(to: NSPoint(x: badge.midX + 4, y: badge.midY + 4))
+                    cross.move(to: NSPoint(x: badge.midX + 4, y: badge.midY - 4)); cross.line(to: NSPoint(x: badge.midX - 4, y: badge.midY + 4))
+                    cross.lineWidth = 1.8
+                    cross.lineCapStyle = .round
+                    cross.stroke()
+                }
+            }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).addClip()
             img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
@@ -962,6 +990,8 @@ final class MarkdownTextView: NSTextView {
 
     private func handleRect(_ index: Int) -> NSRect? {
         guard let r = rectForLine(index) else { return nil }
+        // En una imagen, el asa va junto a su esquina de arriba, no en su línea de texto (que no se ve).
+        if let rect = imageRect(line: index) { return NSRect(x: Self.plusEdge + 1, y: rect.minY + 4, width: 18, height: 22) }
         var mid = r.minY + min(r.height, 30) / 2
         // Se centra en la letra de la primera línea, no en la caja del párrafo (que incluye el espacio de arriba).
         let start = lineStart(index)
@@ -992,12 +1022,14 @@ final class MarkdownTextView: NSTextView {
         super.mouseMoved(with: event)
         let p = convert(event.locationInWindow, from: nil)
         hoverLine = lineIndex(atPoint: p)
+        hoverImage = imageRects().firstIndex { $0.rect.contains(p) }
         if p.x < Self.gutter { NSCursor.arrow.set() }
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         if dropBoundary == nil { hoverLine = nil }
+        hoverImage = nil
     }
 
     /// El indicador de la línea: una flechita que apunta al párrafo. Clic: menú. Arrastrar: mover.
@@ -1282,6 +1314,8 @@ final class MarkdownTextView: NSTextView {
             // Un clic la elige (marco verde: ya se puede borrar con la tecla); dos clics la abren.
             if isEditable, index < images.count {
                 let range = images[index].range
+                // La ✕ de la esquina la quita sin más.
+                if closeBadge(item.rect).insetBy(dx: -3, dy: -3).contains(p) { removeImage(range); hoverImage = nil; return }
                 let twice = event.clickCount >= 2
                 handleMouseDown(event, line: lineIndex(at: range.location), click: { [weak self] in
                     guard let self else { return }
