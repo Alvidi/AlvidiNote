@@ -1,6 +1,6 @@
 # Guía de AlvidiNote
 
-Cómo funciona el programa, para quien lo abre por primera vez.
+Cómo funciona el programa y todo lo que se puede hacer con él, sección por sección.
 
 AlvidiNote es un cuaderno para el Mac. Todo lo que escribes se guarda en una carpeta de tu ordenador (`data`), en archivos de texto que puedes abrir con cualquier programa. No hay cuenta, ni nube, ni servidor.
 
@@ -90,7 +90,7 @@ Todo lo que hay dentro de una página se ve en ella. Si algo entra sin colocarse
 
 ## Las secciones fijas
 
-- **Inicio**: un resumen de todo. Sus bloques se reordenan arrastrando, se encogen con su flecha y se quitan con la ✕.
+- **Inicio**: un resumen de todo. Sus bloques se reordenan arrastrando, se encogen con su flecha y se quitan con la ✕. Un bloque quitado vuelve arrastrando su sección desde la barra lateral.
 - **Calendario**: usa los calendarios de tu Mac (los que tengas en la app Calendario, incluidos los de Google o iCloud). Con «Calendarios» eliges cuáles ver. Con dos dedos pasas de mes.
 - **Enlaces web** y **Enlaces locales**: tus webs y tus carpetas más usadas, a un clic. Una carpeta se añade arrastrándola desde el Finder a la sección, a su bloque de Inicio o a su fila de la barra lateral.
 - **Notas rápidas**: papelitos de colores para apuntar algo al vuelo.
@@ -112,16 +112,55 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 ## Prensa
 
 - **Añadir periódicos**: «+ Añadir» → pega la web. AlvidiNote busca sola dónde publica sus noticias.
+- **Cuándo se actualiza**: al entrar en Prensa o en Inicio, si han pasado más de 15 minutos, y cuando pulsas actualizar. Las noticias no se guardan: se bajan cada vez.
+- **Leer**: al pulsar una noticia se abre a la derecha, sin salir de la app, y la lista se queda en ella.
 - **Grupos**: en esa misma ventana, cada grupo es una columna. Creas uno en «Grupo nuevo» y arrastras a él los periódicos. El nombre se cambia con el lápiz; la ✕ deshace el grupo.
 - **Leer por tema**: arriba salen «Todas» y tus grupos. Para leer un solo periódico, hazle su propio grupo.
 - **Cada noticia** tiene tres puntos: leer aquí, abrir en el navegador, copiar el enlace, guardar en Enlaces web o guardar como página.
 - El bloque de Inicio usa los mismos grupos.
 
+## Enlaces
+
+- **Enlaces web**: tus webs guardadas, cada una con su icono. Se añaden con «Añadir web» o arrastrando la dirección desde el navegador.
+- **Enlaces locales**: carpetas, archivos y programas de tu Mac. Se añaden con «Añadir carpeta» o arrastrándolos desde el Finder. Un clic los abre.
+- Lo del Mac se llama siempre **como se llama de verdad**: no admite otro nombre, y se ve entero. A las webs sí puedes ponerles el nombre que quieras.
+- Si una carpeta ya no está donde estaba, su enlace sale apagado con el aviso «No está en este Mac».
+- Se reordenan arrastrando. Los enlaces **se enlazan, no se copian**: quitar uno no borra nada del Mac.
+
+## Inversiones
+
+Para seguir precios y llevar la cuenta de lo tuyo, escrito a mano. No se conecta a ningún banco ni bróker.
+
+- **Seguimiento**: empresas, fondos, ETF o criptomonedas de los que quieres ver el precio. «Añadir» busca por nombre, símbolo o ISIN.
+- **Carteras**: grupos de productos donde además apuntas cuántas participaciones tienes y cuánto pagaste. La app calcula lo que valen hoy.
+- **Mis inversiones**: la versión sencilla, sin productos ni precios. Apuntas el dinero que metes y lo que vale ese día, y ves cuánto llevas ganado o perdido.
+- Arriba eliges el periodo de las gráficas: una semana, un mes, seis meses, un año o cinco.
+
+## Notas rápidas
+
+Papelitos de colores para apuntar algo al vuelo. Se escriben directamente, cambian de color al pasar el ratón y la ✕ los manda al Archivo. Salen también en Inicio.
+
+## Pestañas y navegación
+
+- **Pestañas** en la barra de arriba, como en un navegador: «+» o ⌘T abre una, y cada una recuerda dónde estaba.
+- **Atrás y adelante** con las flechas de la barra.
+- **Buscar** con ⌘K: escribe varias palabras y encuentra lo que las contenga todas, en páginas, notas, enlaces, eventos y noticias.
+
+## Opciones
+
+En la barra lateral, o con ⌘,:
+
+- **Dónde se guardan tus datos**, con un botón para verlos en el Finder.
+- **Copias de seguridad**: carpeta, cifrado con contraseña, hacer una ahora y restaurar una anterior.
+- **Agentes**: conectar un asistente de IA y el modo de solo lectura.
+- **Diario** de actividad.
+- **Uso y licencia**.
+
 ## Tus datos
 
 - Están en la carpeta `data`, junto al programa (o donde tú elijas en Opciones).
 - Para llevarlos a otro Mac, copia esa carpeta. Va todo: páginas, enlaces, periódicos, notas y cómo lo tienes organizado.
-- **Copia de seguridad** (Opciones): una al día, cada una en su archivo con fecha. Tú eliges la carpeta: local, un disco externo o una carpeta de iCloud Drive, Google Drive o Dropbox. AlvidiNote no se conecta a ninguna cuenta: solo deja el archivo en esa carpeta. Las copias se pueden cifrar con contraseña; si la pierdes, esas copias no se pueden abrir.
+- **Copia de seguridad** (Opciones): una al día, cada una en su archivo con fecha. Se guardan todas las de los últimos 14 días, luego una por semana durante dos meses y una por mes durante un año; las demás se borran solas. Tú eliges la carpeta: local, un disco externo o una carpeta de iCloud Drive, Google Drive o Dropbox. AlvidiNote no se conecta a ninguna cuenta: solo deja el archivo en esa carpeta. Las copias se pueden cifrar con contraseña; si la pierdes, esas copias no se pueden abrir.
 - **Diario** (Opciones → «Mostrar el diario»): un registro de lo que se hace en la app (qué se abre, se crea, se mueve y qué errores salen). No guarda lo que escribes. Sirve para entender qué pasó cuando algo falla.
 
 ## Calendario, Prensa e Inversiones como programas aparte
@@ -171,4 +210,4 @@ AlvidiNote puede dejar que un asistente (Claude u otro compatible con MCP) lea y
 - Los agentes nunca borran: lo que quitan va al Archivo.
 - Lo que hace cada agente queda apuntado en el diario.
 
-La lista de herramientas y los detalles técnicos están en el [README](README.md).
+La lista de herramientas y lo que un agente no puede hacer están en [Asistentes de IA](Asistentes.md). Cómo está hecho el programa, en [Por dentro](Tecnico.md).

@@ -1,0 +1,88 @@
+# AlvidiNote por dentro
+
+Para quien quiere saber cómo está hecho, dónde se guarda cada cosa o compilarlo.
+
+## Qué hay en la carpeta
+
+```
+AlvidiNote/
+├── AlvidiNote.app     el programa (aparece al compilar)
+├── Calendario.app     programas aparte, si los creas desde la app
+├── Prensa.app
+├── Inversiones.app
+├── data/              TUS DATOS (en el repositorio va vacía)
+├── Documentation/     esta documentación y la licencia
+└── engine/            el código
+    ├── Sources/
+    │   ├── Core/      almacén en archivos, ajustes, importador, servidor MCP
+    │   └── App/       interfaz SwiftUI y editor Markdown nativo
+    ├── Resources/     icono, logo, Info.plist
+    ├── Tools/         importador de Notion
+    ├── Tests/         datos de ejemplo para las pruebas
+    ├── build.sh       compila la app
+    └── Compilar AlvidiNote.command   doble clic para compilar
+```
+
+Está escrito en Swift (SwiftUI y AppKit), sin dependencias externas. Necesita macOS 14 o posterior.
+
+## Dónde se guarda cada cosa
+
+Todo va en `data`, en archivos que se abren con cualquier editor:
+
+| Qué | Dónde |
+|---|---|
+| Páginas y filas de bases de datos | `data/paginas/<id>.md`: unas líneas de datos y el texto en Markdown |
+| Versiones anteriores | `data/historial/` |
+| Imágenes y adjuntos | `data/adjuntos/` |
+| Iconos de página | `data/iconos/` |
+| Enlaces web y locales | `data/enlaces.json` |
+| Periódicos y grupos | `data/prensa.json` |
+| Notas rápidas y su archivo | `data/notas.json`, `data/notas-archivo.json` |
+| Inversiones | `data/inversiones.json` |
+| Cómo lo tienes organizado | `data/organizacion.json` |
+| Diario de actividad | `data/.diario/` |
+
+- Los eventos del calendario **no** se guardan aquí: viven en los calendarios de tu Mac.
+- Las noticias tampoco: se bajan al abrir Prensa y se olvidan al cerrar.
+- El `.gitignore` del proyecto excluye `data`, y la propia app crea otro dentro que la ignora entera.
+- Si mueves la carpeta completa a otro sitio o a otro Mac, la app encuentra sus datos sola.
+
+## Compilar
+
+```sh
+xcode-select --install     # solo la primera vez
+cd engine && ./build.sh    # o doble clic en «Compilar AlvidiNote.command»
+```
+
+- `./build.sh --instalar` la copia además a `/Applications`.
+- `./build.sh --universal` la compila para Apple Silicon e Intel.
+
+La app se firma con un certificado propio que la compilación crea en tu llavero («AlvidiNote Local»). No es de Apple: sirve para que macOS la reconozca de una compilación a otra y no vuelva a pedir permisos.
+
+GitHub compila la app con cada cambio (`.github/workflows/compilar.yml`), comprueba que el conector de asistentes responde y, con cada etiqueta `v*`, publica una versión.
+
+## Programas aparte
+
+Calendario, Prensa e Inversiones como programas propios no son otro código: la app hace una copia de sí misma, le cambia el nombre y el icono y la marca para que enseñe solo esa sección. Llevan la misma firma, así que macOS los trata como el mismo programa: comparten ajustes, permisos y la carpeta de datos. Cuando AlvidiNote cambia, las copias se rehacen solas al abrirlo.
+
+## Importar de Notion
+
+Exporta tu espacio de Notion en formato HTML, con subpáginas, descomprímelo y pásale la carpeta al importador:
+
+```sh
+python3 engine/Tools/importar_notion.py <carpeta exportada> <carpeta data>
+```
+
+Con `--probar` enseña lo que haría sin escribir nada. Con `--dentro=<id de página>` lo importado cuelga de esa página. Repetir la importación vuelve a escribir las mismas páginas, sin duplicarlas.
+
+## Hoja de ruta
+
+- [x] Páginas, editor, bases de datos, archivo e historial
+- [x] Calendario conectado a las cuentas del Mac
+- [x] Enlaces, pestañas y pantalla de Inicio
+- [x] Prensa e Inversiones
+- [x] Conector para asistentes de IA (MCP)
+- [x] Importar desde Notion
+- [x] Calendario, Prensa e Inversiones como programas aparte
+- [ ] Verlo desde el iPhone
+- [ ] Versiones firmadas para descargar

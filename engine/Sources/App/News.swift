@@ -113,10 +113,12 @@ final class NewsStore: ObservableObject {
     func add(address raw: String) async -> String? {
         NewsFeed.refused = nil
         guard let found = await NewsFeed.discover(raw) else {
+            // El detalle técnico de lo que contestó la web va al diario, no a la cara del usuario.
+            Journal.log("Prensa: no se han podido leer los titulares de una web (\(NewsFeed.firstTrace.components(separatedBy: ", empieza").first ?? ""))")
             if let code = NewsFeed.refused {
                 return "Esa web no deja entrar a AlvidiNote ahora mismo (ha respondido con un \(code)). Suele ser un bloqueo temporal o por exceso de peticiones; prueba más tarde."
             }
-            return "No encuentro los titulares de esa web: no todas los publican de forma que se puedan leer desde fuera. Si en la web hay un enlace «RSS», pega ese. (\(NewsFeed.firstTrace))"
+            return "No encuentro los titulares de esa web: no todas los publican de forma que se puedan leer desde fuera. Si en la web hay un enlace «RSS», pega ese."
         }
         guard !sources.contains(where: { $0.feed == found.feed }) else { return "Ese periódico ya lo tienes." }
         sources.append(found)
