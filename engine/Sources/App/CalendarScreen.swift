@@ -188,6 +188,7 @@ struct CalendarScreen: View {
         HStack(spacing: 10) {
             Text(title).font(.system(size: 26, weight: .bold))
             Spacer()
+            SoloButton(kind: .calendar)
             Button { showTags.toggle() } label: { Label("Calendarios", systemImage: "checklist") }
                 .popover(isPresented: $showTags, arrowEdge: .bottom) { TagManager().environmentObject(store) }
             Picker("Vista", selection: $modeRaw) {

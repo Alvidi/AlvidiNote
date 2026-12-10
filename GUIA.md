@@ -124,6 +124,18 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 - **Copia de seguridad** (Opciones): una al día, cada una en su archivo con fecha. Tú eliges la carpeta: local, un disco externo o una carpeta de iCloud Drive, Google Drive o Dropbox. AlvidiNote no se conecta a ninguna cuenta: solo deja el archivo en esa carpeta. Las copias se pueden cifrar con contraseña; si la pierdes, esas copias no se pueden abrir.
 - **Diario** (Opciones → «Mostrar el diario»): un registro de lo que se hace en la app (qué se abre, se crea, se mueve y qué errores salen). No guarda lo que escribes. Sirve para entender qué pasó cuando algo falla.
 
+## Calendario y Prensa como programas aparte
+
+Si quieres tener solo el Calendario o solo la Prensa a mano, con su propio icono en el Dock:
+
+1. Entra en Calendario (o en Prensa) y pulsa el botón de la ventanita con un «+», arriba a la derecha.
+2. Elige «Crear el programa». Aparece `Calendario` (o `Prensa`) junto a AlvidiNote y se abre.
+3. Para dejarlo fijo en el Dock: botón derecho sobre su icono → Opciones → Mantener en el Dock.
+
+No es otro programa distinto: es el mismo AlvidiNote enseñando solo esa parte, sin la barra lateral. Usa la misma carpeta de datos y los mismos calendarios, así que lo que cambies en uno se ve en el otro. Cuando AlvidiNote se actualiza, esos programas se ponen al día solos la siguiente vez que lo abres.
+
+Para quitarlo, el mismo botón → «Quitar el programa». Va a la Papelera y tus datos no se tocan.
+
 ## Atajos de teclado
 
 | Para | Teclas |

@@ -145,7 +145,7 @@ final class AppModel: ObservableObject {
 
     init() {
         ScrollRouter.shared.install()
-        installExtraShortcuts()
+        if Solo.current == nil { installExtraShortcuts() }
         if let dir = AppSettings.dataDir { open(dir) }
         // Para pruebas y capturas: «-abrir <id>» abre directamente esa página.
         if let id = UserDefaults.standard.string(forKey: "abrir"), !id.isEmpty { route = .page(id) }
@@ -160,7 +160,7 @@ final class AppModel: ObservableObject {
             AppSettings.dataDir = dir
             PrefsMirror.attach(dir)
             Journal.attach(dir)
-            Journal.log("— AlvidiNote abierta —")
+            Journal.log(Solo.current.map { "— Programa aparte abierto: \($0.title) —" } ?? "— AlvidiNote abierta —")
             refresh()
             moveProjectsIntoBlocks()
             watch()

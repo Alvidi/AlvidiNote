@@ -54,6 +54,17 @@ final class NewsStore: ObservableObject {
         sources = saved
     }
 
+    /// Los periódicos y grupos pueden haberse cambiado desde el otro programa (AlvidiNote o el de Prensa aparte):
+    /// al volver a este, se recogen del disco.
+    func syncFromDisk() {
+        guard let file, let data = try? Data(contentsOf: file),
+              let saved = try? JSONDecoder().decode([NewsSource].self, from: data), saved != sources else { return }
+        let known = Set(sources.map(\.id))
+        sources = saved
+        rebuild()
+        if saved.contains(where: { !known.contains($0.id) }) { Task { await refresh() } }
+    }
+
     private func persist() {
         guard let file else { return }
         let encoder = JSONEncoder()

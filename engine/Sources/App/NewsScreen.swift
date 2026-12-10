@@ -43,6 +43,7 @@ struct NewsScreen: View {
                         Text("Prensa").font(.system(size: 34, weight: .bold))
                         Spacer()
                         if store.loading { ProgressView().controlSize(.small) }
+                        SoloButton(kind: .news)
                         Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                             .help("Actualizar").disabled(store.loading || store.sources.isEmpty)
                     }

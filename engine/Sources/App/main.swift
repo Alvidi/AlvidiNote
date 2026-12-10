@@ -10,7 +10,7 @@ if CommandLine.arguments.dropFirst().first == "mcp" {
 do {
     let build = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("engine/build", isDirectory: true)
     var isDir: ObjCBool = false
-    if FileManager.default.fileExists(atPath: build.path, isDirectory: &isDir), isDir.boolValue {
+    if Solo.current == nil, FileManager.default.fileExists(atPath: build.path, isDirectory: &isDir), isDir.boolValue {
         _ = freopen(build.appendingPathComponent("app.log").path, "w", stderr)
         setvbuf(stderr, nil, _IOLBF, 0)
     }

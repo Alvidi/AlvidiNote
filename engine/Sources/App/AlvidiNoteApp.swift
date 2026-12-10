@@ -22,14 +22,20 @@ struct AlvidiNoteApp: App {
 
     /// Pasa al calendario las filas con fecha de las bases de datos conectadas.
     private func linkCalendar() {
-        calendar.openPage = { [weak model] id in model?.route = .page(id) }
+        calendar.openPage = { [weak model] id in
+            // Desde el programa aparte no hay páginas que enseñar: se trae AlvidiNote al frente.
+            if Solo.current != nil { SoloApps.openMain() } else { model?.route = .page(id) }
+        }
         let linked = model.linkedEvents()
         calendar.setLinked(linked.events, tags: linked.tags)
     }
 
     var body: some Scene {
-        Window("AlvidiNote", id: "main") {
-            RootView()
+        Window(Solo.current?.title ?? "AlvidiNote", id: Solo.current.map { "solo-" + $0.rawValue } ?? "main") {
+            Group {
+                // Los programas aparte de Calendario y Prensa son este mismo programa enseñando solo esa parte.
+                if let solo = Solo.current { SoloRoot(kind: solo) } else { RootView() }
+            }
                 .environmentObject(model)
                 .environmentObject(calendar)
                 .environmentObject(links)
@@ -37,9 +43,19 @@ struct AlvidiNoteApp: App {
                 .environmentObject(stickies)
                 .environmentObject(news)
                 .tint(Theme.green)
-                .frame(minWidth: 860, minHeight: 540)
+                .frame(minWidth: Solo.current == nil ? 860 : 620, minHeight: 540)
                 .onReceive(model.diskChanged) { linkCalendar() }
-                .onChange(of: model.store?.root, initial: true) { _, root in calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root); linkCalendar(); BackupCenter.shared.start(root: root); AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, model: model) }
+                // Al volver a este programa: lo que se haya cambiado en Prensa desde el otro, se recoge.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in news.syncFromDisk() }
+                .onChange(of: model.store?.root, initial: true) { _, root in
+                    calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root)
+                    linkCalendar()
+                    // Las copias de seguridad, los asistentes y el mantenimiento de los programas aparte los lleva solo el principal.
+                    guard Solo.current == nil else { return }
+                    BackupCenter.shared.start(root: root)
+                    AgentDesk.shared.start(root: root, calendar: calendar, stickies: stickies, links: links, news: news, model: model)
+                    SoloApps.shared.refreshIfStale()
+                }
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
@@ -47,10 +63,10 @@ struct AlvidiNoteApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Nueva página") { model.createPage() }
                     .keyboardShortcut("n")
-                    .disabled(model.needsSetup)
+                    .disabled(model.needsSetup || Solo.current != nil)
             }
             CommandGroup(after: .newItem) {
-                Button("Nueva pestaña") { model.newTab() }.keyboardShortcut("t")
+                Button("Nueva pestaña") { model.newTab() }.keyboardShortcut("t").disabled(Solo.current != nil)
                 // Con una sola pestaña, ⌘W sigue cerrando la ventana, como siempre.
                 Button("Cerrar la pestaña") { model.closeTab(model.activeTab) }
                     .keyboardShortcut("w")
@@ -59,7 +75,7 @@ struct AlvidiNoteApp: App {
             CommandGroup(after: .textEditing) {
                 Button("Buscar en el cuaderno…") { model.showSearch = true }
                     .keyboardShortcut("k")
-                    .disabled(model.needsSetup)
+                    .disabled(model.needsSetup || Solo.current != nil)
             }
             CommandGroup(before: .sidebar) {
                 Button("Mostrar u ocultar la barra lateral") {
@@ -80,7 +96,7 @@ struct AlvidiNoteApp: App {
                     Button(section.title) { model.route = section.route }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.control, .command])
                 }
-                .disabled(model.needsSetup)
+                .disabled(model.needsSetup || Solo.current != nil)
                 Divider()
                 Button("Pestaña siguiente") { model.stepTab(1) }
                     .keyboardShortcut(.tab, modifiers: .control)
@@ -137,6 +153,33 @@ private struct WindowChrome: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) { view.apply() }
+}
+
+/// La ventana de un programa aparte: solo el Calendario o solo la Prensa, sin barra lateral ni pestañas.
+struct SoloRoot: View {
+    let kind: Solo
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Group {
+            if model.needsSetup {
+                ContentUnavailableView("Abre antes AlvidiNote", systemImage: kind.symbol,
+                                       description: Text("Este programa enseña la parte de \(kind.title) de AlvidiNote. Abre AlvidiNote una vez para elegir dónde se guardan tus cosas."))
+            } else if kind == .calendar {
+                CalendarScreen()
+            } else {
+                NewsScreen()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(NewsReaderHost())
+        .background(WindowChrome())
+        .alert("Algo no ha ido bien", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("Vale", role: .cancel) { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
 }
 
 struct RootView: View {
