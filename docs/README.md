@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="engine/Resources/Logo.png" width="128" alt="AlvidiNote">
+  <img src="../engine/Resources/Logo.png" width="128" alt="AlvidiNote">
 </p>
 
 <h1 align="center">AlvidiNote</h1>

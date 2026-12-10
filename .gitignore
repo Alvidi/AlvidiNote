@@ -3,6 +3,8 @@
 
 # La app compilada y los restos de compilación
 AlvidiNote.app/
+Calendario.app/
+Prensa.app/
 engine/build/
 
 # Las copias de seguridad tampoco se suben

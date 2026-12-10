@@ -198,9 +198,15 @@ final class SoloApps: ObservableObject {
 
         // Las medidas van de 0 a 1, con el origen abajo a la izquierda.
         func block(_ x0: CGFloat, _ y0: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ radius: CGFloat, _ color: NSColor) {
-            color.setFill()
-            NSBezierPath(roundedRect: NSRect(x: x0 * side, y: y0 * side, width: (x1 - x0) * side, height: (y1 - y0) * side),
-                         xRadius: radius * side, yRadius: radius * side).fill()
+            let path = NSBezierPath(roundedRect: NSRect(x: x0 * side, y: y0 * side, width: (x1 - x0) * side, height: (y1 - y0) * side),
+                                    xRadius: radius * side, yRadius: radius * side)
+            if color === yellow {
+                // Las piezas amarillas llevan el mismo relieve que el libro: más claras arriba, más tostadas abajo.
+                NSGradient(starting: Theme.hex(0xF2C04E), ending: Theme.hex(0xD69E22))?.draw(in: path, angle: -90)
+            } else {
+                color.setFill()
+                path.fill()
+            }
         }
         func letter(centerX: CGFloat, centerY: CGFloat, size: CGFloat) {
             let font = NSFont(name: "Georgia-Bold", size: size * side) ?? NSFont.boldSystemFont(ofSize: size * side)
@@ -210,9 +216,19 @@ final class SoloApps: ObservableObject {
             text.draw(at: NSPoint(x: centerX * side - width / 2, y: baseline + font.descender))
         }
 
+        // El fondo, como el de AlvidiNote: verde con algo de volumen, la mitad de arriba un punto más clara y un borde fino de luz.
         let frame = NSRect(x: 0, y: 0, width: side, height: side).insetBy(dx: side * 0.1, dy: side * 0.1)
-        dark.setFill()
-        NSBezierPath(roundedRect: frame, xRadius: frame.width * 0.225, yRadius: frame.width * 0.225).fill()
+        let shape = NSBezierPath(roundedRect: frame, xRadius: frame.width * 0.225, yRadius: frame.width * 0.225)
+        NSGradient(starting: Theme.hex(0x3F5E52), ending: Theme.hex(0x1D352D))?.draw(in: shape, angle: -90)
+        NSGraphicsContext.saveGraphicsState()
+        shape.addClip()
+        NSColor.white.withAlphaComponent(0.045).setFill()
+        NSRect(x: frame.minX, y: frame.midY, width: frame.width, height: frame.height / 2).fill(using: .sourceOver)
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.white.withAlphaComponent(0.10).setStroke()
+        let rim = NSBezierPath(roundedRect: frame.insetBy(dx: side * 0.002, dy: side * 0.002), xRadius: frame.width * 0.223, yRadius: frame.width * 0.223)
+        rim.lineWidth = max(1, side * 0.004)
+        rim.stroke()
 
         switch kind {
         case .calendar:
