@@ -1,17 +1,29 @@
 import SwiftUI
 import AppKit
 
-/// Calendario y Prensa pueden tener, además, su propio programa: un icono aparte que abre solo esa parte.
+/// Calendario, Prensa e Inversiones pueden tener, además, su propio programa: un icono aparte que abre solo esa parte.
 /// No es otro programa distinto: es una copia de este mismo, marcada para enseñar una sola sección.
 /// Comparte la carpeta de datos, los ajustes y los permisos, así que lo que se cambia en uno se ve en el otro.
 enum Solo: String, CaseIterable {
-    case calendar, news
+    case calendar, news, invest
 
     /// Qué sección enseña este programa, si es uno de los de «solo una parte». En AlvidiNote normal, nada.
     static let current: Solo? = (Bundle.main.object(forInfoDictionaryKey: "AlvidiNoteSolo") as? String).flatMap(Solo.init(rawValue:))
 
-    var title: String { self == .calendar ? "Calendario" : "Prensa" }
-    var symbol: String { self == .calendar ? "calendar" : "newspaper" }
+    var title: String {
+        switch self {
+        case .calendar: return "Calendario"
+        case .news: return "Prensa"
+        case .invest: return "Inversiones"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .calendar: return "calendar"
+        case .news: return "newspaper"
+        case .invest: return "chart.line.uptrend.xyaxis"
+        }
+    }
 }
 
 /// Crea, actualiza y quita esos programas. Solo lo usa el AlvidiNote principal.
@@ -185,7 +197,7 @@ final class SoloApps: ObservableObject {
     }
 
     /// De la misma familia que el libro de AlvidiNote: fondo verde oscuro, la pieza en amarillo con su «A» y un toque rojo.
-    /// El calendario es una hoja con sus dos anillas; la prensa, un periódico con la «A» de cabecera.
+    /// El calendario es una hoja con sus dos anillas; la prensa, un periódico con la «A» de cabecera; las inversiones, unas barras que suben.
     private static func icon(_ kind: Solo, pixels: Int) -> Data? {
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
@@ -247,13 +259,22 @@ final class SoloApps: ObservableObject {
             for y in [0.505, 0.45] as [CGFloat] { block(0.36, y - 0.014, 0.745, y + 0.014, 0.014, dark) }
             block(0.36, 0.27, 0.52, 0.40, 0.018, red)
             for y in [0.386, 0.335, 0.284] as [CGFloat] { block(0.56, y - 0.014, 0.745, y + 0.014, 0.014, dark) }
+        case .invest:
+            // Una ficha con la «A» y unas barras que suben; la más alta, en rojo.
+            block(0.22, 0.22, 0.78, 0.78, 0.07, yellow)
+            letter(centerX: 0.385, centerY: 0.60, size: 0.30)
+            block(0.28, 0.285, 0.72, 0.305, 0.01, dark)
+            block(0.445, 0.325, 0.50, 0.385, 0.012, dark)
+            block(0.52, 0.325, 0.575, 0.43, 0.012, dark)
+            block(0.595, 0.325, 0.65, 0.53, 0.012, dark)
+            block(0.67, 0.325, 0.725, 0.68, 0.012, red)
         }
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])
     }
 }
 
-/// El botón de Calendario y de Prensa para tener esa parte como programa aparte.
+/// El botón de Calendario, Prensa e Inversiones para tener esa parte como programa aparte.
 struct SoloButton: View {
     let kind: Solo
     @ObservedObject private var apps = SoloApps.shared

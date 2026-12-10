@@ -119,6 +119,15 @@ final class MarketStore: ObservableObject {
         data = saved
     }
 
+    /// Lo apuntado puede haberse cambiado desde el otro programa (AlvidiNote o el de Inversiones aparte):
+    /// al volver a este, se recoge del disco.
+    func syncFromDisk() {
+        guard let file, let raw = try? Data(contentsOf: file),
+              let saved = try? JSONDecoder().decode(InvestData.self, from: raw), saved != data else { return }
+        data = saved
+        ensureAll()
+    }
+
     private func persist() {
         guard let file else { return }
         let encoder = JSONEncoder()

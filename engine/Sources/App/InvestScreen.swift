@@ -188,6 +188,7 @@ struct InvestScreen: View {
                 }
             }
             Spacer()
+            SoloButton(kind: .invest)
             Picker("", selection: $market.range) {
                 ForEach(MarketRange.allCases) { Text($0.rawValue).tag($0) }
             }

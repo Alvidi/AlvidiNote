@@ -46,7 +46,7 @@ struct AlvidiNoteApp: App {
                 .frame(minWidth: Solo.current == nil ? 860 : 620, minHeight: 540)
                 .onReceive(model.diskChanged) { linkCalendar() }
                 // Al volver a este programa: lo que se haya cambiado en Prensa desde el otro, se recoge.
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in news.syncFromDisk() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in news.syncFromDisk(); markets.syncFromDisk() }
                 .onChange(of: model.store?.root, initial: true) { _, root in
                     calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root)
                     linkCalendar()
@@ -155,7 +155,7 @@ private struct WindowChrome: NSViewRepresentable {
     func updateNSView(_ view: Probe, context: Context) { view.apply() }
 }
 
-/// La ventana de un programa aparte: solo el Calendario o solo la Prensa, sin barra lateral ni pestañas.
+/// La ventana de un programa aparte: solo el Calendario, la Prensa o las Inversiones, sin barra lateral ni pestañas.
 struct SoloRoot: View {
     let kind: Solo
     @EnvironmentObject var model: AppModel
@@ -165,10 +165,12 @@ struct SoloRoot: View {
             if model.needsSetup {
                 ContentUnavailableView("Abre antes AlvidiNote", systemImage: kind.symbol,
                                        description: Text("Este programa enseña la parte de \(kind.title) de AlvidiNote. Abre AlvidiNote una vez para elegir dónde se guardan tus cosas."))
-            } else if kind == .calendar {
-                CalendarScreen()
             } else {
-                NewsScreen()
+                switch kind {
+                case .calendar: CalendarScreen()
+                case .news: NewsScreen()
+                case .invest: InvestScreen()
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
