@@ -89,14 +89,11 @@ enum MarkdownStyler {
                 else { storage.addAttribute(.mdHide, value: true, range: abs(r)) }
             }
             func clear(_ r: NSRange, always: Bool = false) { if (always || !raw) && r.length > 0 { storage.addAttribute(.foregroundColor, value: NSColor.clear, range: abs(r)) } }
-            // Los de negrita, cursiva, enlace… solo aparecen mientras el cursor toca ese trozo.
-            func touched(_ span: NSRange) -> Bool {
-                guard raw, let sel = selection else { return false }
-                let a = abs(span)
-                return sel.location <= NSMaxRange(a) && NSMaxRange(sel) >= a.location
-            }
+            // Los de negrita, cursiva, enlace… no se enseñan nunca, ni con el cursor encima: el texto se edita tal cual se ve,
+            // como en Notion. Cada símbolo lleva apuntado a qué trozo pertenece, para que el editor sepa saltárselo y borrarlo con él.
             func hideIn(_ r: NSRange, _ span: NSRange) {
-                if !touched(span) && r.length > 0 { storage.addAttribute(.mdHide, value: true, range: abs(r)) }
+                guard r.length > 0 else { return }
+                storage.addAttributes([.mdHide: true, .mdSpan: NSValue(range: abs(span))], range: abs(r))
             }
 
             // Bloques de código ```
@@ -296,6 +293,8 @@ enum MarkdownStyler {
 extension NSAttributedString.Key {
     /// Caracteres de Markdown que no se dibujan (fuera de la línea que se está editando).
     static let mdHide = NSAttributedString.Key("alvidinote.mdHide")
+    /// En los símbolos de negrita, cursiva, enlace…: el trozo entero al que pertenecen (símbolos incluidos).
+    static let mdSpan = NSAttributedString.Key("alvidinote.mdSpan")
 }
 
 /// Esconde los caracteres marcados con .mdHide sin quitarlos del texto: el archivo sigue siendo Markdown.

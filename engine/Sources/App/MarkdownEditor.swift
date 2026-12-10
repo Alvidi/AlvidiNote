@@ -202,7 +202,6 @@ final class MarkdownTextView: NSTextView {
         styledWidth = width
         let ns = string as NSString
         activeLine = focused ? ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0)) : nil
-        lastInlineKey = inlineKey()
         let result = MarkdownStyler.apply(storage, maxImageWidth: width, activeLine: activeLine,
                                           selection: focused ? selectedRange() : nil,
                                           loadImage: { [weak self] path in self?.image(for: path) })
@@ -230,6 +229,94 @@ final class MarkdownTextView: NSTextView {
 
     private var lastInlineKey = ""
     private var lastCaret = 0
+    private var lastSelection = NSRange(location: 0, length: 0)
+    private var typing = false
+
+    // MARK: Símbolos escondidos (negrita, cursiva, enlace…): el cursor los salta y borrar no los rompe
+
+    /// El trozo con formato al que pertenece el símbolo escondido que hay en `index` (si lo hay).
+    private func markSpan(at index: Int) -> NSRange? {
+        guard let storage = textStorage, index >= 0, index < storage.length else { return nil }
+        return (storage.attribute(.mdSpan, at: index, effectiveRange: nil) as? NSValue)?.rangeValue
+    }
+
+    /// Saca `index` de en medio de una tira de símbolos escondidos, hacia delante o hacia atrás.
+    private func outOfMarks(_ index: Int, forward: Bool) -> Int {
+        var i = index
+        guard markSpan(at: i - 1) != nil, markSpan(at: i) != nil else { return i }
+        if forward { while markSpan(at: i) != nil { i += 1 } } else { while markSpan(at: i - 1) != nil { i -= 1 } }
+        return i
+    }
+
+    /// Dónde se queda el cursor al ir a `caret`: si viene de un paso de flecha y lo que pisa es un símbolo escondido,
+    /// salta la tira entera y una letra más, para que la pulsación se vea.
+    private func settle(caret: Int, from old: Int) -> Int {
+        // Mientras se escribe, el cursor avanza por lo que se teclea, no por una flecha: no hay nada que saltar.
+        if typing { return caret }
+        let length = (string as NSString).length
+        if caret == old + 1, markSpan(at: old) != nil {
+            var i = caret
+            while markSpan(at: i) != nil { i += 1 }
+            if i < length, (string as NSString).character(at: i) != 10 { i = NSMaxRange((string as NSString).rangeOfComposedCharacterSequence(at: i)) }
+            return min(i, length)
+        }
+        if caret == old - 1, markSpan(at: caret) != nil {
+            var i = caret
+            while markSpan(at: i - 1) != nil { i -= 1 }
+            if i > 0, (string as NSString).character(at: i - 1) != 10 { i = (string as NSString).rangeOfComposedCharacterSequence(at: i - 1).location }
+            return max(i, 0)
+        }
+        return outOfMarks(caret, forward: true)
+    }
+
+    /// ¿Hay símbolos escondidos dentro de `range` o pegados a él?
+    private func touchesMarks(_ range: NSRange) -> Bool {
+        let length = (string as NSString).length
+        var i = max(0, range.location - 1)
+        while i < min(length, NSMaxRange(range) + 1) { if markSpan(at: i) != nil { return true }; i += 1 }
+        return false
+    }
+
+    /// Borra `range` sin romper el formato: los símbolos de un trozo que solo se borra en parte se quedan,
+    /// y el trozo que se queda sin letras desaparece con sus símbolos. Deja el cursor donde corresponde a `caret`.
+    private func eraseKeepingMarks(_ range: NSRange, caret: Int) {
+        guard let storage = textStorage else { return }
+        var doomed = IndexSet()
+        var i = range.location
+        while i < NSMaxRange(range) {
+            if let span = markSpan(at: i) {
+                if range.location <= span.location, NSMaxRange(span) <= NSMaxRange(range) { doomed.insert(i) }
+            } else { doomed.insert(i) }
+            i += 1
+        }
+        guard !doomed.isEmpty else { return }
+        var grew = true
+        while grew {
+            grew = false
+            var spans: [NSRange] = []
+            for piece in doomed.rangeView {
+                if let s = markSpan(at: piece.lowerBound - 1) { spans.append(s) }
+                if let s = markSpan(at: piece.upperBound) { spans.append(s) }
+            }
+            for span in spans where NSMaxRange(span) <= storage.length {
+                let all = span.location..<NSMaxRange(span)
+                if all.allSatisfy({ doomed.contains($0) || markSpan(at: $0) != nil }), !doomed.contains(integersIn: all) {
+                    doomed.insert(integersIn: all)
+                    grew = true
+                }
+            }
+        }
+        let pieces = doomed.rangeView.map { NSRange(location: $0.lowerBound, length: $0.count) }
+        guard shouldChangeText(inRanges: pieces.map { NSValue(range: $0) }, replacementStrings: pieces.map { _ in "" }) else { return }
+        storage.beginEditing()
+        for piece in pieces.reversed() { storage.replaceCharacters(in: piece, with: "") }
+        storage.endEditing()
+        didChangeText()
+        let at = caret - doomed.count(in: 0..<max(0, caret))
+        restyle()
+        lastCaret = at
+        setSelectedRange(NSRange(location: at, length: 0))
+    }
 
     /// Qué trozos con formato (negrita, enlace…) toca ahora el cursor: si cambia, hay que volver a dibujar.
     private func inlineKey() -> String {
@@ -267,26 +354,73 @@ final class MarkdownTextView: NSTextView {
             let goingLeft = lastCaret == NSMaxRange(zone) && lineStart > 0 && zone.location == lineStart
             ranges = [NSValue(range: NSRange(location: goingLeft ? lineStart - 1 : NSMaxRange(zone), length: 0))]
         }
+        // Los símbolos escondidos de negrita, enlace… se saltan de una vez: cada pulsación de flecha mueve el cursor a la vista.
+        if !stillSelecting, ranges.count == 1, let r = ranges.first?.rangeValue {
+            if r.length == 0 {
+                ranges = [NSValue(range: NSRange(location: settle(caret: r.location, from: lastCaret), length: 0))]
+            } else if lastSelection.length > 0 || lastSelection.location == r.location || lastSelection.location == NSMaxRange(r) {
+                // Al alargar la selección con ⇧ y las flechas, el extremo que se mueve tampoco se queda a medias.
+                var a = r.location, b = NSMaxRange(r)
+                if a != lastSelection.location, a != NSMaxRange(lastSelection) { a = outOfMarks(a, forward: a > lastSelection.location) }
+                if b != NSMaxRange(lastSelection), b != lastSelection.location { b = outOfMarks(b, forward: b > NSMaxRange(lastSelection)) }
+                if a <= b { ranges = [NSValue(range: NSRange(location: a, length: b - a))] }
+            }
+        }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         guard !stillSelecting else { return }
         lastCaret = selectedRange().location
+        lastSelection = selectedRange()
         updateFormatBar()
         guard focused else { return }
         let ns = string as NSString
         let line = ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0))
-        if line != activeLine || inlineKey() != lastInlineKey { DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if line != activeLine { DispatchQueue.main.async { [weak self] in self?.restyle() } }
     }
 
     /// Borrar al principio de un título, una lista o una cita lo convierte en texto normal.
     override func deleteForward(_ sender: Any?) {
         if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
+        let sel = selectedRange()
+        if sel.length > 0 {
+            if touchesMarks(sel) { eraseKeepingMarks(sel, caret: sel.location); return }
+        } else {
+            var at = sel.location
+            while markSpan(at: at) != nil { at += 1 }
+            let ns = string as NSString
+            if at < ns.length {
+                let target = ns.rangeOfComposedCharacterSequence(at: at)
+                if touchesMarks(target) { eraseKeepingMarks(target, caret: sel.location); return }
+            } else if at != sel.location { return }
+        }
         super.deleteForward(sender)
     }
 
     override func deleteBackward(_ sender: Any?) {
         // Borrar en un hueco vacío entre dos bloques lo quita, como en Notion.
         if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
-        let sel = selectedRange()
+        var sel = selectedRange()
+        if sel.length > 0, touchesMarks(sel) { eraseKeepingMarks(sel, caret: sel.location); return }
+        if sel.length == 0 {
+            // Con símbolos escondidos justo delante, se borra la letra que se ve, no el símbolo.
+            var at = sel.location
+            while markSpan(at: at - 1) != nil { at -= 1 }
+            if at != sel.location {
+                if at == 0 { return }
+                if prefixZone(at: at).map({ at == NSMaxRange($0) }) != true {
+                    let target = (string as NSString).rangeOfComposedCharacterSequence(at: at - 1)
+                    eraseKeepingMarks(target, caret: target.location)
+                    return
+                }
+                sel = NSRange(location: at, length: 0)
+            } else if at > 0 {
+                let target = (string as NSString).rangeOfComposedCharacterSequence(at: at - 1)
+                if touchesMarks(target), prefixZone(at: at).map({ at == NSMaxRange($0) }) != true {
+                    if removeDivider(at: at) { return }
+                    eraseKeepingMarks(target, caret: target.location)
+                    return
+                }
+            }
+        }
         if sel.length == 0, let zone = prefixZone(at: sel.location), sel.location == NSMaxRange(zone) {
             if shouldChangeText(in: zone, replacementString: "") {
                 textStorage?.replaceCharacters(in: zone, with: "")
@@ -383,6 +517,7 @@ final class MarkdownTextView: NSTextView {
         case .italic: wrap("*")
         case .strike: wrap("~~")
         case .code: wrap("`")
+        case .link: editLink()
         case .h1: setBlockPrefix("# ")
         case .h2: setBlockPrefix("## ")
         case .h3: setBlockPrefix("### ")
@@ -1133,6 +1268,52 @@ final class MarkdownTextView: NSTextView {
         put(marker + core + marker, in: sel, select: NSRange(location: sel.location + ml, length: (core as NSString).length))
     }
 
+    /// ⌘K o el botón «Enlace»: como la dirección no se ve en el texto, se pone, se cambia o se quita desde una ventanita.
+    private func editLink() {
+        guard let window else { return }
+        let ns = string as NSString
+        let sel = selectedRange()
+        let lineRange = ns.lineRange(for: NSRange(location: min(sel.location, ns.length), length: 0))
+        let existing = MarkdownStyler.link.matches(in: string, range: lineRange)
+            .first { sel.location <= NSMaxRange($0.range) && NSMaxRange(sel) >= $0.range.location }
+        if existing == nil, sel.length == 0 || ns.substring(with: sel).contains("\n") { NSSound.beep(); return }
+        let alert = NSAlert()
+        alert.messageText = existing == nil ? "Poner un enlace" : "Cambiar el enlace"
+        alert.informativeText = existing == nil ? "Pega o escribe la dirección." : "Deja la dirección vacía para quitar el enlace: el texto se queda."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "https://…"
+        field.stringValue = existing.map { ns.substring(with: $0.range(at: 2)) } ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Guardar")
+        alert.addButton(withTitle: "Cancelar")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard let self, answer == .alertFirstButtonReturn else { return }
+            let address = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: " ", with: "%20")
+            let now = self.string as NSString
+            let range: NSRange, text: String, caret: Int
+            if let m = existing {
+                guard NSMaxRange(m.range) <= now.length else { return }
+                let label = now.substring(with: m.range(at: 1))
+                range = m.range
+                text = address.isEmpty ? label : "[\(label)](\(address))"
+                caret = m.range.location + (address.isEmpty ? 0 : 1) + (label as NSString).length
+            } else {
+                guard !address.isEmpty, NSMaxRange(sel) <= now.length else { return }
+                let label = now.substring(with: sel)
+                range = sel
+                text = "[\(label)](\(address))"
+                caret = sel.location + 1 + (label as NSString).length
+            }
+            guard self.shouldChangeText(in: range, replacementString: text) else { return }
+            self.textStorage?.replaceCharacters(in: range, with: text)
+            self.didChangeText()
+            self.restyle()
+            self.setSelectedRange(NSRange(location: caret, length: 0))
+            self.window?.makeFirstResponder(self)
+        }
+    }
+
     /// Atajos de formato, con las mismas teclas que Notion.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
@@ -1143,6 +1324,7 @@ final class MarkdownTextView: NSTextView {
             case "b": wrap("**"); return true
             case "i": wrap("*"); return true
             case "e": wrap("`"); return true
+            case "k": editLink(); return true
             case "\r": toggleCheckbox(); return true
             default: break
             }
@@ -1175,7 +1357,17 @@ final class MarkdownTextView: NSTextView {
     // MARK: Menú «/»
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        super.insertText(string, replacementRange: replacementRange)
+        // Escribir encima de una selección que pilla símbolos escondidos: primero se borra sin romper el formato.
+        let chosen = selectedRange()
+        if chosen.length > 0, replacementRange.location == NSNotFound || replacementRange == chosen, touchesMarks(chosen) {
+            eraseKeepingMarks(chosen, caret: chosen.location)
+            typing = true
+            super.insertText(string, replacementRange: NSRange(location: NSNotFound, length: 0))
+        } else {
+            typing = true
+            super.insertText(string, replacementRange: replacementRange)
+        }
+        typing = false
         if (string as? String) == "-" {
             // Tres guiones seguidos en una línea vacía: se convierten en una raya y se sigue escribiendo debajo.
             let (range, line) = currentLine()

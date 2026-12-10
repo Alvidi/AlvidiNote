@@ -6,7 +6,7 @@ import AppKit
 
 /// La barrita que aparece encima del texto seleccionado: negrita, cursiva, títulos…
 final class FormatBar: NSPanel {
-    enum Kind: Int { case bold, italic, strike, code, h1, h2, h3, text, list, task, quote }
+    enum Kind: Int { case bold, italic, strike, code, h1, h2, h3, text, list, task, quote, link }
 
     static let shared = FormatBar()
     private(set) weak var owner: MarkdownTextView?
@@ -52,6 +52,7 @@ final class FormatBar: NSPanel {
         button("I", .italic, font: NSFontManager.shared.convert(.systemFont(ofSize: size), toHaveTrait: .italicFontMask), help: "Cursiva (⌘I)")
         button("S", .strike, font: .systemFont(ofSize: size), help: "Tachado")
         button("</>", .code, font: .monospacedSystemFont(ofSize: 11, weight: .medium), help: "Código")
+        button("Enlace", .link, font: .systemFont(ofSize: 12), help: "Poner, cambiar o quitar un enlace (⌘K)")
         gap()
         button("H1", .h1, font: .systemFont(ofSize: 12, weight: .semibold), help: "Título grande")
         button("H2", .h2, font: .systemFont(ofSize: 12, weight: .semibold), help: "Título mediano")
