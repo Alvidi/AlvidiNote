@@ -168,7 +168,7 @@ final class AgentDesk {
             }
             guard let added = news.sources.last else { return "Periódico añadido." + note }
             if !news.items.contains(where: { $0.source == added.name }) {
-                return "Añadido «\(added.name)», PERO ahora mismo no da ningún titular: puede que esa web no publique noticias de una forma que AlvidiNote sepa leer. Díselo al usuario; si no sirve, quítalo con press_remove." + note
+                return "Añadido «\(added.name)», PERO ahora mismo no da ningún titular: o no ha publicado nada ni hoy ni ayer (Prensa solo enseña eso), o esa web no publica noticias de una forma que AlvidiNote sepa leer. Díselo al usuario; si no sirve, quítalo con press_remove." + note
             }
             return "Periódico añadido: \(added.name). Ya sale en Prensa." + note
         }

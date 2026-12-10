@@ -113,6 +113,7 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 
 - **Añadir periódicos**: «+ Añadir» → pega la web. AlvidiNote busca sola dónde publica sus noticias.
 - **Cuándo se actualiza**: al entrar en Prensa o en Inicio, si han pasado más de 15 minutos, y cuando pulsas actualizar. Las noticias no se guardan: se bajan cada vez.
+- **Solo lo de hoy y lo de ayer**: lo anterior desaparece, aunque la web lo siga listando. Un sitio que publica poco puede pasar días sin enseñar nada.
 - **Leer**: al pulsar una noticia se abre a la derecha, sin salir de la app, y la lista se queda en ella.
 - **Grupos**: en esa misma ventana, cada grupo es una columna. Creas uno en «Grupo nuevo» y arrastras a él los periódicos. El nombre se cambia con el lápiz; la ✕ deshace el grupo.
 - **Leer por tema**: arriba salen «Todas» y tus grupos.

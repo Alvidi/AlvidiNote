@@ -40,8 +40,7 @@ struct NewsScreen: View {
 
     var body: some View {
         let names = !source.isEmpty ? Set([source]) : (group.isEmpty ? Set<String>() : store.names(inGroup: group))
-        // «Todas» enseña las 300 más recientes; un grupo o un periódico, todo lo que tengan.
-        let shown = names.isEmpty ? Array(store.items.prefix(300)) : store.items.filter { names.contains($0.source) }
+        let shown = names.isEmpty ? store.items : store.items.filter { names.contains($0.source) }
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -69,6 +68,9 @@ struct NewsScreen: View {
                     Text("Todavía no hay noticias que enseñar. Pulsa actualizar dentro de un momento.").foregroundStyle(.secondary)
                 }
                 if !store.sources.isEmpty { chips }
+                if !store.items.isEmpty, shown.isEmpty {
+                    Text((source.isEmpty ? "Este grupo" : "«\(source)»") + " no ha publicado nada ni hoy ni ayer.").foregroundStyle(.secondary)
+                }
                 // A todo lo ancho, en las columnas que quepan. Perezosa: solo se montan las noticias a la vista.
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 320, maximum: 560), spacing: 18, alignment: .top)], alignment: .leading, spacing: 18) {
                     ForEach(shown) { item in NewsCard(item: item).id(item.id) }
