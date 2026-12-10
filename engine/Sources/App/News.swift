@@ -185,7 +185,9 @@ final class NewsStore: ObservableObject {
         let merged = bySource.filter { known.contains($0.key) }.values.flatMap { $0 }
             .sorted { $0.date > $1.date }
             .filter { seen.insert($0.id).inserted }
-        items = Array(merged.prefix(300))
+        // Se guardan todas, no solo las últimas: un sitio que publica poco tiene noticias más antiguas que las
+        // 300 más recientes del conjunto, y al elegirlo (él solo o su grupo) tiene que enseñar las suyas.
+        items = Array(merged.prefix(4000))
     }
 }
 

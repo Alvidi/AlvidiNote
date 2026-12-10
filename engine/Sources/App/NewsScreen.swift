@@ -40,7 +40,8 @@ struct NewsScreen: View {
 
     var body: some View {
         let names = !source.isEmpty ? Set([source]) : (group.isEmpty ? Set<String>() : store.names(inGroup: group))
-        let shown = names.isEmpty ? store.items : store.items.filter { names.contains($0.source) }
+        // «Todas» enseña las 300 más recientes; un grupo o un periódico, todo lo que tengan.
+        let shown = names.isEmpty ? Array(store.items.prefix(300)) : store.items.filter { names.contains($0.source) }
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
