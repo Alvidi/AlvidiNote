@@ -553,6 +553,14 @@ final class Store {
 
     struct Version: Identifiable, Hashable { let id: String; let date: Date }
 
+    /// Guarda una copia de la página tal como está ahora, antes de un cambio grande hecho desde fuera (un asistente),
+    /// salvo que ya haya una de hace menos de un minuto.
+    func checkpoint(_ id: String) {
+        guard let page = try? get(id) else { return }
+        if let last = history(id).first, Date().timeIntervalSince(last.date) < 60 { return }
+        snapshot(page, force: true)
+    }
+
     func history(_ id: String) -> [Version] {
         let names = (try? fm.contentsOfDirectory(atPath: historyFolder(id).path)) ?? []
         return names.filter { $0.hasSuffix(".md") }.compactMap { name -> Version? in

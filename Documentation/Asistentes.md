@@ -28,7 +28,9 @@ AlvidiNote.app/Contents/MacOS/AlvidiNote mcp
 | `outline` | Árbol de páginas con sus ids |
 | `search` | Busca en títulos, contenido y propiedades |
 | `read_page` | Lee una página, o una base de datos como tabla. Las largas, por trozos |
-| `create_page` / `update_page` | Crea o edita páginas en Markdown. El icono es un emoji o una imagen del Mac |
+| `create_page` / `update_page` | Crea o edita páginas en Markdown. `update_page` también cambia solo un trozo: un texto por otro (`find` + `replace`) o lo que hay bajo un título (`section`). El icono es un emoji o una imagen del Mac |
+| `edit_table` | Cambia una celda, añade o quita una fila de una tabla escrita en el texto de una página |
+| `page_history` / `restore_page` | Enseña las copias guardadas de una página y vuelve a una de ellas. Antes de cada cambio de un asistente se guarda copia |
 | `move_page` / `archive_page` | Mueve o archiva (nunca borra) |
 | `add_image` | Añade una imagen a una página (se copia a tus datos) |
 | `project_access` | Apunta en una página un enlace suyo: una web, o una carpeta o programa del Mac |

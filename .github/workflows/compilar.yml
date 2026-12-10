@@ -34,9 +34,21 @@ jobs:
             echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"outline","arguments":{}}}'
             echo '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_page","arguments":{"id":"ejpagina01"}}}'
             echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"query_database","arguments":{"id":"ejbase0001","where":{"Resultado":"vict"}}}}'
+            echo '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"create_page","arguments":{"title":"Prueba de cambios","content":"## Uno\n\nhola mundo\n\n## Dos\n\n| Unidad | Coste |\n|---|---|\n| Lancero | 10 |\n| Arquero | 8 |"}}}'
+            echo '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"update_page","arguments":{"id":"Prueba de cambios","find":"hola mundo","replace":"adios mundo"}}}'
+            echo '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"update_page","arguments":{"id":"Prueba de cambios","section":"Uno","mode":"append","content":"linea anadida"}}}'
+            echo '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"edit_table","arguments":{"id":"Prueba de cambios","row":"Lancero","column":"Coste","value":"12"}}}'
+            echo '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"edit_table","arguments":{"id":"Prueba de cambios","add":true,"values":{"Unidad":"Jinete","Coste":"20"}}}}'
+            echo '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"read_page","arguments":{"id":"Prueba de cambios"}}}'
+            echo '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"page_history","arguments":{"id":"Prueba de cambios"}}}'
           } | ALVIDINOTE_DATA=/tmp/ejemplo "$APP" mcp | tee mcp.txt
           grep -q "Ideas de ZeroLore" mcp.txt
           grep -q "Demo contra Juan" mcp.txt
+          grep -q "adios mundo" mcp.txt
+          grep -q "linea anadida" mcp.txt
+          grep -q "| Lancero | 12 |" mcp.txt
+          grep -q "| Jinete | 20 |" mcp.txt
+          grep -q "Versiones de" mcp.txt
 
       - name: Capturas de pantalla
         if: github.event_name != 'pull_request'

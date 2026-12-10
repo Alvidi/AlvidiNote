@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.12.0"
+    static let version = "0.13.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -14,7 +14,7 @@ enum MCPServer {
     - PRENSA (los periódicos que lee el usuario): `press_sources` para ver cuáles tiene, `press_add` y `press_remove` para ponerle o quitarle uno, `press_group` para ordenarlos en grupos (Videojuegos, Humor…; el usuario lee por grupo), `press_news` para leer los titulares.
     - INVERSIONES (las empresas, fondos y criptomonedas que sigue el usuario): `invest_list` para ver qué tiene en Seguimiento y en sus carteras, `invest_search` para encontrar el símbolo de un producto, `invest_add` para apuntarlo (en Seguimiento, o en una cartera con `portfolio`) y `invest_remove` para quitarlo. Solo se apunta QUÉ sigue: las cantidades de dinero y de participaciones las pone él en la app y no se pueden ver ni cambiar desde aquí. No des consejos de inversión.
     - IMÁGENES en una página: `add_image` (la copia a los datos del usuario; no pegues direcciones de internet en el texto, que caducan).
-    - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos.
+    - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos. Para corregir algo en una página que ya existe NO la reenvíes entera: `update_page` con `find` + `replace` cambia solo ese texto, con `section` cambia lo que hay bajo un título, y `edit_table` cambia una celda o una fila de una tabla del texto. Reemplazar la página entera (mode=replace) con lo que devuelve `read_page` estropea las bases de datos y subpáginas insertadas, que ahí salen descritas con palabras. Cada cambio guarda antes una copia: `page_history` y `restore_page` permiten volver atrás.
     - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
     - ICONOS: un emoji en `icon`, o una imagen del Mac con `icon_image` (ruta completa). Si el original lleva un icono que no es emoji ni imagen (los propios de Notion), pon el emoji que más se parezca.
     - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red).
@@ -151,8 +151,20 @@ struct Tools {
             tool("create_page", "Crear página", "Crea una página con contenido Markdown. Sin `parent` va a la raíz.",
                  ["title": str, "parent": s("id o título de la página padre"), "content": s("Markdown"), "icon": s("un emoji"),
                   "icon_image": s("en vez de un emoji: ruta completa en el Mac de una imagen para usarla de icono")], required: ["title"]),
-            tool("update_page", "Editar página", "Cambia título, icono o contenido. El icono es un emoji (`icon`) o una imagen del Mac (`icon_image`, ruta completa). mode=append añade el Markdown al final (por defecto); mode=replace sustituye todo.",
-                 ["id": pid, "title": str, "icon": str, "icon_image": s("ruta completa en el Mac de una imagen para usarla de icono"), "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any]], required: ["id"]),
+            tool("update_page", "Editar página", "Cambia título, icono o contenido. Para tocar SOLO un trozo, sin reenviar la página: `find` + `replace` cambia un texto por otro (tiene que coincidir letra por letra con lo que da read_page y salir una sola vez; `all`=true cambia todas las veces; `replace` vacío lo borra), y `section` + `content` cambia lo que hay bajo un título (el título se queda; con mode=append lo añade al final de esa sección). Sin `find` ni `section`: mode=append añade el Markdown al final de la página (por defecto) y mode=replace sustituye toda la página. Antes de cada cambio de contenido se guarda una copia: `page_history` las enseña y `restore_page` vuelve a una. El icono es un emoji (`icon`) o una imagen del Mac (`icon_image`, ruta completa).",
+                 ["id": pid, "title": str, "icon": str, "icon_image": s("ruta completa en el Mac de una imagen para usarla de icono"), "content": s("Markdown"), "mode": ["type": "string", "enum": ["append", "replace"]] as [String: Any],
+                  "find": s("texto exacto que hay ahora en la página"), "replace": s("texto que lo sustituye (vacío = borrarlo)"), "all": ["type": "boolean", "description": "cambiar todas las apariciones de `find`"] as [String: Any],
+                  "section": s("título de la sección (sin las almohadillas) cuyo contenido se cambia")], required: ["id"]),
+            tool("edit_table", "Editar una tabla del texto", "Cambia una tabla Markdown que está escrita dentro de una página (no una base de datos: para esas, upsert_row), sin reenviar la página. La fila se señala con `row`: el texto de su primera celda, o su número (1 = la primera fila bajo la cabecera). Una celda: `column` + `value`. Varias celdas de la fila: `values` {\"Columna\": \"valor\"}. Fila nueva al final: add=true con `values`. Quitar la fila: remove=true. Si la página tiene varias tablas y no queda claro cuál, la respuesta las numera y se repite con `table`.",
+                 ["id": pid, "row": s("texto de la primera celda de la fila, o su número"), "column": s("nombre de la columna"), "value": s("nuevo contenido de la celda"),
+                  "values": ["type": "object", "description": "{\"Columna\": \"valor\"} para varias celdas"] as [String: Any],
+                  "add": ["type": "boolean", "description": "añadir una fila nueva con `values`"] as [String: Any],
+                  "remove": ["type": "boolean", "description": "quitar la fila"] as [String: Any],
+                  "table": n("qué tabla de la página (1 = la primera)")], required: ["id"]),
+            tool("page_history", "Versiones anteriores de una página", "Lista las copias guardadas de una página (la app guarda una antes de cada cambio grande), de la más reciente a la más antigua. Con `version` devuelve el contenido de esa copia, para comprobarlo antes de restaurar.",
+                 ["id": pid, "version": s("identificador de la versión, tal como sale en la lista")], required: ["id"], readOnly: true),
+            tool("restore_page", "Volver a una versión anterior", "Devuelve una página a una de sus copias guardadas (ver page_history). Lo que había justo antes de restaurar también queda guardado como versión, así que se puede deshacer.",
+                 ["id": pid, "version": s("identificador de la versión")], required: ["id", "version"]),
             tool("move_page", "Mover página", "Mueve una página dentro de otra. Sin `parent` va a la raíz.",
                  ["id": pid, "parent": s("id o título del nuevo padre (vacío = raíz)")], required: ["id"]),
             tool("project_access", "Enlaces de una página",
@@ -266,7 +278,171 @@ struct Tools {
     }()
 
     /// Herramientas que no cambian nada: las únicas disponibles en modo solo lectura.
-    static let readOnlyNames: Set<String> = ["outline", "search", "read_page", "query_database", "about", "calendar_list", "calendar_events", "notes_list", "links_list", "press_sources", "press_news"]
+    // MARK: Cambios parciales del texto de una página
+
+    private static let headingRx = try! NSRegularExpression(pattern: #"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$"#)
+
+    /// Los títulos de un texto Markdown (fuera de los bloques de código): línea, nivel y nombre limpio.
+    static func headings(_ lines: [String]) -> [(line: Int, level: Int, title: String)] {
+        var out: [(Int, Int, String)] = [], fenced = false
+        for (i, line) in lines.enumerated() {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); continue }
+            guard !fenced, let m = headingRx.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) else { continue }
+            out.append((i, m.range(at: 1).length, plain((line as NSString).substring(with: m.range(at: 2)))))
+        }
+        return out
+    }
+
+    /// Un texto sin sus símbolos de formato, para comparar nombres.
+    static func plain(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: #"\{w:\d+\}"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\{\{[a-z_]+\|(.+?)\}\}"#, with: "$1", options: .regularExpression)
+        for mark in ["**", "__", "~~", "`", "*"] { t = t.replacingOccurrences(of: mark, with: "") }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Cambia (o alarga) lo que hay bajo un título, hasta el siguiente título de su nivel o superior.
+    static func replaceSection(_ content: String, title: String, with body: String, append: Bool) throws -> String {
+        var lines = content.components(separatedBy: "\n")
+        let all = headings(lines)
+        let wanted = norm(plain(title.replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)))
+        let found = all.filter { norm($0.title) == wanted }
+        if found.isEmpty {
+            let names = all.prefix(40).map { "«\($0.title)»" }.joined(separator: ", ")
+            throw StoreError("No hay ninguna sección titulada «\(title)»." + (names.isEmpty ? " La página no tiene títulos: usa `find` + `replace`." : " Las que hay: \(names)."))
+        }
+        if found.count > 1 { throw StoreError("Hay \(found.count) secciones tituladas «\(title)». Para tocar una de ellas usa `find` + `replace` con un trozo de su texto.") }
+        let head = found[0]
+        let end = all.first { $0.line > head.line && $0.level <= head.level }?.line ?? lines.count
+        var fresh = body.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        // Si el texto nuevo trae otra vez el mismo título, no se repite.
+        if let first = fresh.first, let again = headings([first]).first, norm(again.title) == wanted { fresh.removeFirst() }
+        while fresh.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { fresh.removeFirst() }
+        var kept: [String] = []
+        if append {
+            kept = Array(lines[(head.line + 1)..<end])
+            while kept.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { kept.removeLast() }
+            while kept.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { kept.removeFirst() }
+            if !kept.isEmpty, !fresh.isEmpty { kept.append("") }
+        }
+        var block = [""] + kept + fresh
+        if end < lines.count { block.append("") }
+        lines.replaceSubrange((head.line + 1)..<end, with: block)
+        return lines.joined(separator: "\n")
+    }
+
+    /// Las celdas de una fila de tabla tal como están escritas (con sus barras escapadas).
+    static func rawCells(_ line: String) -> [String] {
+        var t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("|") { t.removeFirst() }
+        if t.hasSuffix("|"), !t.hasSuffix("\\|") { t.removeLast() }
+        var out: [String] = [], cur = "", escaped = false
+        for ch in t {
+            if escaped { cur.append(ch); escaped = false; continue }
+            if ch == "\\" { cur.append(ch); escaped = true; continue }
+            if ch == "|" { out.append(cur.trimmingCharacters(in: .whitespaces)); cur = ""; continue }
+            cur.append(ch)
+        }
+        out.append(cur.trimmingCharacters(in: .whitespaces))
+        return out
+    }
+
+    private struct TextTable { var header: Int; var rows: [Int]; var names: [String]; var under: String }
+
+    private static func textTables(_ lines: [String]) -> [TextTable] {
+        var out: [TextTable] = [], fenced = false, last = "", i = 0
+        func isRow(_ l: String) -> Bool { l.trimmingCharacters(in: .whitespaces).hasPrefix("|") }
+        func isRule(_ l: String) -> Bool {
+            let cells = rawCells(l)
+            return isRow(l) && !cells.isEmpty && cells.allSatisfy { $0.range(of: #"^:?-{2,}:?$"#, options: .regularExpression) != nil }
+        }
+        let titles = Dictionary(uniqueKeysWithValues: headings(lines).map { ($0.line, $0.title) })
+        while i < lines.count {
+            let line = lines[i]
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); i += 1; continue }
+            if let t = titles[i] { last = t }
+            if !fenced, isRow(line), i + 1 < lines.count, isRule(lines[i + 1]) {
+                var rows: [Int] = [], j = i + 2
+                while j < lines.count, isRow(lines[j]) { rows.append(j); j += 1 }
+                out.append(TextTable(header: i, rows: rows, names: rawCells(line).map(plain), under: last))
+                i = j
+                continue
+            }
+            i += 1
+        }
+        return out
+    }
+
+    /// Cambia celdas, añade o quita una fila en una tabla escrita dentro del texto. Devuelve el texto nuevo y qué se hizo.
+    static func editTable(_ content: String, table: Int?, row: String?, values: [(String, String)], add: Bool, remove: Bool) throws -> (String, String) {
+        var lines = content.components(separatedBy: "\n")
+        let tables = textTables(lines)
+        if tables.isEmpty { throw StoreError("Esa página no tiene ninguna tabla escrita en el texto. Si es una base de datos, sus filas se cambian con upsert_row.") }
+        func describe(_ i: Int) -> String {
+            let t = tables[i]
+            return "\(i + 1)) " + (t.under.isEmpty ? "" : "bajo «\(t.under)», ") + "columnas: " + t.names.joined(separator: " | ") + " (\(t.rows.count) filas)"
+        }
+        func column(_ t: TextTable, _ name: String) -> Int? { t.names.firstIndex { norm($0) == norm(plain(name)) } }
+        func rowIndex(_ t: TextTable, _ key: String) -> [Int] {
+            if let n = Int(key.trimmingCharacters(in: .whitespaces)), n >= 1, n <= t.rows.count { return [n - 1] }
+            let q = norm(plain(key))
+            let firsts = t.rows.map { norm(plain(rawCells(lines[$0]).first ?? "")) }
+            let exact = firsts.indices.filter { firsts[$0] == q }
+            return exact.isEmpty ? firsts.indices.filter { firsts[$0].contains(q) } : exact
+        }
+        if !add, !remove, values.isEmpty { throw StoreError("Falta decir qué cambiar: `column` + `value`, o `values`, o add=true, o remove=true.") }
+        if !add, row == nil { throw StoreError("Falta `row`: el texto de la primera celda de la fila, o su número.") }
+        var candidates = Array(tables.indices)
+        if let table {
+            guard table >= 1, table <= tables.count else { throw StoreError("La página tiene \(tables.count) tablas:\n" + tables.indices.map(describe).joined(separator: "\n")) }
+            candidates = [table - 1]
+        } else {
+            let withColumns = candidates.filter { i in values.allSatisfy { column(tables[i], $0.0) != nil } }
+            if !withColumns.isEmpty { candidates = withColumns }
+            if !add, let row {
+                let withRow = candidates.filter { !rowIndex(tables[$0], row).isEmpty }
+                if !withRow.isEmpty { candidates = withRow }
+            }
+            if candidates.count > 1 { throw StoreError("No queda claro en qué tabla. Repite con `table`:\n" + candidates.map(describe).joined(separator: "\n")) }
+        }
+        let ti = candidates[0], t = tables[ti]
+        for (name, _) in values where column(t, name) == nil {
+            throw StoreError("La tabla \(ti + 1) no tiene la columna «\(name)». Sus columnas: " + t.names.joined(separator: " | "))
+        }
+        func escape(_ v: String) -> String { v.replacingOccurrences(of: "\\|", with: "|").replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ") }
+        func write(_ cells: [String]) -> String { "| " + cells.joined(separator: " | ") + " |" }
+        if add {
+            var cells = Array(repeating: "", count: t.names.count)
+            for (name, value) in values { cells[column(t, name)!] = escape(value) }
+            lines.insert(write(cells), at: (t.rows.last ?? t.header + 1) + 1)
+            return (lines.joined(separator: "\n"), "Tabla \(ti + 1): fila nueva al final (\(t.rows.count + 1) filas).")
+        }
+        let hits = rowIndex(t, row ?? "")
+        if hits.isEmpty {
+            let firsts = t.rows.prefix(40).map { "«" + plain(rawCells(lines[$0]).first ?? "") + "»" }.joined(separator: ", ")
+            throw StoreError("En la tabla \(ti + 1) no hay ninguna fila «\(row ?? "")». Sus filas empiezan por: \(firsts).")
+        }
+        if hits.count > 1 { throw StoreError("En la tabla \(ti + 1) hay \(hits.count) filas que casan con «\(row ?? "")». Señálala por su número: " + hits.map { "\($0 + 1)" }.joined(separator: ", ") + ".") }
+        let at = t.rows[hits[0]]
+        let name = plain(rawCells(lines[at]).first ?? "")
+        if remove {
+            lines.remove(at: at)
+            return (lines.joined(separator: "\n"), "Tabla \(ti + 1): quitada la fila «\(name)».")
+        }
+        var cells = rawCells(lines[at])
+        while cells.count < t.names.count { cells.append("") }
+        var done: [String] = []
+        for (col, value) in values {
+            let c = column(t, col)!
+            done.append("\(t.names[c]): «\(plain(cells[c]))» → «\(value)»")
+            cells[c] = escape(value)
+        }
+        lines[at] = write(cells)
+        return (lines.joined(separator: "\n"), "Tabla \(ti + 1), fila «\(name)»: " + done.joined(separator: "; ") + ".")
+    }
+
+    static let readOnlyNames: Set<String> = ["outline", "search", "read_page", "page_history", "query_database", "about", "calendar_list", "calendar_events", "notes_list", "links_list", "press_sources", "press_news"]
 
     /// Las páginas bloqueadas por el usuario no se tocan.
     func checkUnlocked(_ id: String) throws {
@@ -493,16 +669,68 @@ struct Tools {
             let id = try page("id")
             try checkUnlocked(id)
             let picture = try iconImage()
+            var note = ""
+            // Antes de tocar el contenido se guarda una copia, para poder volver atrás (page_history, restore_page).
+            if a["content"] != nil || a["find"] != nil { store.checkpoint(id) }
             let p = try store.update(id) { page in
                 if let t = a["title"] as? String { page.meta.title = t }
                 if let i = a["icon"] as? String { page.meta.icon = i.isEmpty ? nil : i }
                 if let picture { page.meta.icon = picture }
-                if let c = a["content"] as? String {
+                if let find = a["find"] as? String, !find.isEmpty {
+                    guard let with = a["replace"] as? String else { throw StoreError("Con `find` hace falta `replace` (puede ir vacío para borrar ese texto).") }
+                    let count = page.content.components(separatedBy: find).count - 1
+                    if count == 0 { throw StoreError("No encuentro ese texto en «\(page.meta.displayTitle)». Tiene que coincidir letra por letra con lo que devuelve read_page, símbolos de Markdown, espacios y saltos de línea incluidos. Prueba con un trozo más corto.") }
+                    if count > 1, (a["all"] as? Bool) != true { throw StoreError("Ese texto sale \(count) veces. Alarga `find` con algo de lo que tiene alrededor para que sea único, o pon all=true para cambiarlas todas.") }
+                    page.content = page.content.replacingOccurrences(of: find, with: with)
+                    note = count == 1 ? " (1 cambio)" : " (\(count) cambios)"
+                } else if let section = str("section") {
+                    guard let c = a["content"] as? String else { throw StoreError("Con `section` hace falta `content`: lo que va bajo ese título.") }
+                    page.content = try Self.replaceSection(page.content, title: section, with: c, append: (a["mode"] as? String) == "append")
+                    note = " (sección «\(section)»)"
+                } else if let c = a["content"] as? String {
                     if (a["mode"] as? String) == "replace" { page.content = c }
                     else { page.content = (page.content.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + c).trimmingCharacters(in: .whitespacesAndNewlines) }
                 }
             }
-            return "Guardada: \(label(p.meta)) [\(id)]"
+            return "Guardada: \(label(p.meta)) [\(id)]" + note
+
+        case "edit_table":
+            let id = try page("id")
+            try checkUnlocked(id)
+            let before = try store.get(id)
+            if before.meta.isDatabase { throw StoreError("«\(before.meta.displayTitle)» es una base de datos: sus filas se cambian con upsert_row.") }
+            var values: [(String, String)] = []
+            if let column = str("column") { values.append((column, a["value"] as? String ?? "")) }
+            if let many = a["values"] as? [String: Any] { for (k, v) in many.sorted(by: { $0.key < $1.key }) { values.append((k, (v as? String) ?? "\(v)")) } }
+            let rowKey = str("row") ?? (a["row"] as? NSNumber).map { "\($0.intValue)" }
+            let (content, done) = try Self.editTable(before.content, table: a["table"] == nil ? nil : int("table", 0), row: rowKey, values: values,
+                                                     add: (a["add"] as? Bool) == true, remove: (a["remove"] as? Bool) == true)
+            store.checkpoint(id)
+            try store.update(id) { $0.content = content }
+            return "Guardada: \(label(before.meta)) [\(id)]. " + done
+
+        case "page_history":
+            let id = try page("id")
+            let meta = try store.get(id).meta
+            if let v = str("version") {
+                let old = try store.version(id, v.trimmingCharacters(in: CharacterSet(charactersIn: " []")))
+                let c = old.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cut = c.count > 16000 ? String(c.prefix(16000)) + "\n\n[…sigue: la versión tiene \(c.count) letras]" : c
+                return "Versión \(v) de «\(meta.displayTitle)» (título entonces: «\(old.meta.displayTitle)»):\n\n" + (cut.isEmpty ? "(vacía)" : cut)
+            }
+            let versions = store.history(id)
+            if versions.isEmpty { return "«\(meta.displayTitle)» no tiene versiones guardadas todavía." }
+            let f = DateFormatter(); f.locale = Locale(identifier: "es_ES"); f.dateFormat = "d MMM yyyy, HH:mm"
+            return "Versiones de «\(meta.displayTitle)» (\(versions.count)), de la más reciente a la más antigua:\n"
+                + versions.prefix(40).map { "- \(f.string(from: $0.date)) [\($0.id)]" }.joined(separator: "\n")
+                + "\n\nPara ver una: page_history con `version`. Para volver a ella: restore_page."
+
+        case "restore_page":
+            let id = try page("id")
+            try checkUnlocked(id)
+            let v = try need("version").trimmingCharacters(in: CharacterSet(charactersIn: " []"))
+            let p = try store.restore(id, version: v)
+            return "«\(p.meta.displayTitle)» ha vuelto a la versión \(v). Lo que había justo antes también queda guardado en page_history."
 
         case "move_page":
             let id = try page("id")
