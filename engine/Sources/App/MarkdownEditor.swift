@@ -105,12 +105,36 @@ final class MarkdownTextView: NSTextView {
         !promises(sender).isEmpty || sender.draggingPasteboard.availableType(from: [.tiff, .png]) != nil
     }
 
+    /// El hueco entre líneas más cercano al ratón: ahí caerá lo que se suelte.
+    private func dropGap(_ sender: NSDraggingInfo) -> Int {
+        let p = convert(sender.draggingLocation, from: nil)
+        guard let i = lineIndex(atPoint: p), let r = rectForLine(i) else { return lines.count }
+        // Una imagen ocupa el hueco de debajo de su línea: sobre su mitad de abajo, se suelta después de ella.
+        let bottom = images.first { lineIndex(at: $0.range.location) == i }.map { r.maxY + $0.size.height + 16 } ?? r.maxY
+        return p.y > (r.minY + bottom) / 2 ? i + 1 : i
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        isEditable && (!droppedFiles(sender).isEmpty || carriesImage(sender)) ? .copy : super.draggingEntered(sender)
+        guard isEditable, !droppedFiles(sender).isEmpty || carriesImage(sender) else { return super.draggingEntered(sender) }
+        // La raya verde enseña desde el primer momento dónde va a caer.
+        dropBoundary = dropGap(sender)
+        return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        isEditable && (!droppedFiles(sender).isEmpty || carriesImage(sender)) ? .copy : super.draggingUpdated(sender)
+        guard isEditable, !droppedFiles(sender).isEmpty || carriesImage(sender) else { return super.draggingUpdated(sender) }
+        dropBoundary = dropGap(sender)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        dropBoundary = nil
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        dropBoundary = nil
+        super.draggingEnded(sender)
     }
 
     /// Guarda la imagen con los datos y la pone en el texto, en su propia línea, a la altura de `at`.
@@ -118,14 +142,17 @@ final class MarkdownTextView: NSTextView {
     private func placeImage(_ data: Data, name: String, at: Int) -> Bool {
         guard let path = saveImage?(data, name) else { return false }
         let ns = string as NSString
-        // Siempre entre líneas, nunca partiendo una por la mitad.
-        let spot = min(at, ns.length)
-        let line = ns.lineRange(for: NSRange(location: spot, length: 0))
-        let end = NSMaxRange(line)
-        let atLineEnd = end > line.location && ns.character(at: end - 1) == 10 ? end - 1 : end
+        // Siempre entre líneas, nunca partiendo una por la mitad: `at` es el hueco (0 = antes de la primera línea).
         let label = (name as NSString).deletingPathExtension
-        let text = "\n![\(label)](\(path))" + (atLineEnd == ns.length ? "\n" : "")
-        let range = NSRange(location: atLineEnd, length: 0)
+        let count = lines.count
+        let text: String, range: NSRange
+        if at >= count {
+            text = (ns.length == 0 || ns.hasSuffix("\n") ? "" : "\n") + "![\(label)](\(path))\n"
+            range = NSRange(location: ns.length, length: 0)
+        } else {
+            text = "![\(label)](\(path))\n"
+            range = NSRange(location: lineStart(max(0, at)), length: 0)
+        }
         guard shouldChangeText(in: range, replacementString: text) else { return false }
         textStorage?.replaceCharacters(in: range, with: text)
         didChangeText()
@@ -135,7 +162,8 @@ final class MarkdownTextView: NSTextView {
     /// Una imagen soltada se pone como imagen; una carpeta, un archivo o un programa, como enlace a él.
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let files = droppedFiles(sender)
-        let at = min(characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)), (string as NSString).length)
+        var at = dropGap(sender)
+        dropBoundary = nil
         guard isEditable else { return super.performDragOperation(sender) }
         if files.isEmpty {
             let waiting = promises(sender)
@@ -146,7 +174,7 @@ final class MarkdownTextView: NSTextView {
                 for promise in waiting {
                     promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: .main) { [weak self] url, error in
                         guard let self, error == nil, let data = try? Data(contentsOf: url), NSImage(data: data) != nil else { return }
-                        self.placeImage(data, name: url.lastPathComponent, at: at)
+                        if self.placeImage(data, name: url.lastPathComponent, at: at) { at += 1 }
                         try? FileManager.default.removeItem(at: url)
                     }
                 }
@@ -164,7 +192,8 @@ final class MarkdownTextView: NSTextView {
         for url in files {
             let isImage = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true
             if isImage, let data = try? Data(contentsOf: url) {
-                placeImage(data, name: url.lastPathComponent, at: at)
+                // Varias imágenes a la vez quedan una debajo de otra, en el orden en que venían.
+                if placeImage(data, name: url.lastPathComponent, at: at) { at += 1 }
             } else {
                 links.append(url)
             }
@@ -428,6 +457,7 @@ final class MarkdownTextView: NSTextView {
                 if let image = imageLine(at: at), at != NSMaxRange(image) {
                     at = lastCaret == NSMaxRange(image) && at < lastCaret && image.location > 0 ? image.location - 1 : NSMaxRange(image)
                 }
+                if imageLine(at: at) != nil || imageLine(at: lastCaret) != nil { needsDisplay = true }
                 ranges = [NSValue(range: NSRange(location: at, length: 0))]
             } else if lastSelection.length > 0 || lastSelection.location == r.location || lastSelection.location == NSMaxRange(r) {
                 // Al alargar la selección con ⇧ y las flechas, el extremo que se mueve tampoco se queda a medias.
@@ -452,13 +482,8 @@ final class MarkdownTextView: NSTextView {
     override func deleteForward(_ sender: Any?) {
         if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
         let sel = selectedRange()
-        // Detrás de una imagen, «suprimir» no le pega la línea de abajo (la estropearía): solo quita una línea vacía.
-        if sel.length == 0, let image = imageLine(at: sel.location), sel.location == NSMaxRange(image) {
-            let ns = string as NSString
-            guard sel.location < ns.length else { return }
-            let next = ns.lineRange(for: NSRange(location: sel.location + 1, length: 0))
-            if sel.location + 1 < ns.length, ns.substring(with: next).trimmingCharacters(in: .newlines).isEmpty == false { return }
-        }
+        // Con una imagen elegida (el cursor está en ella), «suprimir» también se la lleva entera.
+        if sel.length == 0, let image = imageLine(at: sel.location) { removeImage(image); return }
         if sel.length > 0 {
             if touchesMarks(sel) { eraseKeepingMarks(sel, caret: sel.location); return }
         } else {
@@ -796,9 +821,17 @@ final class MarkdownTextView: NSTextView {
         // Viñetas
         NSColor.labelColor.setFill()
         for r in decor.bullets {
-            guard let b = charRect(r) else { continue }
+            guard let b = charRect(r), let lm = layoutManager, let storage = textStorage, r.location < storage.length else { continue }
             let d: CGFloat = 5.5
-            NSBezierPath(ovalIn: NSRect(x: b.midX - d / 2, y: b.midY - d / 2 + 0.5, width: d, height: d)).fill()
+            // El punto va a media altura de las letras de su renglón (medido desde la línea base), no a media altura
+            // de la caja del renglón, que incluye el espacio entre líneas y lo dejaba caído.
+            let glyph = lm.glyphIndexForCharacter(at: r.location)
+            let fragment = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let baseline = fragment.minY + lm.location(forGlyphAt: glyph).y + textContainerInset.height
+            let textAt = min(r.location + 2, storage.length - 1)
+            let font = (storage.attribute(.font, at: textAt, effectiveRange: nil) as? NSFont) ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+            let middle = baseline - font.xHeight / 2
+            NSBezierPath(ovalIn: NSRect(x: b.midX - d / 2, y: middle - d / 2, width: d, height: d)).fill()
         }
         // Casillas de tareas
         for (r, checked) in decor.boxes {
@@ -832,7 +865,16 @@ final class MarkdownTextView: NSTextView {
             guard let l = lineRect(forChars: r) else { continue }
             NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.midY, width: bounds.width - textContainerInset.width * 2, height: 1)).fill()
         }
-        for (r, url) in imageRects() where r.intersects(rect) {
+        let caret = selectedRange()
+        let chosenImage: NSRange? = window?.firstResponder === self && caret.length == 0 ? imageLine(at: caret.location) : nil
+        for (index, (r, url)) in imageRects().enumerated() where r.intersects(rect.insetBy(dx: -4, dy: -4)) {
+            // La imagen que tiene el cursor lleva un marco verde: es la que se borra con la tecla de borrar.
+            if let chosenImage, index < images.count, images[index].range == chosenImage {
+                Theme.greenNS.setStroke()
+                let ring = NSBezierPath(roundedRect: r.insetBy(dx: -2, dy: -2), xRadius: 10, yRadius: 10)
+                ring.lineWidth = 2
+                ring.stroke()
+            }
             guard let img = imageCache[url.path] else { continue }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).addClip()
@@ -1236,9 +1278,18 @@ final class MarkdownTextView: NSTextView {
         }
         for (index, item) in imageRects().enumerated() where item.rect.contains(p) {
             let url = item.url
-            // Una imagen se coge y se arrastra a otro sitio de la página, igual que una línea por su asa. Un clic sin mover la abre.
+            // Una imagen se coge y se arrastra a otro sitio de la página, igual que una línea por su asa.
+            // Un clic la elige (marco verde: ya se puede borrar con la tecla); dos clics la abren.
             if isEditable, index < images.count {
-                handleMouseDown(event, line: lineIndex(at: images[index].range.location), click: { NSWorkspace.shared.open(url) })
+                let range = images[index].range
+                let twice = event.clickCount >= 2
+                handleMouseDown(event, line: lineIndex(at: range.location), click: { [weak self] in
+                    guard let self else { return }
+                    self.window?.makeFirstResponder(self)
+                    self.setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
+                    self.needsDisplay = true
+                    if twice { NSWorkspace.shared.open(url) }
+                })
             } else {
                 NSWorkspace.shared.open(url)
             }
@@ -1261,7 +1312,34 @@ final class MarkdownTextView: NSTextView {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        for (r, _) in imageRects() { addCursorRect(r, cursor: .pointingHand) }
+        for (r, _) in imageRects() { addCursorRect(r, cursor: isEditable ? .openHand : .pointingHand) }
+    }
+
+    // Botón derecho sobre una imagen: abrirla o quitarla.
+    private var menuImage: (range: NSRange, url: URL)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let p = convert(event.locationInWindow, from: nil)
+        for (index, item) in imageRects().enumerated() where item.rect.contains(p) && index < images.count {
+            menuImage = (images[index].range, item.url)
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Abrir la imagen", action: #selector(openMenuImage), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Enseñar en el Finder", action: #selector(revealMenuImage), keyEquivalent: "").target = self
+            if isEditable {
+                menu.addItem(.separator())
+                menu.addItem(withTitle: "Quitar la imagen", action: #selector(removeMenuImage), keyEquivalent: "").target = self
+            }
+            return menu
+        }
+        return super.menu(for: event)
+    }
+
+    @objc private func openMenuImage() { if let url = menuImage?.url { NSWorkspace.shared.open(url) } }
+    @objc private func revealMenuImage() { if let url = menuImage?.url { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
+    @objc private func removeMenuImage() {
+        // La línea se busca otra vez: el texto puede haber cambiado desde que se abrió el menú.
+        guard let wanted = menuImage, let now = images.first(where: { $0.range == wanted.range && $0.url == wanted.url }) else { return }
+        removeImage(now.range)
     }
 
     // MARK: Teclado: listas que continúan solas

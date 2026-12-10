@@ -194,8 +194,12 @@ enum MarkdownStyler {
                         size = CGSize(width: h < w * img.size.height / img.size.width ? h * img.size.width / img.size.height : w, height: h)
                     }
                     result.images.append((abs(local), url, size))
-                    // De una imagen se ve la imagen, nunca su línea de texto, ni con el cursor encima.
-                    storage.addAttribute(.mdHide, value: true, range: abs(local))
+                    // De una imagen se ve la imagen, nunca su línea de texto, ni con el cursor encima. Las letras se encogen
+                    // en vez de anularse: anuladas, la línea dejaba de contar como párrafo, perdía el hueco reservado para
+                    // la imagen y dos imágenes seguidas se pintaban una encima de otra.
+                    storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear], range: abs(local))
+                    para.minimumLineHeight = 6
+                    para.maximumLineHeight = 6
                     para.paragraphSpacing = size.height + 16
                 }
             } else if line.hasPrefix("|") {
