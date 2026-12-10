@@ -99,6 +99,8 @@ struct NewsScreen: View {
         var parts: [String] = []
         if let when = store.lastUpdate { parts.append("Actualizado " + relativeDate(isoString(when))) }
         if !store.failed.isEmpty { parts.append("No se ha podido leer: " + store.failed.joined(separator: ", ")) }
+        let quiet = store.quiet.sorted()
+        if !quiet.isEmpty { parts.append("⚠︎ Sin noticias desde antes de ayer: " + quiet.joined(separator: ", ")) }
         return parts.isEmpty ? "Las últimas noticias de tus periódicos." : parts.joined(separator: " · ")
     }
 }
@@ -184,7 +186,9 @@ struct NewsSourcePicker: View {
                     Text("Todos los periódicos").tag("")
                     ForEach(sections, id: \.title) { section in
                         Section(section.title) {
-                            ForEach(section.names, id: \.self) { Text($0).tag($0) }
+                            ForEach(section.names, id: \.self) { name in
+                                Text(store.failed.contains(name) || store.quiet.contains(name) ? name + "  ⚠︎" : name).tag(name)
+                            }
                         }
                     }
                 }
@@ -596,6 +600,14 @@ private struct NewsSourceRow: View {
         HStack(spacing: 6) {
             Image(systemName: "line.3.horizontal").font(.caption2).foregroundStyle(.tertiary)
             Text(source.name).lineLimit(1)
+            // Aviso: de aquí no llega nada. Amarillo si se lee pero no trae noticias recientes; rojo si ni se puede leer.
+            if store.failed.contains(source.name) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.red)
+                    .help("No se ha podido leer esta web en la última actualización.")
+            } else if store.quiet.contains(source.name) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.yellow)
+                    .help("No ha llegado ninguna noticia de aquí ni hoy ni ayer. Puede que publique poco, o que la dirección no sea la buena.")
+            }
             Spacer(minLength: 4)
             if hover {
                 Menu { menu } label: { Image(systemName: "ellipsis").frame(width: 18, height: 16) }

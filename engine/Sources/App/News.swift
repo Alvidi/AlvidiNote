@@ -97,6 +97,14 @@ final class NewsStore: ObservableObject {
         Journal.log("Prensa: " + (name.isEmpty ? "deshace un grupo" : "cambia el nombre de un grupo"))
     }
 
+    /// Periódicos de los que no ha llegado ninguna noticia ni hoy ni ayer, aunque se han podido leer. Puede ser
+    /// que publiquen poco, o que la dirección esté mal puesta: se avisa para que el usuario lo revise.
+    var quiet: Set<String> {
+        guard lastUpdate != nil, !loading else { return [] }
+        let alive = Set(items.map(\.source))
+        return Set(sources.map(\.name)).subtracting(alive).subtracting(failed)
+    }
+
     /// Los nombres de los periódicos de ese grupo (vacío: todos).
     func names(inGroup group: String) -> Set<String> {
         Set((group.isEmpty ? sources : sources.filter { $0.group == group }).map(\.name))
