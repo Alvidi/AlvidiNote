@@ -598,6 +598,72 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         editing = (r, c)
         needsDisplay = true
         window?.makeFirstResponder(field)
+        // Al seleccionar texto dentro de la celda sale la barrita de negrita y cursiva, como en el resto de la página.
+        if let text = field.currentEditor() {
+            selectionWatch = NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: text, queue: .main) { [weak self] _ in
+                self?.updateCellBar()
+            }
+        }
+    }
+
+    private var selectionWatch: NSObjectProtocol?
+
+    private func updateCellBar() {
+        guard let field = editor, let text = field.currentEditor() as? NSTextView, let window, text.selectedRange().length > 0 else {
+            if FormatBar.shared.cellOwner === self { FormatBar.shared.hide() }
+            return
+        }
+        FormatBar.shared.show(forCell: self, in: window, at: text.firstRect(forCharacterRange: text.selectedRange(), actualRange: nil)) { [weak self] kind in
+            switch kind {
+            case .bold: self?.wrapCell("**")
+            case .italic: self?.wrapCell("*")
+            default: break
+            }
+        }
+    }
+
+    /// Pone o quita negrita o cursiva en lo seleccionado de la celda que se está escribiendo.
+    private func wrapCell(_ mark: String) {
+        guard let field = editor, let text = field.currentEditor() as? NSTextView else { return }
+        let sel = text.selectedRange()
+        guard sel.length > 0 else { return }
+        let ns = text.string as NSString
+        let picked = ns.substring(with: sel)
+        let n = (mark as NSString).length
+        var range = sel
+        var fresh = mark + picked + mark
+        var select = NSRange(location: sel.location + n, length: sel.length)
+        if sel.length >= 2 * n, picked.hasPrefix(mark), picked.hasSuffix(mark) {
+            // Ya lo llevaba, con los símbolos dentro de la selección: se quita.
+            fresh = (picked as NSString).substring(with: NSRange(location: n, length: sel.length - 2 * n))
+            select = NSRange(location: sel.location, length: sel.length - 2 * n)
+        } else if sel.location >= n, NSMaxRange(sel) + n <= ns.length,
+                  ns.substring(with: NSRange(location: sel.location - n, length: n)) == mark,
+                  ns.substring(with: NSRange(location: NSMaxRange(sel), length: n)) == mark {
+            // Ya lo llevaba, con los símbolos justo fuera: se quita.
+            range = NSRange(location: sel.location - n, length: sel.length + 2 * n)
+            fresh = picked
+            select = NSRange(location: sel.location - n, length: sel.length)
+        }
+        guard text.shouldChangeText(in: range, replacementString: fresh) else { return }
+        text.replaceCharacters(in: range, with: fresh)
+        text.didChangeText()
+        text.setSelectedRange(select)
+    }
+
+    /// ⌘B y ⌘I mientras se escribe en una celda.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let field = editor, let text = field.currentEditor(), window?.firstResponder === text {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+            if flags == .command {
+                switch event.charactersIgnoringModifiers?.lowercased() {
+                case "b": wrapCell("**"); return true
+                case "i": wrapCell("*"); return true
+                default: break
+                }
+            }
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -612,6 +678,8 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     }
 
     private func cancelEdit() {
+        if let selectionWatch { NotificationCenter.default.removeObserver(selectionWatch); self.selectionWatch = nil }
+        if FormatBar.shared.cellOwner === self { FormatBar.shared.hide() }
         let field = editor
         editor = nil
         editing = nil

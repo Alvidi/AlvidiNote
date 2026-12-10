@@ -60,3 +60,43 @@ extension View {
         background(PressGlow(radius: radius).allowsHitTesting(false))
     }
 }
+
+// MARK: Pulsar fuera
+
+/// Avisa cuando se pulsa en cualquier sitio de la ventana que no sea esta vista. En macOS, pulsar en un hueco vacío
+/// no le quita el cursor a un campo de texto, así que «pulsar fuera para guardar» hay que detectarlo aparte.
+private final class OutsideClickView: NSView {
+    var action: (() -> Void)?
+    private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else { return event }
+            if !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                // Después de que el clic llegue a su destino: así pulsar otra cosa hace las dos, guardar y esa cosa.
+                let action = self.action
+                DispatchQueue.main.async { action?() }
+            }
+            return event
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+}
+
+private struct OutsideClick: NSViewRepresentable {
+    let action: () -> Void
+    func makeNSView(context: Context) -> OutsideClickView { let v = OutsideClickView(); v.action = action; return v }
+    func updateNSView(_ view: OutsideClickView, context: Context) { view.action = action }
+}
+
+extension View {
+    /// Ejecuta `action` al pulsar fuera de esta vista. Para dar por bueno lo que se estaba escribiendo.
+    func onClickOutside(_ action: @escaping () -> Void) -> some View {
+        background(OutsideClick(action: action).allowsHitTesting(false))
+    }
+}

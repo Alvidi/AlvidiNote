@@ -337,6 +337,7 @@ struct TreeRow: View {
                     .onSubmit { finishRename(save: true) }
                     .onExitCommand { finishRename(save: false) }
                     .onChange(of: nameFocused) { if !nameFocused { finishRename(save: true) } }
+                    .onClickOutside { finishRename(save: true) }
                     .onAppear { DispatchQueue.main.async { nameFocused = true } }
             } else {
                 Text(page.displayTitle).lineLimit(1)

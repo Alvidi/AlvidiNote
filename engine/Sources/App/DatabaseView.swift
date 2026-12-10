@@ -672,7 +672,10 @@ struct DatabaseView: View {
                                         },
                                         onDelete: { doc.archiveRow($0) },
                                         onRemoveColumn: col.key.isEmpty ? nil : { removeColumn(col.key, from: g) },
-                                        onRenameColumn: col.key.isEmpty ? nil : { name, color in renameColumn(col.key, to: name, color: color, in: g) })
+                                        onRenameColumn: col.key.isEmpty ? nil : { name, color in renameColumn(col.key, to: name, color: color, in: g) },
+                                        onMoveColumn: col.key.isEmpty ? nil : { step in moveColumn(col.key, by: step, in: g) },
+                                        onDropColumn: col.key.isEmpty ? nil : { moved in moveColumn(moved, onto: col.key, in: g) },
+                                        columnKey: col.key)
                         }
                     }
                     addColumn(to: g)
@@ -734,6 +737,26 @@ private extension DatabaseView {
         if fresh != name {
             for row in doc.rows where (row.props?[g.id]?.display ?? "") == name { doc.setValue(row: row.id, def: updated, value: .text(fresh)) }
         }
+    }
+
+    /// Cambia el orden de las columnas del tablero: un paso a la izquierda (-1) o a la derecha (+1).
+    func moveColumn(_ name: String, by step: Int, in g: PropDef) {
+        var options = g.options ?? []
+        guard let from = options.firstIndex(where: { $0.name == name }) else { return }
+        let to = from + step
+        guard options.indices.contains(to) else { return }
+        options.swapAt(from, to)
+        doc.updateSchema(schema.map { $0.id == g.id ? PropDef(id: g.id, name: g.name, type: g.type, options: options) : $0 })
+    }
+
+    /// Arrastrando: la columna soltada ocupa el sitio de aquella sobre la que cae.
+    func moveColumn(_ name: String, onto target: String, in g: PropDef) {
+        var options = g.options ?? []
+        guard name != target, let from = options.firstIndex(where: { $0.name == name }),
+              let to = options.firstIndex(where: { $0.name == target }) else { return }
+        let moved = options.remove(at: from)
+        options.insert(moved, at: to)
+        doc.updateSchema(schema.map { $0.id == g.id ? PropDef(id: g.id, name: g.name, type: g.type, options: options) : $0 })
     }
 
     func removeColumn(_ name: String, from g: PropDef) {
@@ -929,6 +952,7 @@ struct BoardCardEditor: View {
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.green, lineWidth: 1.5))
+            .onClickOutside(finish)
             .onAppear {
                 text = initial
                 DispatchQueue.main.async { focused = true }
@@ -951,9 +975,24 @@ struct BoardColumn: View {
     var onRemoveColumn: (() -> Void)? = nil
     /// Nombre nuevo y, si cambia, color nuevo.
     var onRenameColumn: ((String, String?) -> Void)? = nil
+    /// Un paso a la izquierda (-1) o a la derecha (+1).
+    var onMoveColumn: ((Int) -> Void)? = nil
+    /// Otra columna soltada encima de esta: ocupa su sitio.
+    var onDropColumn: ((String) -> Void)? = nil
+    var columnKey = ""
+    /// Lo que viaja al arrastrar una columna, para distinguirla de una tarjeta.
+    static let columnPrefix = "columna:"
     @State private var targeted = false
     @State private var renaming = false
     @State private var newName = ""
+    @FocusState private var nameFocused: Bool
+
+    /// Guarda el nombre nuevo de la columna. Vale con Intro o con pulsar en cualquier otro sitio.
+    private func commitName() {
+        guard renaming else { return }
+        renaming = false
+        if newName.trimmingCharacters(in: .whitespacesAndNewlines) != title { onRenameColumn?(newName, nil) }
+    }
     @State private var hoverHead = false
     /// La tarjeta a la que se le está escribiendo el nombre.
     @State private var editing: String?
@@ -962,15 +1001,31 @@ struct BoardColumn: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 if renaming {
-                    // El nombre de la columna, editable en el sitio: Intro lo guarda.
+                    // El nombre de la columna, editable en el sitio. Se guarda con Intro o al pulsar fuera; Esc lo deja como estaba.
                     TextField("Nombre de la columna", text: $newName)
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit { onRenameColumn?(newName, nil); renaming = false }
-                    Button("Vale") { onRenameColumn?(newName, nil); renaming = false }.buttonStyle(.borderless)
+                        .focused($nameFocused)
+                        .onSubmit { commitName() }
+                        .onExitCommand { renaming = false }
+                        .onAppear { nameFocused = true }
+                        .onChange(of: nameFocused) { _, focused in if !focused { commitName() } }
+                        .onClickOutside { commitName() }
+                } else if onRenameColumn != nil {
+                    OptionChip(name: title, color: color)
+                        .onTapGesture { newName = title; renaming = true }
+                        .help("Pulsa para cambiar el nombre. Arrástrala sobre otra columna para cambiarla de sitio.")
+                        .draggable(Self.columnPrefix + columnKey)
+                    Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
+                    if hoverHead {
+                        Menu { headMenu } label: { Image(systemName: "ellipsis").frame(width: 22, height: 20).contentShape(Rectangle()) }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                            .foregroundStyle(.secondary).help("Opciones de la columna")
+                        Button { editing = onAdd() } label: { Image(systemName: "plus").frame(width: 22, height: 20).contentShape(Rectangle()) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Tarjeta nueva en esta columna")
+                    }
                 } else {
                     OptionChip(name: title, color: color)
-                        .onTapGesture { if onRenameColumn != nil { newName = title; renaming = true } }
-                        .help(onRenameColumn == nil ? "" : "Pulsa para cambiar el nombre")
                     Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary)
                     Spacer(minLength: 0)
                     if hoverHead {
@@ -1008,7 +1063,10 @@ struct BoardColumn: View {
         .frame(width: 260, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 12).fill(targeted ? Theme.green.opacity(0.12) : Color.primary.opacity(0.04)))
         .dropDestination(for: String.self) { ids, _ in
-            for id in ids { onDrop(id) }
+            for id in ids {
+                // Puede caer una tarjeta (cambia de columna) u otra columna (cambia de sitio).
+                if id.hasPrefix(Self.columnPrefix) { onDropColumn?(String(id.dropFirst(Self.columnPrefix.count))) } else { onDrop(id) }
+            }
             return true
         } isTargeted: { targeted = $0 }
     }
@@ -1020,6 +1078,11 @@ struct BoardColumn: View {
             Menu("Color") {
                 ForEach(PageTint.names, id: \.0) { name, label in Button(label) { onRenameColumn(title, name) } }
             }
+        }
+        if let onMoveColumn {
+            Divider()
+            Button("Mover a la izquierda") { onMoveColumn(-1) }
+            Button("Mover a la derecha") { onMoveColumn(1) }
         }
         if let onRemoveColumn {
             Divider()

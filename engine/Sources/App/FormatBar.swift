@@ -10,6 +10,10 @@ final class FormatBar: NSPanel {
 
     static let shared = FormatBar()
     private(set) weak var owner: MarkdownTextView?
+    /// Cuando la barra sirve a la celda de una tabla: quién la ha pedido y qué hacer con cada botón.
+    private(set) weak var cellOwner: AnyObject?
+    private var cellAction: ((Kind) -> Void)?
+    private let buttons = NSStackView()
 
     private init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 300, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -21,7 +25,7 @@ final class FormatBar: NSPanel {
         hasShadow = true
         isReleasedWhenClosed = false
 
-        let stack = NSStackView()
+        let stack = buttons
         stack.orientation = .horizontal
         stack.spacing = 1
         stack.edgeInsets = NSEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
@@ -81,13 +85,36 @@ final class FormatBar: NSPanel {
 
     @objc private func pick(_ sender: NSButton) {
         guard let kind = Kind(rawValue: sender.tag) else { return }
-        owner?.applyFormat(kind)
+        if let cellAction { cellAction(kind) } else { owner?.applyFormat(kind) }
+    }
+
+    /// En una celda solo caben negrita y cursiva: el resto de botones (títulos, listas…) se esconden.
+    private func limit(toCell: Bool) {
+        for (index, view) in buttons.arrangedSubviews.enumerated() { view.isHidden = toCell && index > 1 }
     }
 
     /// `rect`: la primera línea de la selección, en coordenadas de pantalla.
     func show(for view: MarkdownTextView, at rect: NSRect) {
-        guard let host = view.window, let content = contentView else { return }
+        guard let host = view.window else { return }
         owner = view
+        cellOwner = nil
+        cellAction = nil
+        limit(toCell: false)
+        place(in: host, at: rect)
+    }
+
+    /// La misma barra, reducida, para el texto seleccionado dentro de una celda de tabla.
+    func show(forCell cell: AnyObject, in host: NSWindow, at rect: NSRect, action: @escaping (Kind) -> Void) {
+        owner = nil
+        cellOwner = cell
+        cellAction = action
+        limit(toCell: true)
+        place(in: host, at: rect)
+    }
+
+    private func place(in host: NSWindow, at rect: NSRect) {
+        guard let content = contentView else { return }
+        content.layoutSubtreeIfNeeded()
         let size = content.fittingSize
         var origin = NSPoint(x: rect.minX, y: rect.maxY + 8)
         let area = host.frame.insetBy(dx: 8, dy: 8)
@@ -103,6 +130,8 @@ final class FormatBar: NSPanel {
 
     func hide() {
         owner = nil
+        cellOwner = nil
+        cellAction = nil
         parent?.removeChildWindow(self)
         orderOut(nil)
     }

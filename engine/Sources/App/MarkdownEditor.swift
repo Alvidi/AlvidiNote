@@ -294,7 +294,37 @@ final class MarkdownTextView: NSTextView {
             }
             return
         }
+        if sel.length == 0, removeDivider(at: sel.location) { return }
         super.deleteBackward(sender)
+    }
+
+    /// Un separador se borra entero, de un golpe: estando en él, o justo al principio de la línea de debajo.
+    /// Sin esto, borrar lo devolvía a sus tres guiones y había que borrarlos uno a uno.
+    private func removeDivider(at location: Int) -> Bool {
+        let ns = string as NSString
+        guard ns.length > 0 else { return false }
+        let line = ns.lineRange(for: NSRange(location: min(location, ns.length), length: 0))
+        func isDivider(_ range: NSRange) -> Bool {
+            let text = ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.count >= 3 && (text.allSatisfy { $0 == "-" } || text.allSatisfy { $0 == "*" })
+        }
+        var target: NSRange?
+        if isDivider(line) {
+            target = line
+        } else if location == line.location, line.location > 0 {
+            let previous = ns.lineRange(for: NSRange(location: line.location - 1, length: 0))
+            if isDivider(previous) { target = previous }
+        }
+        guard var range = target else { return false }
+        // El último renglón no lleva salto detrás: se lleva el de delante, para no dejar una línea vacía.
+        if NSMaxRange(range) == ns.length, !ns.substring(with: range).hasSuffix("\n"), range.location > 0 {
+            range = NSRange(location: range.location - 1, length: range.length + 1)
+        }
+        guard shouldChangeText(in: range, replacementString: "") else { return true }
+        textStorage?.replaceCharacters(in: range, with: "")
+        didChangeText()
+        setSelectedRange(NSRange(location: min(range.location, (string as NSString).length), length: 0))
+        return true
     }
 
     // MARK: Barra de formato al seleccionar texto
