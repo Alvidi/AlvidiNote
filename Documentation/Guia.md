@@ -81,10 +81,11 @@ Todo lo que hay dentro de una página se ve en ella. Si algo entra sin colocarse
 
 ## Bases de datos, tableros y cuentas
 
-- **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero. Una celda se edita pulsándola; al seleccionar texto dentro sale la barrita de negrita y cursiva (también ⌘B y ⌘I).
+- **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero. Una celda se edita pulsándola.
 - **Agrupar y filtrar**: pulsa la cabecera de una columna de selección → «Agrupar por…» o «Filtrar». La tabla sale por apartados, o solo con las filas que cumplen.
-- **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras. «+ Nueva» crea la tarjeta y la deja lista para escribirle el nombre. Al pasar el ratón por una tarjeta salen el lápiz (cambiar el nombre) y los tres puntos. Pulsando el nombre de una columna se cambia (se guarda con Intro o al pulsar fuera); sus tres puntos dan color, la mueven o la quitan. Las columnas se cambian de orden arrastrando su nombre sobre otra columna.
+- **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras. «+ Nueva» crea la tarjeta y la deja lista para escribirle el nombre. Al pasar el ratón por una tarjeta salen el lápiz (cambiar el nombre) y los tres puntos. Pulsando el nombre de una columna se cambia (se guarda con Intro o al pulsar fuera); sus tres puntos dan color, la mueven o la quitan. Las columnas se cambian de orden arrastrando su cabecera a un lado.
 - **Tabla o tablero**: el nombre de la vista, arriba a la izquierda, es un menú para pasar de una a otra.
+- **Tablas sencillas**: se escribe en la celda tal como se ve, sin símbolos. Al seleccionar texto sale la barrita de negrita y cursiva (también ⌘B y ⌘I). Tab pasa a la celda siguiente, Intro a la de debajo y las flechas saltan de celda al llegar al borde. El ancho de una columna se cambia arrastrando su borde derecho.
 - **Cuentas**: una tabla de gastos con su total.
 - **Fechas al calendario**: si la base de datos tiene un campo de fecha, el botón «Conectar al calendario» hace que sus filas salgan en el Calendario, cada una en su día. No se escriben en el calendario de Apple.
 

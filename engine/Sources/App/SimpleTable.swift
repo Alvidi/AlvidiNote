@@ -44,7 +44,7 @@ struct SimpleTable: View {
         return out
     }
 
-    private static func withoutWidth(_ cell: String) -> String {
+    static func withoutWidth(_ cell: String) -> String {
         widthMark.stringByReplacingMatches(in: cell, range: NSRange(location: 0, length: (cell as NSString).length), withTemplate: "")
     }
 
@@ -144,7 +144,22 @@ private final class ClosureItem: NSMenuItem {
     @objc private func run() { handler?() }
 }
 
-final class TableGridView: NSView, NSTextFieldDelegate {
+/// Las marcas de formato de una celda, guardadas en el propio texto mientras se edita: así se escribe viendo
+/// la negrita como negrita (y no entre asteriscos), y al terminar se vuelve a escribir en Markdown.
+private extension NSAttributedString.Key {
+    static let cellBold = NSAttributedString.Key("alvidinote.celda.negrita")
+    static let cellItalic = NSAttributedString.Key("alvidinote.celda.cursiva")
+    static let cellLink = NSAttributedString.Key("alvidinote.celda.enlace")
+    static let cellInk = NSAttributedString.Key("alvidinote.celda.tinta")
+    static let cellWash = NSAttributedString.Key("alvidinote.celda.fondo")
+}
+
+/// El texto de la celda que se está escribiendo. Lo que se pega entra sin formato ajeno.
+private final class CellTextView: NSTextView {
+    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+}
+
+final class TableGridView: NSView, NSTextViewDelegate {
     var rows: [[String]] = [] { didSet { relayout() } }
     var onChange: (([[String]]) -> Void)?
     var onRemove: (() -> Void)?
@@ -154,7 +169,11 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     private var tints: [[String?]] = []
     private var colX: [CGFloat] = [0]
     private var rowY: [CGFloat] = [0]
-    private var editor: NSTextField?
+    private var cellText: CellTextView?
+    /// Lo que decía la celda al empezar a escribir en ella, para saber si ha cambiado.
+    private var editOriginal = ""
+    /// La columna sobre cuyo borde derecho está el puntero (para ensancharla o estrecharla).
+    private var edgeHot: Int? { didSet { if edgeHot != oldValue { (edgeHot == nil ? NSCursor.arrow : NSCursor.resizeLeftRight).set() } } }
     private var editing: (r: Int, c: Int)?
 
     private static let padX: CGFloat = 10
@@ -189,18 +208,22 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     override var isFlipped: Bool { true }
     var contentSize: NSSize { NSSize(width: ox + gridWidth + 1 + Self.bar + 4, height: oy + gridHeight + 1 + Self.bar + 4) }
 
-    /// Texto de una celda con su formato: negrita, cursiva y enlaces ya sin los símbolos de Markdown.
+    private static func baseAttributes(header: Bool) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: fontSize, weight: header ? .medium : .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: cellParagraph]
+    }
+
+    /// Texto de una celda con su formato: negrita, cursiva, color y enlaces ya sin los símbolos de Markdown.
+    /// Cada formato deja además su marca, para poder devolverlo a Markdown después de editarlo.
     private static func attributed(_ text: String, header: Bool) -> NSAttributedString {
-        let base = NSFont.systemFont(ofSize: fontSize, weight: header ? .medium : .regular)
-        let out = NSMutableAttributedString(string: text, attributes: [.font: base, .foregroundColor: NSColor.labelColor, .paragraphStyle: cellParagraph])
-        func strip(_ rx: NSRegularExpression, group: Int, trait: NSFontTraitMask?) {
+        let out = NSMutableAttributedString(string: text, attributes: baseAttributes(header: header))
+        func strip(_ rx: NSRegularExpression, group: Int, trait: NSFontTraitMask, mark: NSAttributedString.Key) {
             for m in rx.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
                 let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: group)))
-                if let trait {
-                    inner.enumerateAttribute(.font, in: NSRange(location: 0, length: inner.length)) { value, range, _ in
-                        if let f = value as? NSFont { inner.addAttribute(.font, value: NSFontManager.shared.convert(f, toHaveTrait: trait), range: range) }
-                    }
+                let whole = NSRange(location: 0, length: inner.length)
+                inner.enumerateAttribute(.font, in: whole) { value, range, _ in
+                    if let f = value as? NSFont { inner.addAttribute(.font, value: NSFontManager.shared.convert(f, toHaveTrait: trait), range: range) }
                 }
+                inner.addAttribute(mark, value: true, range: whole)
                 out.replaceCharacters(in: m.range, with: inner)
             }
         }
@@ -209,13 +232,51 @@ final class TableGridView: NSView, NSTextFieldDelegate {
             let name = (out.string as NSString).substring(with: m.range(at: 1))
             let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: 3)))
             let whole = NSRange(location: 0, length: inner.length)
-            if m.range(at: 2).location != NSNotFound { inner.addAttribute(.backgroundColor, value: MarkdownStyler.washColor(name), range: whole) }
-            else { inner.addAttribute(.foregroundColor, value: MarkdownStyler.inkColor(name), range: whole) }
+            if m.range(at: 2).location != NSNotFound {
+                inner.addAttribute(.backgroundColor, value: MarkdownStyler.washColor(name), range: whole)
+                inner.addAttribute(.cellWash, value: name, range: whole)
+            } else {
+                inner.addAttribute(.foregroundColor, value: MarkdownStyler.inkColor(name), range: whole)
+                inner.addAttribute(.cellInk, value: name, range: whole)
+            }
             out.replaceCharacters(in: m.range, with: inner)
         }
-        strip(MarkdownStyler.link, group: 1, trait: nil)
-        strip(MarkdownStyler.bold, group: 2, trait: .boldFontMask)
-        strip(MarkdownStyler.italic, group: 2, trait: .italicFontMask)
+        for m in MarkdownStyler.link.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
+            let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: 1)))
+            inner.addAttribute(.cellLink, value: (out.string as NSString).substring(with: m.range(at: 2)), range: NSRange(location: 0, length: inner.length))
+            out.replaceCharacters(in: m.range, with: inner)
+        }
+        strip(MarkdownStyler.bold, group: 2, trait: .boldFontMask, mark: .cellBold)
+        strip(MarkdownStyler.italic, group: 2, trait: .italicFontMask, mark: .cellItalic)
+        return out
+    }
+
+    /// El camino de vuelta: del texto con formato que se ha editado, a Markdown.
+    private static func markdown(from text: NSAttributedString) -> String {
+        struct Style: Equatable { var bold = false, italic = false; var link: String?, ink: String?, wash: String? }
+        var runs: [(style: Style, text: String)] = []
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attrs, range, _ in
+            let style = Style(bold: attrs[.cellBold] != nil, italic: attrs[.cellItalic] != nil, link: attrs[.cellLink] as? String,
+                              ink: attrs[.cellInk] as? String, wash: attrs[.cellWash] as? String)
+            let piece = (text.string as NSString).substring(with: range).replacingOccurrences(of: "\n", with: " ")
+            // Los trozos seguidos con el mismo formato son uno solo, aunque el sistema los haya partido.
+            if let last = runs.last, last.style == style { runs[runs.count - 1].text += piece } else { runs.append((style, piece)) }
+        }
+        var out = ""
+        for run in runs {
+            let core = run.text.trimmingCharacters(in: .whitespaces)
+            guard !core.isEmpty, run.style != Style() else { out += run.text; continue }
+            // Los espacios de los bordes van fuera de los símbolos: «**hola **» no sería negrita.
+            let lead = String(run.text.prefix(while: { $0 == " " }))
+            let trail = String(run.text.reversed().prefix(while: { $0 == " " }))
+            var piece = core
+            if run.style.italic { piece = "*" + piece + "*" }
+            if run.style.bold { piece = "**" + piece + "**" }
+            if let link = run.style.link { piece = "[" + piece + "](" + link + ")" }
+            if let ink = run.style.ink { piece = "{{" + ink + "|" + piece + "}}" }
+            else if let wash = run.style.wash { piece = "{{" + wash + "_bg|" + piece + "}}" }
+            out += lead + piece + trail
+        }
         return out
     }
 
@@ -256,7 +317,7 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         }
         setFrameSize(contentSize)
         if let e = editing {
-            if e.r < texts.count, e.c < cols { editor?.frame = editorFrame(e.r, e.c) } else { cancelEdit() }
+            if e.r < texts.count, e.c < cols { cellText?.frame = editorFrame(e.r, e.c) } else { cancelEdit() }
         }
         invalidateIntrinsicContentSize()
         needsDisplay = true
@@ -375,9 +436,17 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         return (p.y >= oy ? r : nil, p.x >= ox ? c : nil)
     }
 
+    /// La columna cuyo borde derecho está bajo el puntero, con un margen cómodo para acertar.
+    private func edgeColumn(at p: NSPoint) -> Int? {
+        guard editable, p.y >= oy, p.y <= oy + gridHeight else { return nil }
+        for c in 1..<colX.count where abs(p.x - (ox + colX[c])) <= 4 { return c - 1 }
+        return nil
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         inside = bounds.contains(p)
+        edgeHot = edgeColumn(at: p)
         if let hit = cell(at: p) { hover = hit }
         else {
             // En el margen se mantiene la otra coordenada: así se puede llegar al asa sin que desaparezca.
@@ -397,6 +466,7 @@ final class TableGridView: NSView, NSTextFieldDelegate {
     override func mouseExited(with event: NSEvent) {
         inside = false
         hover = nil
+        edgeHot = nil
         if hotHandle != nil { hotHandle = nil; NSCursor.arrow.set() }
     }
 
@@ -440,15 +510,23 @@ final class TableGridView: NSView, NSTextFieldDelegate {
 
     // MARK: Editar una celda
 
+    /// El mismo hueco exacto en el que se pinta el texto: al entrar en la celda no se mueve ni una letra.
     private func editorFrame(_ r: Int, _ c: Int) -> NSRect {
-        cellRect(r, c).insetBy(dx: Self.padX - 2, dy: Self.padY - 1)
+        cellRect(r, c).insetBy(dx: Self.padX, dy: Self.padY)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard editable else { return }
         let p = convert(event.locationInWindow, from: nil)
-        if let hit = cell(at: p) { beginEdit(hit.r, hit.c); return }
-        if editor != nil { window?.makeFirstResponder(self) }
+        // El borde entre dos columnas: arrastrarlo ensancha o estrecha la de su izquierda.
+        if let c = edgeColumn(at: p) { trackWidth(of: c, from: p); return }
+        if let hit = cell(at: p) {
+            // En la celda que ya se está escribiendo, el clic es para el texto.
+            if let e = editing, e.r == hit.r, e.c == hit.c, let view = cellText { view.mouseDown(with: event); return }
+            beginEdit(hit.r, hit.c, click: event)
+            return
+        }
+        if cellText != nil { commitEdit() }
         let b = band(at: p)
         if rightBar.insetBy(dx: -3, dy: 0).contains(p) { addColumn(); return }
         if bottomBar.insetBy(dx: 0, dy: -3).contains(p) { addRow(); return }
@@ -579,86 +657,175 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func beginEdit(_ r: Int, _ c: Int) {
-        if editor != nil { window?.makeFirstResponder(self) }   // cierra (y guarda) la celda anterior
-        guard r < rows.count else { return }
-        let field = NSTextField(string: SimpleTable.split(c < rows[r].count ? rows[r][c] : "").text)
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = .systemFont(ofSize: Self.fontSize, weight: r == 0 ? .medium : .regular)
-        field.cell?.wraps = true
-        field.cell?.isScrollable = false
-        field.usesSingleLineMode = false
-        field.lineBreakMode = .byWordWrapping
-        field.delegate = self
-        field.frame = editorFrame(r, c)
-        addSubview(field)
-        editor = field
+    /// Arrastrar el borde de una columna: el ancho se ve cambiar mientras se mueve y se guarda al soltar.
+    private func trackWidth(of c: Int, from start: NSPoint) {
+        if cellText != nil { commitEdit() }
+        guard let window, !rows.isEmpty, c + 1 < colX.count else { return }
+        let before = rows
+        let startWidth = colX[c + 1] - colX[c]
+        while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let p = convert(event.locationInWindow, from: nil)
+            let width = Int(max(48, min(900, startWidth + p.x - start.x)).rounded())
+            var copy = rows
+            while copy[0].count <= c { copy[0].append("") }
+            copy[0][c] = "{w:\(width)} " + SimpleTable.withoutWidth(copy[0][c])
+            if copy != rows { rows = copy }
+            NSCursor.resizeLeftRight.set()
+            if event.type == .leftMouseUp { break }
+        }
+        if rows != before { onChange?(rows) }
+    }
+
+    /// Entra a escribir en una celda. El texto se queda como estaba —mismo tamaño, misma negrita, mismo color—
+    /// y el cursor cae donde se ha pulsado, como en Notion.
+    private func beginEdit(_ r: Int, _ c: Int, click: NSEvent? = nil) {
+        if cellText != nil { commitEdit() }
+        guard r < rows.count, r < texts.count, c < texts[r].count else { return }
+        let view = CellTextView(frame: editorFrame(r, c))
+        view.isRichText = true
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.drawsBackground = false
+        view.focusRingType = .none
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.insertionPointColor = .labelColor
+        view.textStorage?.setAttributedString(texts[r][c])
+        view.typingAttributes = Self.baseAttributes(header: r == 0)
+        view.delegate = self
+        addSubview(view)
+        cellText = view
         editing = (r, c)
+        editOriginal = SimpleTable.split(c < rows[r].count ? rows[r][c] : "").text
+        if let layout = view.layoutManager, let container = view.textContainer {
+            layout.ensureLayout(for: container)
+            liveHeight = ceil(layout.usedRect(for: container).height)
+        }
         needsDisplay = true
-        window?.makeFirstResponder(field)
-        // Al seleccionar texto dentro de la celda sale la barrita de negrita y cursiva, como en el resto de la página.
-        if let text = field.currentEditor() {
-            selectionWatch = NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: text, queue: .main) { [weak self] _ in
-                self?.updateCellBar()
-            }
+        window?.makeFirstResponder(view)
+        if let click { view.mouseDown(with: click) } else { view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0)) }
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    /// La altura del texto la última vez que se recolocó la tabla mientras se escribía.
+    private var liveHeight: CGFloat = 0
+
+    /// Lo escrito hasta ahora, ya en Markdown.
+    private func liveText() -> String? { cellText.map { Self.markdown(from: $0.attributedString()) } }
+
+    /// Mientras se escribe, la fila crece o encoge con el texto. Se guarda al salir de la celda.
+    func textDidChange(_ notification: Notification) {
+        guard let e = editing, e.r < rows.count, let view = cellText, let layout = view.layoutManager, let container = view.textContainer else { return }
+        // Solo se recoloca la tabla cuando el texto gana o pierde un renglón: teclear no debe costar nada.
+        layout.ensureLayout(for: container)
+        let needed = ceil(layout.usedRect(for: container).height)
+        guard needed != liveHeight, let text = liveText() else { return }
+        liveHeight = needed
+        var copy = rows
+        while copy[e.r].count <= e.c { copy[e.r].append("") }
+        let fresh = SimpleTable.compose(from: copy[e.r][e.c], color: SimpleTable.split(copy[e.r][e.c]).color, text: text)
+        guard fresh != copy[e.r][e.c] else { return }
+        copy[e.r][e.c] = fresh
+        rows = copy
+    }
+
+    func textDidEndEditing(_ notification: Notification) { commitEdit() }
+
+    func textViewDidChangeSelection(_ notification: Notification) { updateCellBar() }
+
+    /// Teclas dentro de la celda: Tab pasa a la siguiente, Intro baja a la de debajo, las flechas saltan de celda
+    /// al llegar al borde del texto y Esc termina.
+    func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard let e = editing else { return false }
+        let cols = texts.first?.count ?? 0
+        func go(_ r: Int, _ c: Int) -> Bool {
+            guard r >= 0, r < texts.count, c >= 0, c < cols else { commitEdit(); window?.makeFirstResponder(self); return true }
+            beginEdit(r, c)
+            return true
+        }
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): return go(e.r + 1, e.c)
+        case #selector(NSResponder.insertTab(_:)): return e.c + 1 < cols ? go(e.r, e.c + 1) : go(e.r + 1, 0)
+        case #selector(NSResponder.insertBacktab(_:)): return e.c > 0 ? go(e.r, e.c - 1) : go(e.r - 1, cols - 1)
+        case #selector(NSResponder.cancelOperation(_:)):
+            commitEdit()
+            window?.makeFirstResponder(self)
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            return onEdgeLine(textView, first: true) && e.r > 0 ? go(e.r - 1, e.c) : false
+        case #selector(NSResponder.moveDown(_:)):
+            return onEdgeLine(textView, first: false) && e.r + 1 < texts.count ? go(e.r + 1, e.c) : false
+        default: return false
         }
     }
 
-    private var selectionWatch: NSObjectProtocol?
+    /// ¿Está el cursor en el primer renglón de la celda (o en el último)?
+    private func onEdgeLine(_ view: NSTextView, first: Bool) -> Bool {
+        let length = (view.string as NSString).length
+        guard length > 0, let layout = view.layoutManager, let container = view.textContainer else { return true }
+        let location = min(view.selectedRange().location, length - 1)
+        let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: location), effectiveRange: nil)
+        let used = layout.usedRect(for: container)
+        return first ? line.minY <= used.minY + 1 : line.maxY >= used.maxY - 1
+    }
 
+    /// Al seleccionar texto dentro de la celda sale la barrita de negrita y cursiva, como en el resto de la página.
     private func updateCellBar() {
-        guard let field = editor, let text = field.currentEditor() as? NSTextView, let window, text.selectedRange().length > 0 else {
+        guard let text = cellText, let window, text.selectedRange().length > 0, window.firstResponder === text else {
             if FormatBar.shared.cellOwner === self { FormatBar.shared.hide() }
             return
         }
         FormatBar.shared.show(forCell: self, in: window, at: text.firstRect(forCharacterRange: text.selectedRange(), actualRange: nil)) { [weak self] kind in
             switch kind {
-            case .bold: self?.wrapCell("**")
-            case .italic: self?.wrapCell("*")
+            case .bold: self?.toggleMark(.cellBold, trait: .boldFontMask)
+            case .italic: self?.toggleMark(.cellItalic, trait: .italicFontMask)
             default: break
             }
         }
     }
 
-    /// Pone o quita negrita o cursiva en lo seleccionado de la celda que se está escribiendo.
-    private func wrapCell(_ mark: String) {
-        guard let field = editor, let text = field.currentEditor() as? NSTextView else { return }
+    /// Pone o quita negrita o cursiva: en lo seleccionado, o en lo que se escriba a continuación si no hay nada seleccionado.
+    private func toggleMark(_ key: NSAttributedString.Key, trait: NSFontTraitMask) {
+        guard let text = cellText, let storage = text.textStorage else { return }
+        let manager = NSFontManager.shared
         let sel = text.selectedRange()
-        guard sel.length > 0 else { return }
-        let ns = text.string as NSString
-        let picked = ns.substring(with: sel)
-        let n = (mark as NSString).length
-        var range = sel
-        var fresh = mark + picked + mark
-        var select = NSRange(location: sel.location + n, length: sel.length)
-        if sel.length >= 2 * n, picked.hasPrefix(mark), picked.hasSuffix(mark) {
-            // Ya lo llevaba, con los símbolos dentro de la selección: se quita.
-            fresh = (picked as NSString).substring(with: NSRange(location: n, length: sel.length - 2 * n))
-            select = NSRange(location: sel.location, length: sel.length - 2 * n)
-        } else if sel.location >= n, NSMaxRange(sel) + n <= ns.length,
-                  ns.substring(with: NSRange(location: sel.location - n, length: n)) == mark,
-                  ns.substring(with: NSRange(location: NSMaxRange(sel), length: n)) == mark {
-            // Ya lo llevaba, con los símbolos justo fuera: se quita.
-            range = NSRange(location: sel.location - n, length: sel.length + 2 * n)
-            fresh = picked
-            select = NSRange(location: sel.location - n, length: sel.length)
+        if sel.length == 0 {
+            var typing = text.typingAttributes
+            let turnOn = typing[key] == nil
+            typing[key] = turnOn ? true : nil
+            if let font = typing[.font] as? NSFont {
+                typing[.font] = turnOn ? manager.convert(font, toHaveTrait: trait) : manager.convert(font, toNotHaveTrait: trait)
+            }
+            text.typingAttributes = typing
+            return
         }
-        guard text.shouldChangeText(in: range, replacementString: fresh) else { return }
-        text.replaceCharacters(in: range, with: fresh)
+        var everywhere = true
+        storage.enumerateAttribute(key, in: sel) { value, _, stop in
+            if value == nil { everywhere = false; stop.pointee = true }
+        }
+        guard text.shouldChangeText(in: sel, replacementString: nil) else { return }
+        storage.beginEditing()
+        storage.enumerateAttribute(.font, in: sel) { value, range, _ in
+            guard let font = value as? NSFont else { return }
+            storage.addAttribute(.font, value: everywhere ? manager.convert(font, toNotHaveTrait: trait) : manager.convert(font, toHaveTrait: trait), range: range)
+        }
+        if everywhere { storage.removeAttribute(key, range: sel) } else { storage.addAttribute(key, value: true, range: sel) }
+        storage.endEditing()
         text.didChangeText()
-        text.setSelectedRange(select)
     }
 
     /// ⌘B y ⌘I mientras se escribe en una celda.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let field = editor, let text = field.currentEditor(), window?.firstResponder === text {
+        if let text = cellText, window?.firstResponder === text {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
             if flags == .command {
                 switch event.charactersIgnoringModifiers?.lowercased() {
-                case "b": wrapCell("**"); return true
-                case "i": wrapCell("*"); return true
+                case "b": toggleMark(.cellBold, trait: .boldFontMask); return true
+                case "i": toggleMark(.cellItalic, trait: .italicFontMask); return true
                 default: break
                 }
             }
@@ -666,25 +833,21 @@ final class TableGridView: NSView, NSTextFieldDelegate {
         return super.performKeyEquivalent(with: event)
     }
 
-    override var acceptsFirstResponder: Bool { true }
-
-    func controlTextDidEndEditing(_ obj: Notification) {
-        guard let field = editor, obj.object as? NSTextField === field, let e = editing else { return }
-        let new = field.stringValue.replacingOccurrences(of: "\n", with: " ")
+    /// Da por bueno lo escrito y lo guarda si ha cambiado.
+    private func commitEdit() {
+        guard let e = editing, let new = liveText() else { return }
         cancelEdit()
-        guard e.r < rows.count, e.c < rows[e.r].count else { return }
-        let parts = SimpleTable.split(rows[e.r][e.c])
-        if new != parts.text { set(e.r, e.c, color: parts.color, text: new) }
+        guard e.r < rows.count else { return }
+        if new != editOriginal { set(e.r, e.c, color: SimpleTable.split(e.c < rows[e.r].count ? rows[e.r][e.c] : "").color, text: new) }
     }
 
     private func cancelEdit() {
-        if let selectionWatch { NotificationCenter.default.removeObserver(selectionWatch); self.selectionWatch = nil }
         if FormatBar.shared.cellOwner === self { FormatBar.shared.hide() }
-        let field = editor
-        editor = nil
+        let view = cellText
+        cellText = nil
         editing = nil
-        field?.delegate = nil
-        DispatchQueue.main.async { field?.removeFromSuperview() }
+        view?.delegate = nil
+        DispatchQueue.main.async { view?.removeFromSuperview() }
         needsDisplay = true
     }
 

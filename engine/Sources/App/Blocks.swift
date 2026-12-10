@@ -38,7 +38,7 @@ struct PageBlocks: View {
         switch seg {
         case .table(let id, let rows):
             BlockChrome(onAdd: addAction(id, place), deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) },
-                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box) {
+                        dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box, handleDrop: 26) {
                 SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
             }
         case .database(let id, let dbId):

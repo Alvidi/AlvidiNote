@@ -25,6 +25,9 @@ struct BlockChrome<Content: View>: View {
     var onArchive: (() -> Void)? = nil
     /// Una línea suelta (una subpágina): además del asa, lleva los tres puntos y el botón derecho.
     var dots = false
+    /// Cuánto bajan el «+» y la flecha verde, para quedar a la altura de la primera línea de lo que acompañan
+    /// (una tabla deja un margen arriba para las asas de sus columnas).
+    var handleDrop: CGFloat = 0
     /// «Color»: pinta el fondo del bloque (nil: sin color).
     var onColor: ((String?) -> Void)? = nil
     /// «Mover a…»: llevar lo que enlaza (una subpágina, una base de datos) a otra página.
@@ -118,6 +121,7 @@ struct BlockChrome<Content: View>: View {
             .opacity(hover && onAdd != nil ? 1 : 0)
             .allowsHitTesting(onAdd != nil)
             .help("Añadir una línea debajo")
+            .padding(.top, handleDrop)
             // El asa: se arrastra para mover el bloque; pulsada sin mover, enseña su menú.
             BlockArrow().fill(Theme.green.opacity(0.85)).frame(width: 9, height: 12)
                 .frame(width: 20, height: 24)
@@ -128,6 +132,7 @@ struct BlockChrome<Content: View>: View {
                     .onChanged { if let dragId { drag?.changed(dragId, $0) } }
                     .onEnded { _ in if let dragId { drag?.ended(dragId) } })
                 .onTapGesture { showMenu() }
+                .padding(.top, handleDrop)
             content()
                 .overlay(alignment: .trailing) {
                     if dots, hover {

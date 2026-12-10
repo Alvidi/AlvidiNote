@@ -743,9 +743,11 @@ private extension DatabaseView {
     func moveColumn(_ name: String, by step: Int, in g: PropDef) {
         var options = g.options ?? []
         guard let from = options.firstIndex(where: { $0.name == name }) else { return }
-        let to = from + step
-        guard options.indices.contains(to) else { return }
-        options.swapAt(from, to)
+        // Varios pasos de una vez (al arrastrar): se queda en el borde si se pasa.
+        let to = min(max(from + step, 0), options.count - 1)
+        guard to != from else { return }
+        let moved = options.remove(at: from)
+        options.insert(moved, at: to)
         doc.updateSchema(schema.map { $0.id == g.id ? PropDef(id: g.id, name: g.name, type: g.type, options: options) : $0 })
     }
 
@@ -986,6 +988,10 @@ struct BoardColumn: View {
     @State private var renaming = false
     @State private var newName = ""
     @FocusState private var nameFocused: Bool
+    /// Cuánto se ha desplazado la columna mientras se arrastra de su cabecera.
+    @State private var dragX: CGFloat = 0
+    /// Ancho de una columna más el hueco hasta la siguiente.
+    private static let pitch: CGFloat = 272
 
     /// Guarda el nombre nuevo de la columna. Vale con Intro o con pulsar en cualquier otro sitio.
     private func commitName() {
@@ -1013,8 +1019,7 @@ struct BoardColumn: View {
                 } else if onRenameColumn != nil {
                     OptionChip(name: title, color: color)
                         .onTapGesture { newName = title; renaming = true }
-                        .help("Pulsa para cambiar el nombre. Arrástrala sobre otra columna para cambiarla de sitio.")
-                        .draggable(Self.columnPrefix + columnKey)
+                        .help("Pulsa para cambiar el nombre. Arrastra la cabecera a los lados para cambiar la columna de sitio.")
                     Text("\(rows.count)").font(.caption).foregroundStyle(.tertiary)
                     Spacer(minLength: 0)
                     if hoverHead {
@@ -1042,6 +1047,15 @@ struct BoardColumn: View {
             .contentShape(Rectangle())
             .onHover { hoverHead = $0 }
             .contextMenu { headMenu }
+            // La columna se cambia de sitio cogiéndola de su cabecera y llevándola a un lado: se mueve con el ratón
+            // y, al soltar, se queda en el hueco más cercano.
+            .gesture(DragGesture(minimumDistance: 8)
+                .onChanged { value in if onMoveColumn != nil, !renaming { dragX = value.translation.width } }
+                .onEnded { value in
+                    let steps = Int((value.translation.width / Self.pitch).rounded())
+                    withAnimation(.easeOut(duration: 0.15)) { dragX = 0 }
+                    if steps != 0, !renaming { onMoveColumn?(steps) }
+                })
             ForEach(rows) { row in
                 if editing == row.id {
                     BoardCardEditor(initial: row.title) { text in
@@ -1061,7 +1075,10 @@ struct BoardColumn: View {
         }
         .padding(10)
         .frame(width: 260, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(targeted ? Theme.green.opacity(0.12) : Color.primary.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(targeted ? Theme.green.opacity(0.12) : Color.primary.opacity(dragX != 0 ? 0.10 : 0.04)))
+        .overlay { if dragX != 0 { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.green, lineWidth: 1.5) } }
+        .offset(x: dragX)
+        .zIndex(dragX != 0 ? 1 : 0)
         .dropDestination(for: String.self) { ids, _ in
             for id in ids {
                 // Puede caer una tarjeta (cambia de columna) u otra columna (cambia de sitio).
