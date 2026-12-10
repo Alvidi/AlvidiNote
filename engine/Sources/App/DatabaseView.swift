@@ -342,6 +342,17 @@ struct DatabaseView: View {
     /// Tablero: el nombre de la columna que se está creando (nil = no se está creando ninguna).
     @State private var newColumn: String?
     @State private var markCache = CardMarkCache()
+    /// Tablero: la columna que se está arrastrando y cuántos huecos lleva recorridos.
+    @State private var columnDrag: (key: String, steps: Int)?
+
+    /// Cuánto se aparta una columna para dejarle el hueco a la que se arrastra.
+    private func columnShift(_ key: String, _ names: [String]) -> CGFloat {
+        guard let drag = columnDrag, key != drag.key, let from = names.firstIndex(of: drag.key), let i = names.firstIndex(of: key) else { return 0 }
+        let to = min(max(from + drag.steps, 0), names.count - 1)
+        if from < to, i > from, i <= to { return -272 }
+        if to < from, i >= to, i < from { return 272 }
+        return 0
+    }
 
     /// Las «Tareas» son siempre un tablero: no enseñan la opción de verlas como tabla.
     private var isTasks: Bool { schema.contains { $0.id == "tarea" && $0.type == .title } }
@@ -749,6 +760,7 @@ struct DatabaseView: View {
             // Las tarjetas se reparten por columnas de una pasada, en vez de filtrar toda la lista por cada columna.
             let grouped = Dictionary(grouping: visibleRows) { $0.props?[g.id]?.display ?? "" }
             let marks = cardMarks(visibleRows)
+            let names = (g.options ?? []).map(\.name)
             HScroll {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(columns, id: \.key) { col in
@@ -766,7 +778,16 @@ struct DatabaseView: View {
                                         onRenameColumn: col.key.isEmpty ? nil : { name, color in renameColumn(col.key, to: name, color: color, in: g) },
                                         onMoveColumn: col.key.isEmpty ? nil : { step in moveColumn(col.key, by: step, in: g) },
                                         onDropColumn: col.key.isEmpty ? nil : { moved in moveColumn(moved, onto: col.key, in: g) },
-                                        columnKey: col.key, marks: marks)
+                                        columnKey: col.key,
+                                        onDragColumn: col.key.isEmpty ? nil : { steps in
+                                            let next = steps.map { (key: col.key, steps: $0) }
+                                            guard next?.key != columnDrag?.key || next?.steps != columnDrag?.steps else { return }
+                                            columnDrag = next
+                                        },
+                                        stepsLeft: names.firstIndex(of: col.key) ?? 0,
+                                        stepsRight: names.firstIndex(of: col.key).map { names.count - 1 - $0 } ?? 0,
+                                        shift: columnShift(col.key, names),
+                                        marks: marks)
                         }
                     }
                     addColumn(to: g)
@@ -1074,6 +1095,13 @@ struct BoardColumn: View {
     /// Otra columna soltada encima de esta: ocupa su sitio.
     var onDropColumn: ((String) -> Void)? = nil
     var columnKey = ""
+    /// Mientras se arrastra esta columna: cuántos huecos lleva recorridos (nil al soltar).
+    var onDragColumn: ((Int?) -> Void)? = nil
+    /// Cuántos huecos puede moverse como mucho a cada lado.
+    var stepsLeft = 0
+    var stepsRight = 0
+    /// Desplazamiento para dejar sitio a la columna que otro está arrastrando.
+    var shift: CGFloat = 0
     /// Tarjetas que llevan algo escrito dentro (id → símbolo): se avisa con un simbolito.
     var marks: [String: String] = [:]
     /// Lo que viaja al arrastrar una columna, para distinguirla de una tarjeta.
@@ -1139,16 +1167,33 @@ struct BoardColumn: View {
             .padding(.horizontal, 4)
             .frame(minHeight: 24)
             .contentShape(Rectangle())
-            .onHover { hoverHead = $0 }
+            .onHover { inside in
+                hoverHead = inside
+                // La mano avisa de que la cabecera se puede coger para mover la columna.
+                if onMoveColumn != nil, !renaming, dragX == 0 { if inside { NSCursor.openHand.set() } else { NSCursor.arrow.set() } }
+            }
             .contextMenu { headMenu }
             // La columna se cambia de sitio cogiéndola de su cabecera y llevándola a un lado: se mueve con el ratón
             // y, al soltar, se queda en el hueco más cercano.
-            .gesture(DragGesture(minimumDistance: 8)
-                .onChanged { value in if onMoveColumn != nil, !renaming { dragX = value.translation.width } }
+            // El recorrido se mide sobre la ventana, no sobre la propia columna: como la columna se mueve con el ratón,
+            // medirlo sobre ella la hacía temblar y quedarse corta.
+            .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                .onChanged { value in
+                    guard onMoveColumn != nil, !renaming else { return }
+                    dragX = value.translation.width
+                    NSCursor.closedHand.set()
+                    // Las demás columnas se apartan para enseñar dónde va a caer.
+                    onDragColumn?(Int((value.translation.width / Self.pitch).rounded()))
+                }
                 .onEnded { value in
-                    let steps = Int((value.translation.width / Self.pitch).rounded())
-                    withAnimation(.easeOut(duration: 0.15)) { dragX = 0 }
-                    if steps != 0, !renaming { onMoveColumn?(steps) }
+                    guard onMoveColumn != nil, !renaming else { dragX = 0; onDragColumn?(nil); return }
+                    let steps = min(max(Int((value.translation.width / Self.pitch).rounded()), -stepsLeft), stepsRight)
+                    onDragColumn?(nil)
+                    if steps != 0 { onMoveColumn?(steps) }
+                    // Ya está en su hueco nuevo: solo le queda recorrer lo que falte hasta encajar.
+                    dragX = value.translation.width - CGFloat(steps) * Self.pitch
+                    withAnimation(.easeOut(duration: 0.18)) { dragX = 0 }
+                    NSCursor.arrow.set()
                 })
             ForEach(rows) { row in
                 if editing == row.id {
@@ -1171,7 +1216,9 @@ struct BoardColumn: View {
         .frame(width: 260, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 12).fill(targeted ? Theme.green.opacity(0.12) : Color.primary.opacity(dragX != 0 ? 0.10 : 0.04)))
         .overlay { if dragX != 0 { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.green, lineWidth: 1.5) } }
-        .offset(x: dragX)
+        .offset(x: dragX + shift)
+        // Apartarse se anima; volver a cero al soltar no, porque en ese momento las columnas ya están recolocadas.
+        .animation(shift == 0 ? nil : .easeOut(duration: 0.15), value: shift)
         .zIndex(dragX != 0 ? 1 : 0)
         .dropDestination(for: String.self) { ids, _ in
             for id in ids {
