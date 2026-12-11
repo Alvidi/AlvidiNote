@@ -29,12 +29,12 @@ struct NewsScreen: View {
                 }
                 NewsSourcePicker()
                 Button { managing = true } label: {
-                    Label("Añadir", systemImage: "plus").font(.callout)
+                    Label("Periódicos", systemImage: "square.grid.2x2").font(.callout)
                         .padding(.horizontal, 10).frame(height: 28)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .help("Añadir periódicos y ordenarlos en grupos")
+                .help("Tus periódicos: añadirlos, quitarlos y ordenarlos en grupos")
             }
             Divider()
         }
@@ -43,6 +43,10 @@ struct NewsScreen: View {
     var body: some View {
         let names = !source.isEmpty ? Set([source]) : (group.isEmpty ? Set<String>() : store.names(inGroup: group))
         let shown = names.isEmpty ? store.items : store.items.filter { names.contains($0.source) }
+        // «Tus periódicos» es una pantalla propia, igual que Enlaces web, no una ventanita encima.
+        if managing {
+            NewsSourcesScreen(onClose: { managing = false }, onRead: { name in groupRaw = ""; sourceRaw = name; managing = false })
+        } else {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -135,7 +139,7 @@ struct NewsScreen: View {
         .pullToRefresh("prensa") { await store.refresh() }
         .navigationTitle("Prensa")
         .onAppear { store.refreshIfStale() }
-        .sheet(isPresented: $managing) { NewsSourcesSheet().environmentObject(store) }
+        }
     }
 
     /// Actualiza y sube arriba, a lo más reciente.
@@ -472,9 +476,13 @@ enum NewsSaver {
 }
 
 /// Tus periódicos, ordenados en columnas: una por grupo. Se arrastran de una a otra.
-private struct NewsSourcesSheet: View {
+/// «Tus periódicos»: una pantalla como la de Enlaces web. Cada periódico es una ficha con su icono; se ordenan en
+/// grupos arrastrándolos, y al pulsar uno se lee solo ese.
+private struct NewsSourcesScreen: View {
+    let onClose: () -> Void
+    /// Volver a Prensa leyendo solo este periódico.
+    let onRead: (String) -> Void
     @EnvironmentObject var store: NewsStore
-    @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var message = ""
     @State private var searching = false
@@ -486,6 +494,7 @@ private struct NewsSourcesSheet: View {
     @State private var newGroupFor: String?
     /// El periódico que se está arrastrando.
     @State private var dragging: String?
+    @FocusState private var addressFocused: Bool
 
     private var groupNames: [String] { store.groups + pending.filter { !store.groups.contains($0) } }
 
@@ -504,9 +513,10 @@ private struct NewsSourcesSheet: View {
     }
 
     private func grid(_ list: [NewsSource]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
             ForEach(list) { source in
                 NewsSourceTile(source: source, groups: groupNames,
+                               onOpen: { onRead(source.name) },
                                onDrag: { dragging = source.id },
                                onNewGroup: { newGroupFor = source.id; newName = ""; naming = true })
             }
@@ -514,32 +524,47 @@ private struct NewsSourcesSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Tus periódicos").font(.title2.weight(.semibold))
-                Text("Arrástralos para cambiarlos de grupo. En Prensa lees por grupo.").font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button { newGroupFor = nil; newName = ""; naming = true } label: { Label("Nuevo grupo", systemImage: "folder.badge.plus") }
-                    .disabled(store.sources.isEmpty)
-                Button("Listo") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-            HStack {
-                TextField("Añadir un periódico: pega aquí su web, por ejemplo marca.com", text: $address)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(addAddress)
-                if searching { ProgressView().controlSize(.small) }
-                Button("Añadir", action: addAddress).disabled(searching || address.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Theme.red) }
-            Text("Vale la dirección principal de la web: AlvidiNote busca sola dónde publica sus noticias. Si alguna no se deja, busca «RSS de» y el nombre de la web y pega esa dirección.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            // Igual que Enlaces web: cada grupo en su hueco, con su título, y arriba lo que no tiene grupo.
-            ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    if groupNames.isEmpty {
-                        grid(store.sources)
-                    } else {
-                        let loose = store.sources.filter { ($0.group ?? "").isEmpty }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: onClose) { Label("Prensa", systemImage: "chevron.left") }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Volver a las noticias")
+                    .padding(.top, 22)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Periódicos").font(.system(size: 34, weight: .bold))
+                    Spacer()
+                    if !store.sources.isEmpty {
+                        Button { newGroupFor = nil; newName = ""; naming = true } label: { Label("Nuevo grupo", systemImage: "folder.badge.plus") }
+                            .help("Un hueco con nombre para juntar varios periódicos")
+                    }
+                    Button { addressFocused = true } label: { Label("Añadir periódico", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent).tint(Theme.green)
+                }
+                .padding(.top, 6)
+                Text("Las webs de las que lees noticias. Al pulsar una, lees solo esa. Arrástralas para cambiarlas de grupo.")
+                    .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 16)
+                HStack {
+                    TextField("Pega aquí la web de un periódico, por ejemplo marca.com", text: $address)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($addressFocused)
+                        .onSubmit(addAddress)
+                    if searching { ProgressView().controlSize(.small) }
+                    Button("Añadir", action: addAddress).disabled(searching || address.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .frame(maxWidth: 620)
+                if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Theme.red).padding(.top, 4) }
+                Text("Vale la dirección principal: AlvidiNote busca sola dónde publica sus noticias. Si alguna no se deja, busca «RSS de» y el nombre de la web y pega esa dirección.")
+                    .font(.caption).foregroundStyle(.tertiary).padding(.top, 4).padding(.bottom, 24)
+                if store.sources.isEmpty {
+                    Text("Todavía no hay ninguno. Añade el primero arriba.").foregroundStyle(.tertiary)
+                }
+                if groupNames.isEmpty {
+                    grid(store.sources)
+                } else {
+                    // Con grupos: cada uno en su hueco, y arriba lo que aún no tiene grupo.
+                    let loose = store.sources.filter { ($0.group ?? "").isEmpty }
+                    VStack(alignment: .leading, spacing: 26) {
                         if !loose.isEmpty {
                             GroupSection(name: nil, empty: false, onDropHere: { drop(into: nil) }) { grid(loose) }
                         }
@@ -558,13 +583,12 @@ private struct NewsSourcesSheet: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
             }
-            .frame(height: 460)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 48).padding(.bottom, 40)
+            .frame(maxWidth: .infinity, minHeight: 400, alignment: .top)
         }
-        .padding(20)
-        .frame(width: 860)
+        .navigationTitle("Periódicos")
         .alert("Nuevo grupo", isPresented: $naming) {
             TextField("Nombre del grupo", text: $newName)
             Button("Crear", action: createGroup)
@@ -587,17 +611,37 @@ private struct NewsSourcesSheet: View {
     }
 }
 
-/// Un periódico en su grupo: una ficha con su inicial y su nombre. Se arrastra a otro grupo, o se cambia con el botón derecho.
+/// Un periódico con aspecto de app, igual que un enlace web: su icono, su nombre y su dirección.
 private struct NewsSourceTile: View {
     let source: NewsSource
     let groups: [String]
+    let onOpen: () -> Void
     let onDrag: () -> Void
     let onNewGroup: () -> Void
     @EnvironmentObject var store: NewsStore
+    @EnvironmentObject var links: LinkStore
     @State private var hover = false
+
+    /// La web del periódico, sacada de la dirección de sus noticias («feeds.elpais.com/…» → «elpais.com»).
+    private var site: String {
+        guard let host = URL(string: source.feed)?.host else { return source.feed }
+        var parts = host.split(separator: ".").map(String.init)
+        if parts.count > 2, ["feeds", "feed", "rss", "www", "api", "e00-"].contains(parts[0]) { parts.removeFirst() }
+        return parts.joined(separator: ".")
+    }
+
+    /// El icono se busca y se guarda con el mismo sistema que los de Enlaces web.
+    private var asLink: LinkItem { LinkItem(id: "prensa-" + source.id, title: source.name, url: "https://" + site) }
 
     @ViewBuilder
     private var menu: some View {
+        Button { onOpen() } label: { Label("Leer solo este periódico", systemImage: "newspaper") }
+        Button { if let url = URL(string: "https://" + site) { NSWorkspace.shared.open(url) } } label: { Label("Abrir su web en el navegador", systemImage: "safari") }
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(source.feed, forType: .string)
+        } label: { Label("Copiar la dirección", systemImage: "doc.on.doc") }
+        Button { links.refreshIcon(for: asLink) } label: { Label("Actualizar icono", systemImage: "arrow.clockwise") }
         Menu {
             ForEach(groups, id: \.self) { name in
                 Button { store.setGroup(source.id, name) } label: {
@@ -609,43 +653,40 @@ private struct NewsSourceTile: View {
             Button("Nuevo grupo…") { onNewGroup() }
         } label: { Label("Mover al grupo", systemImage: "folder") }
         Divider()
-        Button("Quitar el periódico", role: .destructive) { store.remove(source.id) }
+        Button(role: .destructive) { store.remove(source.id) } label: { Label("Quitar el periódico", systemImage: "trash") }
     }
 
     var body: some View {
+        let _ = links.iconRevision
+        let failed = store.failed.contains(source.name), quiet = store.quiet.contains(source.name)
         // No es un botón a propósito: un botón se queda el ratón y no dejaría arrastrar.
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7).fill(Theme.green.opacity(0.85))
-                Text(String(source.name.prefix(1)).uppercased()).font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+        VStack(spacing: 8) {
+            LinkIcon(link: asLink, size: 56)
+            Text(source.name).font(.callout.weight(.medium)).lineLimit(3).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 4) {
+                // Aviso: de aquí no llega nada. Amarillo si se lee pero no trae noticias recientes; rojo si ni se puede leer.
+                if failed || quiet {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(failed ? Theme.red : Theme.yellow)
+                }
+                Text(site).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             }
-            .frame(width: 28, height: 28)
-            Text(source.name).font(.callout.weight(.medium)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 2)
-            // Aviso: de aquí no llega nada. Amarillo si se lee pero no trae noticias recientes; rojo si ni se puede leer.
-            if store.failed.contains(source.name) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.red)
-                    .help("No se ha podido leer esta web en la última actualización.")
-            } else if store.quiet.contains(source.name) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.yellow)
-                    .help("No ha llegado ninguna noticia de aquí ni hoy ni ayer. Puede que publique poco, o que la dirección no sea la buena.")
-            }
-            Menu { menu } label: { Image(systemName: "ellipsis").frame(width: 18, height: 16).contentShape(Rectangle()) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .opacity(hover ? 1 : 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        .padding(12)
+        .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
         .pressGlow(12)
         .contentShape(Rectangle())
-        .onHover { hover = $0 }
+        .onTapGesture { onOpen() }
         .onDrag {
             onDrag()
             return NSItemProvider(object: source.id as NSString)
         }
+        .onHover { hover = $0 }
+        .onAppear { links.ensureIcon(for: asLink) }
+        .help(failed ? "No se ha podido leer esta web en la última actualización."
+              : quiet ? "No ha llegado ninguna noticia de aquí ni hoy ni ayer. Puede que publique poco, o que la dirección no sea la buena."
+              : source.feed)
         .contextMenu { menu }
-        .help(source.feed)
     }
 }
 
