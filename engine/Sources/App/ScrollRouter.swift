@@ -68,8 +68,26 @@ final class ScrollRouter {
     private var pullSum: CGFloat = 0
     private static let pullNeeded: CGFloat = 110
 
+    /// Lo que los dedos han tirado hacia abajo en este gesto, cuente o no: para poder decir en el diario por qué no contó.
+    private var rawPull: CGFloat = 0
+    private var nearTop = false
+
     private func trackPull(_ scroll: NSScrollView, _ event: NSEvent, in window: NSWindow) {
         let pull = PullRefresh.shared
+        // Un tirón claro hacia abajo estando arriba que no llega a recargar se apunta con su motivo (solo acciones, nada de contenido).
+        switch event.phase {
+        case .began: rawPull = 0; nearTop = overscrollTop(scroll) >= -40
+        case .changed: if event.scrollingDeltaY > 0 { rawPull += event.scrollingDeltaY }
+        case .ended:
+            if nearTop, rawPull > 160, !pullArmed {
+                let big = window.contentView.map { scroll.frame.height > $0.bounds.height * 0.6 && scroll.frame.width > 480 } ?? false
+                let why = !pull.isActive ? "esta pantalla no tiene nada que recargar ahora"
+                    : !big ? "la zona es pequeña (\(Int(scroll.frame.width))×\(Int(scroll.frame.height)))"
+                    : "no estaba arriba del todo (\(Int(overscrollTop(scroll))); contado \(Int(pullSum)) de \(Int(Self.pullNeeded)))"
+                Journal.log("Tirón hacia abajo que no recarga: " + why)
+            }
+        default: break
+        }
         guard pull.isActive || pullArmed else { return }
         // Solo cuenta la zona grande de la pantalla, no un panel lateral ni un cuadro de texto.
         guard let content = window.contentView, scroll.frame.height > content.bounds.height * 0.6, scroll.frame.width > 480 else { return }
