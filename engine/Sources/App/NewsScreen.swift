@@ -11,6 +11,8 @@ struct NewsScreen: View {
     @AppStorage("prensaGrupo") private var groupRaw = ""
     /// El periódico elegido para leer solo de él (vacío: ninguno). También lo comparte Inicio.
     @AppStorage("prensaPeriodico") private var sourceRaw = ""
+    /// Se ha bajado lo bastante como para perder de vista la cabecera: sale el botón flotante de «lo último».
+    @State private var scrolledFar = false
 
     private var group: String { store.groups.contains(groupRaw) ? groupRaw : "" }
     private var source: String { store.sources.contains { $0.name == sourceRaw } ? sourceRaw : "" }
@@ -48,14 +50,32 @@ struct NewsScreen: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text("Prensa").font(.system(size: 34, weight: .bold))
                         Spacer()
-                        if store.loading { ProgressView().controlSize(.small) }
-                        SoloButton(kind: .news)
-                        Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                        // Las herramientas de la sección, juntas en una pastilla en vez de sueltas.
+                        HStack(spacing: 2) {
+                            if Solo.current == nil {
+                                SoloButton(kind: .news).frame(width: 30, height: 26)
+                                Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 14)
+                            }
+                            Button { latest(proxy) } label: {
+                                Group {
+                                    if store.loading { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                                }
+                                .frame(width: 30, height: 26).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                             .help("Actualizar").disabled(store.loading || store.sources.isEmpty)
+                        }
+                        .padding(.horizontal, 4).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
                     }
                     Text(subtitle).font(.callout).foregroundStyle(.secondary)
                 }
                 .padding(.top, 48)
+                .id("prensa-arriba")
+                // Avisa (solo al cruzar el umbral) de si la cabecera ya no se ve.
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: NewsTopKey.self, value: geo.frame(in: .named("prensa")).maxY < -200)
+                })
 
                 if store.sources.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -81,6 +101,29 @@ struct NewsScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 48).padding(.bottom, 40)
         }
+        .coordinateSpace(name: "prensa")
+        .onPreferenceChange(NewsTopKey.self) { far in if far != scrolledFar { withAnimation(.easeOut(duration: 0.15)) { scrolledFar = far } } }
+        // Con la lista muy bajada, un botón a mano para volver arriba con lo último, sin tener que subir.
+        .overlay(alignment: .bottomTrailing) {
+            if scrolledFar {
+                Button { latest(proxy) } label: {
+                    HStack(spacing: 6) {
+                        if store.loading { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.up") }
+                        Text("Lo último")
+                    }
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .background(Capsule().fill(.regularMaterial))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(20)
+                .help("Subir arriba y actualizar")
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
         // Al abrir o cerrar el panel la rejilla cambia de ancho y se recoloca: la lista vuelve a la noticia
         // que se ha abierto (o a la que se estaba leyendo), para no perder por dónde se iba.
         .onChange(of: store.reading?.id) { old, new in
@@ -95,6 +138,18 @@ struct NewsScreen: View {
         .sheet(isPresented: $managing) { NewsSourcesSheet().environmentObject(store) }
     }
 
+    /// Actualiza y sube arriba, a lo más reciente.
+    private func latest(_ proxy: ScrollViewProxy) {
+        Journal.log("Prensa: sube arriba y actualiza")
+        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("prensa-arriba", anchor: .top) }
+        guard !store.loading, !store.sources.isEmpty else { return }
+        Task {
+            await store.refresh()
+            // Al llegar noticias nuevas la lista crece por arriba: se vuelve a colocar al principio.
+            proxy.scrollTo("prensa-arriba", anchor: .top)
+        }
+    }
+
     private var subtitle: String {
         var parts: [String] = []
         if let when = store.lastUpdate { parts.append("Actualizado " + relativeDate(isoString(when))) }
@@ -103,6 +158,12 @@ struct NewsScreen: View {
         if !quiet.isEmpty { parts.append("⚠︎ Sin noticias desde antes de ayer: " + quiet.joined(separator: ", ")) }
         return parts.isEmpty ? "Las últimas noticias de tus periódicos." : parts.joined(separator: " · ")
     }
+}
+
+/// ¿Se ha perdido de vista la cabecera de Prensa?
+private struct NewsTopKey: PreferenceKey {
+    static var defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 private let isoOut: ISO8601DateFormatter = {
@@ -139,7 +200,7 @@ struct NewsStamp: View {
     }
 }
 
-private struct NewsChip: View {
+struct NewsChip: View {
     let title: String
     let selected: Bool
     /// Más discreto: los periódicos, cuando encima van los grupos.

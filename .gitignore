@@ -15,3 +15,6 @@ data antes de restaurar*/
 # Tus datos son tuyos: la carpeta data se sube vacía
 data/*
 !data/.gitkeep
+
+# Datos de prueba que solo están en un Mac
+engine/Tests/local/

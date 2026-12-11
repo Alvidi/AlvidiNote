@@ -8,6 +8,8 @@ struct LinkItem: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var title: String
     var url: String
+    /// El grupo en el que está (solo las webs). Sin grupo: nil.
+    var group: String? = nil
 
     /// Una carpeta o un archivo de este Mac (su dirección empieza por file://), no una web.
     var isLocal: Bool { url.hasPrefix("file://") }
@@ -25,6 +27,32 @@ final class LinkStore: ObservableObject {
     @Published private(set) var links: [LinkItem] = []
     var web: [LinkItem] { links.filter { !$0.isLocal } }
     var local: [LinkItem] { links.filter { $0.isLocal } }
+    /// Los grupos de las webs, en el orden en que aparecen sus enlaces.
+    var groups: [String] {
+        var out: [String] = []
+        for link in web { if let g = link.group, !g.isEmpty, !out.contains(g) { out.append(g) } }
+        return out
+    }
+
+    /// Mete un enlace web en un grupo (nil o vacío: lo deja sin grupo).
+    func setGroup(_ id: String, _ group: String?) {
+        guard let i = links.firstIndex(where: { $0.id == id }), !links[i].isLocal else { return }
+        let name = group?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard links[i].group != (name.isEmpty ? nil : name) else { return }
+        links[i].group = name.isEmpty ? nil : name
+        Journal.log("Enlaces: «\(links[i].title)» pasa a " + (name.isEmpty ? "sin grupo" : "«\(name)»"))
+        persist()
+    }
+
+    /// Cambia el nombre de un grupo. Con el nombre vacío lo deshace: sus enlaces quedan sin grupo.
+    func renameGroup(_ old: String, to new: String) {
+        let name = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != old else { return }
+        for i in links.indices where links[i].group == old { links[i].group = name.isEmpty ? nil : name }
+        Journal.log(name.isEmpty ? "Enlaces: deshace el grupo «\(old)»" : "Enlaces: el grupo «\(old)» pasa a llamarse «\(name)»")
+        persist()
+    }
+
     /// Sube cuando llega un icono nuevo, para que se repinte.
     @Published private(set) var iconRevision = 0
     private var root: URL?
@@ -142,6 +170,8 @@ final class LinkStore: ObservableObject {
         Journal.log("Enlaces: arrastra «\(links.first { $0.id == id }?.title ?? id)» sobre «\(links.first { $0.id == target }?.title ?? target)»")
         guard id != target, let from = links.firstIndex(where: { $0.id == id }), let to = links.firstIndex(where: { $0.id == target }),
               links[from].isLocal == links[to].isLocal else { return }
+        // Soltado sobre un enlace de otro grupo, se queda en ese grupo.
+        links[from].group = links[to].group
         links.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         persist()
     }
@@ -260,8 +290,31 @@ struct LinksScreen: View {
     @EnvironmentObject var store: LinkStore
     @State private var editing: LinkDraft?
     @State private var dropping = false
+    /// Grupos recién creados que todavía no tienen ningún enlace dentro.
+    @State private var pending: [String] = []
+    @State private var naming = false
+    @State private var newName = ""
+    /// El enlace que irá al grupo que se está creando (si se creó desde su menú).
+    @State private var newGroupFor: String?
     private var items: [LinkItem] { local ? store.local : store.web }
     private var title: String { local ? "Enlaces locales" : "Enlaces web" }
+    private var groupNames: [String] { local ? [] : store.groups + pending.filter { !store.groups.contains($0) } }
+
+    private func grid(_ links: [LinkItem]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
+            ForEach(links) { link in
+                LinkTile(link: link, groups: groupNames, onEdit: { editing = LinkDraft(link: link, isNew: false) },
+                         onNewGroup: { newGroupFor = link.id; newName = ""; naming = true })
+            }
+        }
+    }
+
+    private func createGroup() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if let id = newGroupFor { store.setGroup(id, name) } else if !groupNames.contains(name) { pending.append(name) }
+        newGroupFor = nil
+    }
 
     var body: some View {
         ScrollView {
@@ -269,6 +322,10 @@ struct LinksScreen: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title).font(.system(size: 34, weight: .bold))
                     Spacer()
+                    if !local, !items.isEmpty {
+                        Button { newGroupFor = nil; newName = ""; naming = true } label: { Label("Nuevo grupo", systemImage: "folder.badge.plus") }
+                            .help("Un hueco con nombre para juntar varias webs")
+                    }
                     Button {
                         if local { pickLocal() } else { editing = LinkDraft(link: LinkItem(title: "", url: ""), isNew: true) }
                     } label: {
@@ -278,15 +335,30 @@ struct LinksScreen: View {
                 }
                 .padding(.top, 48)
                 Text(local ? "Las carpetas de tus proyectos. Al pulsar una se abre en el Finder. Para añadirlas, arrástralas aquí."
-                           : "Tus webs a mano. Al pulsar una se abre en tu navegador.")
+                           : "Tus webs a mano. Al pulsar una se abre en tu navegador. Arrástralas para ordenarlas o cambiarlas de grupo.")
                     .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
                 if items.isEmpty {
                     Text(local ? "Todavía no hay ninguna. Arrastra aquí la carpeta de un proyecto desde el Finder."
                                : "Todavía no hay ninguna. Añade la primera, por ejemplo tu correo.").foregroundStyle(.tertiary)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
-                    ForEach(items) { link in
-                        LinkTile(link: link, onEdit: { editing = LinkDraft(link: link, isNew: false) })
+                if groupNames.isEmpty {
+                    grid(items)
+                } else {
+                    // Con grupos: cada uno en su hueco, y arriba lo que aún no tiene grupo.
+                    let loose = items.filter { ($0.group ?? "").isEmpty }
+                    VStack(alignment: .leading, spacing: 26) {
+                        if !loose.isEmpty {
+                            LinkGroupSection(name: nil, empty: false) { grid(loose) }
+                        }
+                        ForEach(groupNames, id: \.self) { name in
+                            let inside = items.filter { $0.group == name }
+                            LinkGroupSection(name: name, empty: inside.isEmpty,
+                                             onRename: { new in
+                                                 pending = pending.map { $0 == name ? new : $0 }.filter { !$0.isEmpty }
+                                                 store.renameGroup(name, to: new)
+                                             },
+                                             onRemove: { pending.removeAll { $0 == name }; store.renameGroup(name, to: "") }) { grid(inside) }
+                        }
                     }
                 }
             }
@@ -302,6 +374,13 @@ struct LinksScreen: View {
         }
         .navigationTitle(title)
         .sheet(item: $editing) { LinkEditor(draft: $0).environmentObject(store) }
+        .alert("Nuevo grupo", isPresented: $naming) {
+            TextField("Nombre del grupo", text: $newName)
+            Button("Crear", action: createGroup)
+            Button("Cancelar", role: .cancel) { newGroupFor = nil }
+        } message: {
+            Text(newGroupFor == nil ? "Después arrastra dentro las webs que quieras." : "La web pasará a este grupo.")
+        }
     }
 
     private func pickLocal() {
@@ -313,6 +392,79 @@ struct LinksScreen: View {
         panel.message = "Elige las carpetas (o archivos) que quieres tener a mano."
         guard panel.runModal() == .OK else { return }
         panel.urls.forEach { store.addLocal($0) }
+    }
+}
+
+/// Un grupo de webs: su nombre encima (se cambia con doble clic) y sus enlaces debajo. Soltar una web aquí la mete en él.
+/// Sin nombre es el hueco de «sin grupo».
+private struct LinkGroupSection<Content: View>: View {
+    let name: String?
+    let empty: Bool
+    var onRename: (String) -> Void = { _ in }
+    var onRemove: () -> Void = {}
+    @ViewBuilder let content: () -> Content
+    @EnvironmentObject var store: LinkStore
+    @State private var editing = false
+    @State private var text = ""
+    @State private var hover = false
+    @State private var targeted = false
+    @FocusState private var focused: Bool
+
+    private func commit() {
+        guard editing else { return }
+        editing = false
+        let fresh = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fresh.isEmpty, fresh != name { onRename(fresh) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if let name {
+                    if editing {
+                        TextField("Nombre del grupo", text: $text)
+                            .textFieldStyle(.roundedBorder).frame(maxWidth: 240)
+                            .focused($focused)
+                            .onSubmit(commit)
+                            .onExitCommand { editing = false }
+                            .onAppear { DispatchQueue.main.async { focused = true } }
+                            .onClickOutside { commit() }
+                    } else {
+                        Text(name).font(.title3.weight(.semibold))
+                            .onTapGesture(count: 2) { text = name; editing = true }
+                            .help("Doble clic para cambiar el nombre")
+                    }
+                } else {
+                    Text("Sin grupo").font(.title3.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1)
+                if name != nil, !editing {
+                    Button { text = name ?? ""; editing = true } label: { Image(systemName: "pencil").font(.caption) }
+                        .buttonStyle(.borderless).help("Cambiar el nombre del grupo").opacity(hover ? 1 : 0)
+                    Button(action: onRemove) { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
+                        .buttonStyle(.borderless).help("Deshacer el grupo: sus webs quedan sin grupo").opacity(hover ? 1 : 0)
+                }
+            }
+            if empty {
+                Text("Arrastra aquí las webs de este grupo.").font(.callout).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+            } else {
+                content()
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.green.opacity(targeted ? 0.10 : 0)))
+        .padding(-8)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        // Soltar una web en el hueco (no encima de otra) la mete en este grupo.
+        .onDrop(of: [UTType.text], isTargeted: $targeted) { _ in
+            guard let id = store.draggingId else { return false }
+            store.setGroup(id, name)
+            store.draggingId = nil
+            return true
+        }
     }
 }
 
@@ -341,7 +493,9 @@ struct LinkIcon: View {
 /// Un enlace con aspecto de app: su icono, su nombre y su dirección.
 private struct LinkTile: View {
     let link: LinkItem
+    var groups: [String] = []
     let onEdit: () -> Void
+    var onNewGroup: () -> Void = {}
     @EnvironmentObject var store: LinkStore
     @State private var hover = false
 
@@ -385,6 +539,18 @@ private struct LinkTile: View {
                 NSPasteboard.general.setString(link.isLocal ? link.path : link.url, forType: .string)
             } label: { Label(link.isLocal ? "Copiar la ruta" : "Copiar la dirección", systemImage: "doc.on.doc") }
             if !link.isLocal { Button { store.refreshIcon(for: link) } label: { Label("Actualizar icono", systemImage: "arrow.clockwise") } }
+            if !link.isLocal {
+                Menu {
+                    ForEach(groups, id: \.self) { name in
+                        Button { store.setGroup(link.id, name) } label: {
+                            if link.group == name { Label(name, systemImage: "checkmark") } else { Text(name) }
+                        }
+                    }
+                    if !groups.isEmpty { Divider() }
+                    if link.group != nil { Button("Sin grupo") { store.setGroup(link.id, nil) } }
+                    Button("Nuevo grupo…") { onNewGroup() }
+                } label: { Label("Mover al grupo", systemImage: "folder") }
+            }
             Divider()
             Button { store.move(link.id, by: -1) } label: { Label("Mover antes", systemImage: "arrow.left") }
             Button { store.move(link.id, by: 1) } label: { Label("Mover después", systemImage: "arrow.right") }
@@ -400,16 +566,30 @@ struct HomeLinks: View {
     @EnvironmentObject var store: LinkStore
     @EnvironmentObject var model: AppModel
     @State private var dropping = false
+    /// El grupo de webs que se ve en Inicio (vacío: todos).
+    @AppStorage("enlacesGrupo") private var groupRaw = ""
 
     var body: some View {
         let _ = store.iconRevision
-        let items = local ? store.local : store.web
-        if !items.isEmpty {
+        let all = local ? store.local : store.web
+        let groups = local ? [] : store.groups
+        let group = groups.contains(groupRaw) ? groupRaw : ""
+        let items = group.isEmpty ? all : all.filter { $0.group == group }
+        if !all.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(local ? "Enlaces locales" : "Enlaces web").font(.headline).foregroundStyle(.secondary)
                     Spacer()
                     Button("Ver todos") { model.route = local ? .localLinks : .links }.buttonStyle(.borderless)
+                }
+                // Con grupos, se elige cuál ver; igual que los periódicos de Prensa.
+                if !groups.isEmpty {
+                    ChipFlow(spacing: 6) {
+                        NewsChip(title: "Todos", selected: group.isEmpty, small: true) { groupRaw = "" }
+                        ForEach(groups, id: \.self) { name in
+                            NewsChip(title: name, selected: group == name, small: true) { groupRaw = name }
+                        }
+                    }
                 }
                 row(items)
             }
@@ -470,6 +650,12 @@ private struct LinkEditor: View {
                 Form {
                     TextField("Dirección", text: $draft.link.url, prompt: Text("mail.google.com"))
                     TextField("Nombre", text: $draft.link.title, prompt: Text("Si lo dejas vacío, se usa el de la web"))
+                    if !store.groups.isEmpty {
+                        Picker("Grupo", selection: Binding(get: { draft.link.group ?? "" }, set: { draft.link.group = $0.isEmpty ? nil : $0 })) {
+                            Text("Sin grupo").tag("")
+                            ForEach(store.groups, id: \.self) { Text($0).tag($0) }
+                        }
+                    }
                 }
             }
             if !message.isEmpty { Text(message).font(.caption).foregroundStyle(Theme.red) }

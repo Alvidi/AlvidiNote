@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.13.0"
+    static let version = "0.14.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -272,8 +272,8 @@ struct Tools {
             tool("links_list", "Enlaces: ver", "Secciones Enlaces web y Enlaces locales: las webs guardadas y las carpetas del Mac del usuario.",
                  ["kind": ["type": "string", "enum": ["web", "local"]] as [String: Any]], readOnly: true),
             tool("links_add", "Enlaces: guardar",
-                 "Guarda un enlace web (gmail.com, https://…) o, si empieza por / o ~, una carpeta del Mac en Enlaces locales.",
-                 ["url": s("dirección web o ruta de una carpeta del Mac"), "title": s("nombre (opcional)")], required: ["url"]),
+                 "Guarda un enlace web (gmail.com, https://…) o, si empieza por / o ~, una carpeta del Mac en Enlaces locales. Las webs se pueden ordenar en grupos con `group` (links_list enseña el grupo de cada una entre corchetes); para cambiar de grupo una web ya guardada, repite la llamada con su dirección y el `group` nuevo (vacío: sin grupo).",
+                 ["url": s("dirección web o ruta de una carpeta del Mac"), "title": s("nombre (opcional)"), "group": s("grupo de la web (opcional; se crea si no existe)")], required: ["url"]),
         ]
     }()
 
@@ -985,7 +985,7 @@ struct Tools {
         case "links_list":
             return try AgentBridge.ask(root: store.root, op: "links", args: a, queueable: false)
         case "links_add":
-            return try AgentBridge.ask(root: store.root, op: "link_add", args: ["url": try need("url"), "title": str("title") ?? ""], queueable: true)
+            return try AgentBridge.ask(root: store.root, op: "link_add", args: a["group"] is String ? ["url": try need("url"), "title": str("title") ?? "", "group": a["group"] as? String ?? ""] : ["url": try need("url"), "title": str("title") ?? ""], queueable: true)
 
         default:
             throw StoreError("No existe la herramienta «\(name)». Las que hay: " + Tools.definitions.compactMap { $0["name"] as? String }.joined(separator: ", "))

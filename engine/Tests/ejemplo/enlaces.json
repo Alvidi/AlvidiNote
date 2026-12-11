@@ -1,0 +1,35 @@
+[
+  {
+    "id": "ej-enlace-1",
+    "title": "Wikipedia",
+    "url": "https://es.wikipedia.org/"
+  },
+  {
+    "id": "ej-enlace-2",
+    "title": "Apple",
+    "url": "https://www.apple.com/es/"
+  },
+  {
+    "group": "Trabajo",
+    "id": "ej-enlace-3",
+    "title": "GitHub",
+    "url": "https://github.com/"
+  },
+  {
+    "group": "Trabajo",
+    "id": "ej-enlace-4",
+    "title": "Swift",
+    "url": "https://www.swift.org/"
+  },
+  {
+    "group": "Ocio",
+    "id": "ej-enlace-5",
+    "title": "BoardGameGeek",
+    "url": "https://boardgamegeek.com/"
+  },
+  {
+    "id": "ej-enlace-6",
+    "title": "OpenStreetMap",
+    "url": "https://www.openstreetmap.org/"
+  }
+]

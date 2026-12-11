@@ -94,9 +94,9 @@ Todo lo que hay dentro de una página se ve en ella. Si algo entra sin colocarse
 
 - **Inicio**: un resumen de todo. Sus bloques se reordenan arrastrando, se encogen con su flecha y se quitan con la ✕. Un bloque quitado vuelve arrastrando su sección desde la barra lateral.
 - **Calendario**: usa los calendarios de tu Mac (los que tengas en la app Calendario, incluidos los de Google o iCloud). Con «Calendarios» eliges cuáles ver. Con dos dedos pasas de mes.
-- **Enlaces web** y **Enlaces locales**: tus webs y tus carpetas más usadas, a un clic. Una carpeta se añade arrastrándola desde el Finder a la sección, a su bloque de Inicio o a su fila de la barra lateral.
+- **Enlaces web** y **Enlaces locales**: tus webs y tus carpetas más usadas, a un clic. Una carpeta se añade arrastrándola desde el Finder a la sección, a su bloque de Inicio o a su fila de la barra lateral. Las webs se pueden ordenar en **grupos** («Nuevo grupo», o botón derecho → «Mover al grupo»): se arrastran de uno a otro, y en Inicio se elige qué grupo ver.
 - **Notas rápidas**: papelitos de colores para apuntar algo al vuelo.
-- **Prensa**: las últimas noticias de los periódicos que tú añadas. Se leen dentro de la app, sin anuncios.
+- **Prensa**: las últimas noticias de los periódicos que tú añadas. Se leen dentro de la app, sin anuncios. El botón de actualizar te sube arriba con lo último; con la lista muy bajada sale abajo a la derecha un botón «Lo último» que hace lo mismo.
 - **Inversiones**: carteras y seguimiento, escritos a mano. No se conecta a ningún banco.
 
 En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arriba del todo para recargar.

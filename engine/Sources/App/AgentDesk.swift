@@ -342,7 +342,7 @@ final class AgentDesk {
             guard let links else { return "No hay enlaces." }
             let kind = str("kind")?.lowercased()
             var out: [String] = []
-            if kind != "local", !links.web.isEmpty { out.append("Enlaces web:\n" + links.web.map { "- \($0.title) — " + ($0.url.count > 80 ? String($0.url.prefix(80)) + "…" : $0.url) }.joined(separator: "\n")) }
+            if kind != "local", !links.web.isEmpty { out.append("Enlaces web:\n" + links.web.map { "- \($0.title)" + ($0.group.map { " [\($0)]" } ?? "") + " — " + ($0.url.count > 80 ? String($0.url.prefix(80)) + "…" : $0.url) }.joined(separator: "\n")) }
             if kind != "web", !links.local.isEmpty { out.append("Enlaces locales (carpetas del Mac):\n" + links.local.map { "- \($0.title) — \($0.path)" }.joined(separator: "\n")) }
             return out.isEmpty ? "No hay enlaces." : out.joined(separator: "\n\n")
 
@@ -355,9 +355,16 @@ final class AgentDesk {
                 return "Enlace local guardado: \(path)"
             }
             guard let url = LinkStore.normalized(raw) else { throw StoreError("«\(raw)» no parece una dirección web. Ejemplo: gmail.com") }
-            if links.web.contains(where: { $0.url == url.absoluteString }) { return "Ese enlace ya estaba guardado." }
-            links.save(LinkItem(title: str("title") ?? "", url: url.absoluteString))
-            return "Enlace web guardado: \(url.absoluteString)"
+            // «group» puede venir vacío a propósito (quitar del grupo), así que no vale el lector que descarta los vacíos.
+            let group = (a["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let old = links.web.first(where: { $0.url == url.absoluteString }) {
+                guard let group else { return "Ese enlace ya estaba guardado." }
+                links.setGroup(old.id, group)
+                return group.isEmpty ? "Ese enlace ya estaba: ahora está sin grupo." : "Ese enlace ya estaba: ahora está en el grupo «\(group)»."
+            }
+            let named = (group ?? "").isEmpty ? nil : group
+            links.save(LinkItem(title: str("title") ?? "", url: url.absoluteString, group: named))
+            return "Enlace web guardado: \(url.absoluteString)" + (named.map { " (grupo «\($0)»)" } ?? "")
 
         default:
             throw StoreError("La app no sabe hacer «\(op)». Puede que haya que actualizar AlvidiNote.")

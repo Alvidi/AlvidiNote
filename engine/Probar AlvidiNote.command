@@ -30,6 +30,8 @@ if ./build.sh > build/ultimo-intento.txt 2>&1 && [ -x build/AlvidiNote.app/Conte
   # Datos de ejemplo recién puestos: cada prueba empieza igual.
   rm -rf "build/datos de prueba"
   cp -R Tests/ejemplo "build/datos de prueba"
+  # Datos de prueba que solo están en este Mac (no van a GitHub): se ponen encima de los de ejemplo.
+  [ -d Tests/local ] && cp -R Tests/local/. "build/datos de prueba/"
   open -g "$COPIA"
   echo "Lista para probar: $COPIA" >> "$OUT"
   cerrar
