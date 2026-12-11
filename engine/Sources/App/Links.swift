@@ -309,6 +309,14 @@ struct LinksScreen: View {
         }
     }
 
+    /// La web que se está arrastrando cae en el hueco de un grupo (nil: sin grupo).
+    private func dropLink(into group: String?) -> Bool {
+        guard let id = store.draggingId else { return false }
+        store.setGroup(id, group)
+        store.draggingId = nil
+        return true
+    }
+
     private func createGroup() {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -348,16 +356,17 @@ struct LinksScreen: View {
                     let loose = items.filter { ($0.group ?? "").isEmpty }
                     VStack(alignment: .leading, spacing: 26) {
                         if !loose.isEmpty {
-                            LinkGroupSection(name: nil, empty: false) { grid(loose) }
+                            GroupSection(name: nil, empty: false, onDropHere: { dropLink(into: nil) }) { grid(loose) }
                         }
                         ForEach(groupNames, id: \.self) { name in
                             let inside = items.filter { $0.group == name }
-                            LinkGroupSection(name: name, empty: inside.isEmpty,
-                                             onRename: { new in
-                                                 pending = pending.map { $0 == name ? new : $0 }.filter { !$0.isEmpty }
-                                                 store.renameGroup(name, to: new)
-                                             },
-                                             onRemove: { pending.removeAll { $0 == name }; store.renameGroup(name, to: "") }) { grid(inside) }
+                            GroupSection(name: name, empty: inside.isEmpty,
+                                         onRename: { new in
+                                             pending = pending.map { $0 == name ? new : $0 }.filter { !$0.isEmpty }
+                                             store.renameGroup(name, to: new)
+                                         },
+                                         onRemove: { pending.removeAll { $0 == name }; store.renameGroup(name, to: "") },
+                                         onDropHere: { dropLink(into: name) }) { grid(inside) }
                         }
                     }
                 }
@@ -395,15 +404,18 @@ struct LinksScreen: View {
     }
 }
 
-/// Un grupo de webs: su nombre encima (se cambia con doble clic) y sus enlaces debajo. Soltar una web aquí la mete en él.
-/// Sin nombre es el hueco de «sin grupo».
-private struct LinkGroupSection<Content: View>: View {
+/// Un grupo con su nombre encima (se cambia con doble clic) y sus cosas debajo; soltar algo en su hueco lo mete en él.
+/// Sin nombre es el hueco de «sin grupo». Lo usan igual Enlaces web y los periódicos de Prensa.
+struct GroupSection<Content: View>: View {
     let name: String?
     let empty: Bool
+    var hint = "Arrastra aquí las webs de este grupo."
+    var removeHelp = "Deshacer el grupo: sus webs quedan sin grupo"
     var onRename: (String) -> Void = { _ in }
     var onRemove: () -> Void = {}
+    /// Se ha soltado algo en el hueco del grupo (no encima de otra ficha). Devuelve si se ha aceptado.
+    var onDropHere: () -> Bool = { false }
     @ViewBuilder let content: () -> Content
-    @EnvironmentObject var store: LinkStore
     @State private var editing = false
     @State private var text = ""
     @State private var hover = false
@@ -442,11 +454,11 @@ private struct LinkGroupSection<Content: View>: View {
                     Button { text = name ?? ""; editing = true } label: { Image(systemName: "pencil").font(.caption) }
                         .buttonStyle(.borderless).help("Cambiar el nombre del grupo").opacity(hover ? 1 : 0)
                     Button(action: onRemove) { Image(systemName: "xmark").font(.caption2.weight(.bold)) }
-                        .buttonStyle(.borderless).help("Deshacer el grupo: sus webs quedan sin grupo").opacity(hover ? 1 : 0)
+                        .buttonStyle(.borderless).help(removeHelp).opacity(hover ? 1 : 0)
                 }
             }
             if empty {
-                Text("Arrastra aquí las webs de este grupo.").font(.callout).foregroundStyle(.tertiary)
+                Text(hint).font(.callout).foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, minHeight: 56)
                     .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
             } else {
@@ -458,13 +470,8 @@ private struct LinkGroupSection<Content: View>: View {
         .padding(-8)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        // Soltar una web en el hueco (no encima de otra) la mete en este grupo.
-        .onDrop(of: [UTType.text], isTargeted: $targeted) { _ in
-            guard let id = store.draggingId else { return false }
-            store.setGroup(id, name)
-            store.draggingId = nil
-            return true
-        }
+        // Soltar algo en el hueco (no encima de otra ficha) lo mete en este grupo.
+        .onDrop(of: [UTType.text], isTargeted: $targeted) { _ in onDropHere() }
     }
 }
 
