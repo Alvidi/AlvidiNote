@@ -128,7 +128,7 @@ struct WebPanel: View {
 
 /// La raya entre el panel y lo demás. Es una vista de AppKit a propósito: así el cursor de «estirar» sale siempre
 /// (la web de al lado y la página de la izquierda ponen cada una su cursor y se lo quitaban a una raya de SwiftUI).
-private struct WebDivider: NSViewRepresentable {
+struct WebDivider: NSViewRepresentable {
     var onStart: () -> Void
     var onDrag: (CGFloat) -> Void
 
@@ -170,7 +170,7 @@ struct WebPanelHost<Content: View>: View {
             if let url = links.browsing {
                 WebDivider(onStart: { dragBase = Double(width) },
                            onDrag: { dx in stored = Double(min(max(360, CGFloat(dragBase) - dx), max(320, total - 380))) })
-                    .frame(width: 9)
+                    .frame(width: 13)
                 WebPanel(url: url).frame(width: width)
             }
         }

@@ -121,6 +121,7 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 - **Grupos**: en esa misma ventana, cada grupo es una columna. Creas uno en «Grupo nuevo» y arrastras a él los periódicos. El nombre se cambia con el lápiz; la ✕ deshace el grupo.
 - **Leer por tema**: arriba salen «Todas» y tus grupos.
 - **Leer de un solo periódico**: el botón «Un periódico», en esa misma fila, abre la lista de los tuyos. Con uno elegido, el botón se pone verde con su nombre; su ✕ o «Todas» vuelven a enseñarlo todo.
+- **El lector** que se abre a la derecha al pulsar una noticia se ensancha o se estrecha arrastrando la raya que lo separa del resto.
 - **Cada noticia** tiene tres puntos: leer aquí, abrir en el navegador, copiar el enlace, guardar en Enlaces web o guardar como página.
 - El bloque de Inicio usa los mismos grupos.
 

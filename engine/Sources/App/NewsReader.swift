@@ -10,13 +10,22 @@ struct NewsReaderHost: ViewModifier {
     @EnvironmentObject var store: NewsStore
     @EnvironmentObject var model: AppModel
     @State private var wide = true
+    /// El ancho del lector lo elige el usuario arrastrando la raya, igual que en el panel de las webs.
+    @AppStorage("lectorAncho") private var stored = 460.0
+    @State private var dragBase = 460.0
+    @State private var total: CGFloat = 0
+
+    /// Nunca deja a la izquierda menos de 380 puntos.
+    private var width: CGFloat { min(max(360, CGFloat(stored)), max(320, total - 380)) }
 
     func body(content: Content) -> some View {
         HStack(spacing: 0) {
             content
             if let item = store.reading, wide {
-                Divider()
-                NewsReader(item: item).id(item.id).frame(width: 460)
+                WebDivider(onStart: { dragBase = Double(width) },
+                           onDrag: { dx in stored = Double(min(max(360, CGFloat(dragBase) - dx), max(320, total - 380))) })
+                    .frame(width: 13)
+                NewsReader(item: item).id(item.id).frame(width: width)
             }
         }
         .overlay {
@@ -26,8 +35,11 @@ struct NewsReaderHost: ViewModifier {
         }
         .background(GeometryReader { geo in
             Color.clear
-                .onAppear { wide = geo.size.width >= 900 }
+                .onAppear { wide = geo.size.width >= 900; total = geo.size.width }
                 .onChange(of: geo.size.width >= 900) { _, now in wide = now }
+                // El ancho total solo se apunta con el lector abierto: cerrado, estirar la ventana no repinta nada de aquí.
+                .onChange(of: geo.size.width) { _, now in if store.reading != nil { total = now } }
+                .onChange(of: store.reading?.id) { _, _ in total = geo.size.width }
         })
         .onChange(of: model.route) { _, _ in store.reading = nil }
     }

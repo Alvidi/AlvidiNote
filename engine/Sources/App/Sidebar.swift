@@ -112,6 +112,16 @@ struct Sidebar: View {
             })
             .overlay(alignment: .topLeading) { ghost }
         }
+        // Abajo del todo, siempre a la vista: qué programa es, su versión y de quién es.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("AlvidiNote " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+                Text("© 2026 Alvidi")
+            }
+            .font(.system(size: 10)).foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).padding(.vertical, 8)
+        }
         .background(GeometryReader { geo in
             Color.clear
                 .onAppear { SidebarTargets.shared.visible = geo.frame(in: .global) }
