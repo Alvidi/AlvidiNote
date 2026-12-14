@@ -16,6 +16,12 @@
   <key>NSCalendarsFullAccessUsageDescription</key><string>AlvidiNote enseña tus calendarios y te deja crear y cambiar eventos en ellos.</string>
   <key>NSCalendarsUsageDescription</key><string>AlvidiNote enseña tus calendarios y te deja crear y cambiar eventos en ellos.</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- El panel de «Enlaces web» puede enseñar webs sin https y webs servidas desde este Mac (localhost). El resto del programa sigue pidiendo https. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+    <key>NSAllowsLocalNetworking</key><true/>
+  </dict>
   <key>NSHumanReadableCopyright</key><string>© 2026 Alvidi. Gratis para usar; no se puede vender ni redistribuir sin permiso.</string>
 </dict>
 </plist>
