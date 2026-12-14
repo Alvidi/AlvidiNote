@@ -25,6 +25,8 @@ struct LinkItem: Identifiable, Codable, Equatable {
 @MainActor
 final class LinkStore: ObservableObject {
     @Published private(set) var links: [LinkItem] = []
+    /// La web que se está viendo en el panel de al lado (nil: panel cerrado).
+    @Published var browsing: URL?
     var web: [LinkItem] { links.filter { !$0.isLocal } }
     var local: [LinkItem] { links.filter { $0.isLocal } }
     /// Los grupos de las webs, en el orden en que aparecen sus enlaces.
@@ -176,8 +178,21 @@ final class LinkStore: ObservableObject {
         persist()
     }
 
-    /// Una web se abre en el navegador; una carpeta, en el Finder; un archivo, con su programa.
+    /// Una web se abre al lado, dentro de AlvidiNote (con ⌘ pulsado, directamente en el navegador);
+    /// una carpeta, en el Finder; un archivo, con su programa.
     func open(_ link: LinkItem) {
+        guard let url = URL(string: link.url) else { return }
+        let isWeb = !link.isLocal && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        if isWeb, Solo.current == nil, !NSEvent.modifierFlags.contains(.command) {
+            browsing = url
+            Journal.log("Enlaces: abre «\(link.title)» al lado")
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Directamente en el navegador de siempre, sin pasar por el panel.
+    func openOutside(_ link: LinkItem) {
         if let url = URL(string: link.url) { NSWorkspace.shared.open(url) }
     }
 
@@ -343,7 +358,7 @@ struct LinksScreen: View {
                 }
                 .padding(.top, 48)
                 Text(local ? "Las carpetas de tus proyectos. Al pulsar una se abre en el Finder. Para añadirlas, arrástralas aquí."
-                           : "Tus webs a mano. Al pulsar una se abre en tu navegador. Arrástralas para ordenarlas o cambiarlas de grupo.")
+                           : "Tus webs a mano. Al pulsar una se abre aquí al lado; con ⌘ pulsado, en tu navegador. Arrástralas para ordenarlas o cambiarlas de grupo.")
                     .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
                 if items.isEmpty {
                     Text(local ? "Todavía no hay ninguna. Arrastra aquí la carpeta de un proyecto desde el Finder."
@@ -538,7 +553,8 @@ private struct LinkTile: View {
                 Button { store.reveal(link) } label: { Label("Mostrar en el Finder", systemImage: "magnifyingglass") }
                 Button { onEdit() } label: { Label("Cambiar el nombre", systemImage: "pencil") }
             } else {
-                Button { store.open(link) } label: { Label("Abrir en el navegador", systemImage: "safari") }
+                Button { store.open(link) } label: { Label("Abrir al lado", systemImage: "rectangle.righthalf.inset.filled") }
+                Button { store.openOutside(link) } label: { Label("Abrir en tu navegador", systemImage: "safari") }
                 Button { onEdit() } label: { Label("Editar", systemImage: "pencil") }
             }
             Button {

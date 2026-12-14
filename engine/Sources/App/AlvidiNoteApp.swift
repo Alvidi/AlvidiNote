@@ -206,15 +206,18 @@ struct RootView: View {
                     Sidebar()
                         .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 360)
                 } detail: {
-                    VStack(spacing: 0) {
-                        if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
-                        detail.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                    // Una web de «Enlaces web» se abre a la derecha de lo que haya, sin salir de AlvidiNote.
+                    WebPanelHost {
+                        VStack(spacing: 0) {
+                            if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
+                            detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                         .background(GeometryReader { geo in
                             Color.clear.onChange(of: geo.size.width, initial: true) { _, w in
                                 if abs(LayoutMetrics.shared.detailWidth - w) > 1 { LayoutMetrics.shared.detailWidth = w }
                             }
                         })
+                    }
                         .toolbar {
                             ToolbarItemGroup(placement: .navigation) {
                                 Button { model.goBack() } label: { Image(systemName: "chevron.left") }
