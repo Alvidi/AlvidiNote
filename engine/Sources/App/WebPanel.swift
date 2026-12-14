@@ -96,7 +96,7 @@ private final class WebSessions: ObservableObject {
     func prune(keeping ids: Set<UUID>) { models = models.filter { ids.contains($0.key) } }
 }
 
-/// El panel de la derecha: una barra pequeña, la web y, si hay más de una abierta, sus pestañas abajo.
+/// El panel de la derecha: una barra pequeña, y la web; si hay más de una abierta, sus pestañas arriba.
 struct WebPanel: View {
     @EnvironmentObject var links: LinkStore
     @StateObject private var sessions = WebSessions()
@@ -104,9 +104,8 @@ struct WebPanel: View {
     var body: some View {
         let tab = links.webTabs.first { $0.id == links.webActive } ?? links.webTabs.last
         VStack(spacing: 0) {
-            if let tab { WebPage(web: sessions.model(for: tab), fallback: tab.url).id(tab.id) }
+            // Con más de una web abierta, sus pestañas van arriba del todo, como en un navegador.
             if links.webTabs.count > 1 {
-                Divider()
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(links.webTabs) { item in
@@ -114,10 +113,13 @@ struct WebPanel: View {
                                        onSelect: { links.webActive = item.id }, onClose: { links.closeWeb(item.id) })
                         }
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 8)
                 }
-                .frame(height: 34)
+                .frame(height: 38)
+                .background(Color.primary.opacity(0.04))
+                Divider()
             }
+            if let tab { WebPage(web: sessions.model(for: tab), fallback: tab.url).id(tab.id) }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: links.webTabs.map(\.id)) { _, ids in sessions.prune(keeping: Set(ids)) }
@@ -134,15 +136,15 @@ private struct WebTabChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(web.title.isEmpty ? web.host : web.title).font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .lineLimit(1).frame(maxWidth: 150, alignment: .leading)
+            Text(web.title.isEmpty ? web.host : web.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
+                .lineLimit(1).frame(maxWidth: 180, alignment: .leading)
             Button(action: onClose) {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 16, height: 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(.secondary).opacity(selected || hover ? 1 : 0).help("Cerrar esta pestaña")
         }
-        .padding(.leading, 10).padding(.trailing, 4).frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(selected ? 0.12 : (hover ? 0.06 : 0))))
+        .padding(.leading, 10).padding(.trailing, 4).frame(height: 27)
+        .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Theme.green.opacity(0.28) : Color.primary.opacity(hover ? 0.10 : 0.05)))
         .foregroundStyle(selected ? .primary : .secondary)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
