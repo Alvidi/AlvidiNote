@@ -25,8 +25,29 @@ struct LinkItem: Identifiable, Codable, Equatable {
 @MainActor
 final class LinkStore: ObservableObject {
     @Published private(set) var links: [LinkItem] = []
-    /// La web que se está viendo en el panel de al lado (nil: panel cerrado).
-    @Published var browsing: URL?
+    /// Las webs abiertas en el panel de al lado, cada una en su pestaña, y cuál se está viendo.
+    @Published private(set) var webTabs: [WebTab] = []
+    @Published var webActive: UUID?
+    /// Si el panel de al lado está abierto.
+    var browsing: Bool { !webTabs.isEmpty }
+
+    /// Abre una web al lado: si ya tiene pestaña se va a ella; si no, se le hace una. Como mucho ocho a la vez
+    /// (cada una es un navegador entero en memoria): al pasar, se cierra la más antigua.
+    func openBeside(_ url: URL) {
+        if let known = webTabs.first(where: { $0.url == url }) { webActive = known.id; return }
+        let tab = WebTab(url: url)
+        webTabs.append(tab)
+        if webTabs.count > 8 { webTabs.removeFirst() }
+        webActive = tab.id
+    }
+
+    /// Cierra una pestaña; sin argumento, el panel entero.
+    func closeWeb(_ id: UUID? = nil) {
+        guard let id else { webTabs = []; webActive = nil; return }
+        guard let index = webTabs.firstIndex(where: { $0.id == id }) else { return }
+        webTabs.remove(at: index)
+        if webActive == id { webActive = webTabs.isEmpty ? nil : webTabs[min(index, webTabs.count - 1)].id }
+    }
     var web: [LinkItem] { links.filter { !$0.isLocal } }
     var local: [LinkItem] { links.filter { $0.isLocal } }
     /// Los grupos de las webs, en el orden en que aparecen sus enlaces.
@@ -185,7 +206,7 @@ final class LinkStore: ObservableObject {
         guard let url = URL(string: link.url) else { return }
         let isWeb = !link.isLocal && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
         if isWeb, Solo.current == nil, !NSEvent.modifierFlags.contains(.command) {
-            browsing = url
+            openBeside(url)
             Journal.log("Enlaces: abre «\(link.title)» al lado")
         } else {
             NSWorkspace.shared.open(url)
@@ -199,7 +220,7 @@ final class LinkStore: ObservableObject {
     static func openWeb(_ url: URL, named name: String = "") {
         let isWeb = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
         if isWeb, Solo.current == nil, let store = current, !NSEvent.modifierFlags.contains(.command) {
-            store.browsing = url
+            store.openBeside(url)
             Journal.log(name.isEmpty ? "Abre una web al lado" : "Abre «\(name)» al lado")
         } else {
             NSWorkspace.shared.open(url)

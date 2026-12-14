@@ -74,16 +74,87 @@ private struct WebSurface: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
 
-/// El panel de la derecha: una barra pequeña y la web debajo.
+/// Una pestaña del panel: la web con la que se abrió.
+struct WebTab: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+}
+
+/// Los navegadores de las pestañas abiertas. Cada pestaña conserva el suyo mientras exista, así al volver a ella
+/// está donde se dejó; al cerrarla, su navegador se suelta.
+@MainActor
+private final class WebSessions: ObservableObject {
+    private var models: [UUID: WebPanelModel] = [:]
+
+    func model(for tab: WebTab) -> WebPanelModel {
+        if let known = models[tab.id] { return known }
+        let made = WebPanelModel(url: tab.url)
+        models[tab.id] = made
+        return made
+    }
+
+    func prune(keeping ids: Set<UUID>) { models = models.filter { ids.contains($0.key) } }
+}
+
+/// El panel de la derecha: una barra pequeña, la web y, si hay más de una abierta, sus pestañas abajo.
 struct WebPanel: View {
     @EnvironmentObject var links: LinkStore
-    @StateObject private var web: WebPanelModel
-    let url: URL
+    @StateObject private var sessions = WebSessions()
 
-    init(url: URL) {
-        self.url = url
-        _web = StateObject(wrappedValue: WebPanelModel(url: url))
+    var body: some View {
+        let tab = links.webTabs.first { $0.id == links.webActive } ?? links.webTabs.last
+        VStack(spacing: 0) {
+            if let tab { WebPage(web: sessions.model(for: tab), fallback: tab.url).id(tab.id) }
+            if links.webTabs.count > 1 {
+                Divider()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(links.webTabs) { item in
+                            WebTabChip(web: sessions.model(for: item), selected: item.id == tab?.id,
+                                       onSelect: { links.webActive = item.id }, onClose: { links.closeWeb(item.id) })
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+                .frame(height: 34)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: links.webTabs.map(\.id)) { _, ids in sessions.prune(keeping: Set(ids)) }
     }
+}
+
+/// Una pestaña: el nombre de la web y su ✕.
+private struct WebTabChip: View {
+    @ObservedObject var web: WebPanelModel
+    let selected: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(web.title.isEmpty ? web.host : web.title).font(.system(size: 11, weight: selected ? .semibold : .regular))
+                .lineLimit(1).frame(maxWidth: 150, alignment: .leading)
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary).opacity(selected || hover ? 1 : 0).help("Cerrar esta pestaña")
+        }
+        .padding(.leading, 10).padding(.trailing, 4).frame(height: 24)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(selected ? 0.12 : (hover ? 0.06 : 0))))
+        .foregroundStyle(selected ? .primary : .secondary)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onHover { hover = $0 }
+    }
+}
+
+/// La barra y la web de una pestaña.
+private struct WebPage: View {
+    @EnvironmentObject var links: LinkStore
+    @ObservedObject var web: WebPanelModel
+    let fallback: URL
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,22 +171,19 @@ struct WebPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 6)
                 Button {
-                    if let now = web.current ?? Optional(url) { NSWorkspace.shared.open(now) }
+                    NSWorkspace.shared.open(web.current ?? fallback)
                     Journal.log("Enlaces: manda la web de al lado al navegador")
                 } label: {
                     Label("Abrir en tu navegador", systemImage: "safari").font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.bordered).controlSize(.small)
                 .help("La abre en tu navegador de siempre, con tus sesiones y contraseñas")
-                bar("xmark.circle.fill", "Cerrar") { links.browsing = nil }
+                bar("xmark.circle.fill", links.webTabs.count > 1 ? "Cerrar el panel y todas sus pestañas" : "Cerrar") { links.closeWeb() }
             }
             .padding(.horizontal, 8).frame(height: 38)
             Divider()
             WebSurface(view: web.view)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-        // Otro enlace pulsado con el panel ya abierto: se carga en el mismo panel.
-        .onChange(of: url) { _, now in web.load(now) }
     }
 
     private func bar(_ symbol: String, _ help: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
@@ -167,17 +235,17 @@ struct WebPanelHost<Content: View>: View {
     var body: some View {
         HStack(spacing: 0) {
             content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            if let url = links.browsing {
+            if links.browsing {
                 WebDivider(onStart: { dragBase = Double(width) },
                            onDrag: { dx in stored = Double(min(max(360, CGFloat(dragBase) - dx), max(320, total - 380))) })
                     .frame(width: 13)
-                WebPanel(url: url).frame(width: width)
+                WebPanel().frame(width: width)
             }
         }
         .background(GeometryReader { geo in
             Color.clear
-                .onChange(of: geo.size.width) { _, now in if links.browsing != nil { total = now } }
-                .onChange(of: links.browsing != nil, initial: true) { _, open in if open { total = geo.size.width } }
+                .onChange(of: geo.size.width) { _, now in if links.browsing { total = now } }
+                .onChange(of: links.browsing, initial: true) { _, open in if open { total = geo.size.width } }
         })
     }
 }
