@@ -11,8 +11,8 @@ extension ProjectAccess {
     var isApp: Bool { !isWeb && target.hasSuffix(".app") }
     var kind: String { isWeb ? "Web" : isApp ? "Programa" : "Carpeta o archivo" }
 
-    func open() {
-        if isWeb { if let url = URL(string: target) { NSWorkspace.shared.open(url) } }
+    @MainActor func open() {
+        if isWeb { if let url = URL(string: target) { LinkStore.openWeb(url, named: name) } }
         else { NSWorkspace.shared.open(URL(fileURLWithPath: target)) }
     }
 
@@ -249,7 +249,10 @@ struct AccessTile: View {
             store.ensureIcon(for: link)
         }
         .contextMenu {
-            Button("Abrir") { item.open() }
+            Button(item.isWeb ? "Abrir al lado" : "Abrir") { item.open() }
+            if item.isWeb {
+                Button("Abrir en tu navegador") { if let url = URL(string: item.target) { NSWorkspace.shared.open(url) } }
+            }
             if !item.isWeb {
                 Button("Mostrar en el Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.target)]) }
             }

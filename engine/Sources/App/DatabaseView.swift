@@ -78,7 +78,7 @@ struct PropertyEditor: View {
             HStack(spacing: 4) {
                 CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "https://") { t in onChange(t.isEmpty ? nil : .text(t)) }
                 if let s = value?.display, let url = URL(string: s), url.scheme != nil {
-                    Button { NSWorkspace.shared.open(url) } label: { Image(systemName: "arrow.up.right.square") }
+                    Button { LinkStore.openWeb(url) } label: { Image(systemName: "arrow.up.right.square") }
                         .buttonStyle(.borderless)
                         .help("Abrir enlace")
                 }

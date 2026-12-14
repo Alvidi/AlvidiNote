@@ -64,6 +64,7 @@ final class LinkStore: ObservableObject {
 
     /// Carga los enlaces de la carpeta de datos.
     func load(root: URL?) {
+        Self.current = self
         self.root = root
         guard let file, let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([LinkItem].self, from: data) else { links = []; return }
@@ -186,6 +187,20 @@ final class LinkStore: ObservableObject {
         if isWeb, Solo.current == nil, !NSEvent.modifierFlags.contains(.command) {
             browsing = url
             Journal.log("Enlaces: abre «\(link.title)» al lado")
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// El almacén de esta ventana, para quien abre webs sin tenerlo a mano (el editor de texto, los accesos de un proyecto).
+    static weak var current: LinkStore?
+
+    /// Una web pulsada en cualquier parte: al lado; con ⌘ pulsado (o si no es una web), donde la abra el sistema.
+    static func openWeb(_ url: URL, named name: String = "") {
+        let isWeb = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        if isWeb, Solo.current == nil, let store = current, !NSEvent.modifierFlags.contains(.command) {
+            store.browsing = url
+            Journal.log(name.isEmpty ? "Abre una web al lado" : "Abre «\(name)» al lado")
         } else {
             NSWorkspace.shared.open(url)
         }

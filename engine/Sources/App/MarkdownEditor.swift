@@ -1344,6 +1344,13 @@ final class MarkdownTextView: NSTextView {
         super.mouseDown(with: event)
     }
 
+    /// Un enlace del texto se abre al lado, como los de «Enlaces web» (con ⌘ pulsado, en el navegador).
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
+        if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { LinkStore.openWeb(url) }
+        else { super.clicked(onLink: link, at: charIndex) }
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         for (r, _) in imageRects() { addCursorRect(r, cursor: isEditable ? .openHand : .pointingHand) }
