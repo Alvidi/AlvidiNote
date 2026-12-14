@@ -697,7 +697,7 @@ struct HomeNews: View {
     /// El mismo grupo que en la sección de Prensa.
     @AppStorage("prensaGrupo") private var groupRaw = ""
     @AppStorage("prensaPeriodico") private var sourceRaw = ""
-    /// Cuántas noticias caben en la fila: cuatro, y hasta seis en pantallas anchas.
+    /// Cuántas noticias caben en la fila: cuatro, y hasta ocho en pantallas muy anchas.
     @State private var slots = 4
 
     var body: some View {
@@ -724,13 +724,16 @@ struct HomeNews: View {
                 if latest.isEmpty {
                     Text(store.loading ? "Buscando noticias…" : "Sin noticias por ahora.").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    // Las últimas, en una fila que ocupa todo el ancho.
+                    // Las últimas, en una fila. Cada tarjeta mide siempre lo mismo: si hay menos noticias que huecos, los huecos
+                    // se quedan vacíos en vez de estirar las tarjetas (tres tarjetas a todo lo ancho quedaban enormes).
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(latest) { item in HomeNewsCard(item: item).frame(minWidth: 0, maxWidth: .infinity) }
+                        ForEach(0..<max(0, slots - latest.count), id: \.self) { _ in Color.clear.frame(minWidth: 0, maxWidth: .infinity).frame(height: 1) }
                     }
                     .background(GeometryReader { geo in
                         Color.clear.onChange(of: geo.size.width, initial: true) { _, width in
-                            let fit = min(6, max(4, Int(width / 300)))
+                            // Cuanto más ancha la ventana, más noticias entran (hasta ocho); para el resto está «Ver más».
+                            let fit = min(8, max(4, Int(width / 290)))
                             if fit != slots { slots = fit }
                         }
                     })
