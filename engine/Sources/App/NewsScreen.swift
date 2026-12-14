@@ -697,7 +697,7 @@ struct HomeNews: View {
     /// El mismo grupo que en la sección de Prensa.
     @AppStorage("prensaGrupo") private var groupRaw = ""
     @AppStorage("prensaPeriodico") private var sourceRaw = ""
-    /// Cuántas noticias caben en la fila: cuatro, y hasta ocho en pantallas muy anchas.
+    /// Cuántas noticias caben en la fila: cuatro, y hasta doce en pantallas muy anchas.
     @State private var slots = 4
 
     var body: some View {
@@ -732,8 +732,8 @@ struct HomeNews: View {
                     }
                     .background(GeometryReader { geo in
                         Color.clear.onChange(of: geo.size.width, initial: true) { _, width in
-                            // Cuanto más ancha la ventana, más noticias entran (hasta ocho); para el resto está «Ver más».
-                            let fit = min(8, max(4, Int(width / 290)))
+                            // Cuanto más ancha la ventana, más noticias entran (hasta doce), con tarjetas de un tamaño parecido siempre; para el resto está «Ver más».
+                            let fit = min(12, max(4, Int(width / 230)))
                             if fit != slots { slots = fit }
                         }
                     })
