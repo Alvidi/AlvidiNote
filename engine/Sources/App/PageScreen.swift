@@ -441,6 +441,7 @@ struct PageScreen: View {
     /// Deshace lo último: si fue crear algo dentro de la página (una subpágina, un tablero), lo retira; si no, el
     /// último cambio del texto o de los bloques.
     private func undoStep() {
+        if TableGridView.beingEdited?.undoInCell(redo: false) == true { return }
         if let made = model.lastCreated, made.parent == id, made.at > doc.lastChange { model.undoLastCreation() } else { doc.undo() }
     }
 
@@ -536,10 +537,12 @@ struct UndoCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .undoRedo) {
             Button("Deshacer") {
+                if TableGridView.beingEdited?.undoInCell(redo: false) == true { return }
                 if let page, !typingInField() { page.undo() } else { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
             }
             .keyboardShortcut("z")
             Button("Rehacer") {
+                if TableGridView.beingEdited?.undoInCell(redo: true) == true { return }
                 if let page, !typingInField() { page.redo() } else { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])

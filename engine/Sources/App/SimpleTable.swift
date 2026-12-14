@@ -120,7 +120,7 @@ struct TableGrid: NSViewRepresentable {
         grid.onChange = onChange
         grid.onRemove = onRemove
         grid.editable = editable
-        if grid.rows != rows { grid.rows = rows }
+        if grid.rows != rows { grid.adopt(rows) }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView sv: PassScrollView, context: Context) -> CGSize? {
@@ -157,6 +157,10 @@ private extension NSAttributedString.Key {
 /// El texto de la celda que se está escribiendo. Lo que se pega entra sin formato ajeno.
 private final class CellTextView: NSTextView {
     override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+    /// Cada celda lleva la cuenta de sus propios cambios mientras se escribe en ella: así ⌘Z deshace lo último
+    /// que se ha hecho en la celda (una negrita, unas letras) sin mezclarse con el resto de la página.
+    private let ownUndo = UndoManager()
+    override var undoManager: UndoManager? { ownUndo }
 }
 
 final class TableGridView: NSView, NSTextViewDelegate {
@@ -834,6 +838,35 @@ final class TableGridView: NSView, NSTextViewDelegate {
             }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    /// ⌘Z y ⇧⌘Z con una celda abierta. Si en la celda hay algo que deshacer, se deshace ahí y no hace falta más
+    /// (devuelve true). Si no, la celda se cierra sin guardar para que el deshacer de la página no se encuentre
+    /// después con un texto viejo que volvería a guardarse encima.
+    func undoInCell(redo: Bool) -> Bool {
+        guard let text = cellText, let manager = text.undoManager else { return false }
+        if redo ? manager.canRedo : manager.canUndo {
+            if redo { manager.redo() } else { manager.undo() }
+            return true
+        }
+        if liveText() == editOriginal { cancelEdit(); window?.makeFirstResponder(self) } else { commitEdit(); window?.makeFirstResponder(self) }
+        return false
+    }
+
+    /// La tabla abierta en la que se está escribiendo ahora mismo, si la hay.
+    static var beingEdited: TableGridView? {
+        guard let text = NSApp.keyWindow?.firstResponder as? NSTextView else { return nil }
+        return text.superview as? TableGridView
+    }
+
+    /// Contenido nuevo desde fuera (deshacer, un asistente, otra ventana). Si cambia justo la celda en la que se está
+    /// escribiendo, lo escrito ya no vale: se suelta sin guardar, para no pisar lo que acaba de llegar.
+    func adopt(_ fresh: [[String]]) {
+        if let e = editing {
+            let incoming: String? = e.r < fresh.count && e.c < fresh[e.r].count ? SimpleTable.split(fresh[e.r][e.c]).text : nil
+            if incoming != editOriginal, incoming != liveText() { cancelEdit() }
+        }
+        rows = fresh
     }
 
     /// Da por bueno lo escrito y lo guarda si ha cambiado.
