@@ -203,7 +203,10 @@ struct RootView: View {
                     WebPanelHost {
                         VStack(spacing: 0) {
                             if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
-                            detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                            // Con un tamaño «ideal» dicho de antemano, la ventana no tiene que medir la pantalla entera
+                            // (todos sus textos y tablas) solo para saber cuánto le gustaría ocupar: eso se hacía en
+                            // cada cambio de página y en cada fotograma al estirar la ventana.
+                            detail.frame(minWidth: 0, idealWidth: 720, maxWidth: .infinity, minHeight: 0, idealHeight: 520, maxHeight: .infinity)
                         }
                         .background(GeometryReader { geo in
                             Color.clear.onChange(of: geo.size.width, initial: true) { _, w in

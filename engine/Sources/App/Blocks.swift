@@ -289,6 +289,7 @@ struct PageBlocks: View {
         // sobre el que caigan, o junto al bloque más cercano.
         .dropDestination(for: URL.self) { urls, location in
             let files = urls.filter(\.isFileURL)
+            Journal.log("Página: se sueltan fuera del texto \(urls.count) cosas (\(files.count) archivos)" + (locked ? "; la página está bloqueada" : ""))
             guard !locked, !files.isEmpty else { return false }
             linkFiles(files, at: location)
             return true

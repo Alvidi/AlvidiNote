@@ -37,7 +37,7 @@ final class AppModel: ObservableObject {
     @Published var route: Route? = .home {
         didSet {
             if let r = route, tabs.indices.contains(activeTab) { tabs[activeTab] = r }
-            if let r = route, r != oldValue { Journal.log("Abre: " + name(of: r)) }
+            if let r = route, r != oldValue { Journal.log("Abre: " + name(of: r)); PageTiming.started = CACurrentMediaTime() }
             guard !walkingHistory, let r = route, r != oldValue else { return }
             history = Array(history.prefix(historyIndex + 1)) + [r]
             if history.count > 100 { history.removeFirst(history.count - 100) }
@@ -170,6 +170,7 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() {
+        store?.forgetRecent()
         let fresh = store?.list() ?? []
         defer { diskChanged.send() }
         guard fresh != pages else { return }

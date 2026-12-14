@@ -63,6 +63,7 @@ cd engine && ./build.sh    # o doble clic en «Probar AlvidiNote.command» y lue
 
 - `./build.sh --instalar` la copia además a `/Applications`.
 - `./build.sh --universal` la compila para Apple Silicon e Intel.
+- `engine/Tools/Medir AlvidiNote.command` mide durante 25 segundos en qué se le va el tiempo a la app abierta (nombres de funciones, nunca datos) y lo deja en `engine/build/muestra.txt`. Además, cuando una página tarda más de 60 ms en verse, el diario de actividad apunta cuánto ha tardado.
 
 La app se firma con un certificado propio que la compilación crea en tu llavero («AlvidiNote Local»). No es de Apple: sirve para que macOS la reconozca de una compilación a otra y no vuelva a pedir permisos.
 

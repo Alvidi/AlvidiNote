@@ -236,7 +236,7 @@ struct WebPanelHost<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            content.frame(minWidth: 0, idealWidth: 720, maxWidth: .infinity, minHeight: 0, idealHeight: 520, maxHeight: .infinity)
             if links.browsing {
                 WebDivider(onStart: { dragBase = Double(width) },
                            onDrag: { dx in stored = Double(min(max(360, CGFloat(dragBase) - dx), max(320, total - 380))) })

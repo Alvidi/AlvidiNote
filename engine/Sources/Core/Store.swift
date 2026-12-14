@@ -346,7 +346,10 @@ final class Store {
     let pagesDir: URL
     let historyDir: URL
     let filesDir: URL
-    private var cache: [String: (mtime: Date, meta: PageMeta)] = [:]
+    private var cache: [String: (mtime: Date, meta: PageMeta)] = [:] { didSet { recent = nil } }
+    /// La última lista, válida un cuarto de segundo: abrir una página la pide varias veces seguidas, y cada vez
+    /// suponía mirar la fecha de todos los archivos. Cualquier cambio hecho desde aquí la invalida al momento.
+    private var recent: (at: TimeInterval, list: [PageMeta])?
     /// Texto de cada página ya limpio para buscar. Se rehace solo cuando el archivo cambia.
     private var searchCache: [String: (mtime: Date, flat: String, normalized: String)] = [:]
     private let fm = FileManager.default
@@ -424,15 +427,22 @@ final class Store {
         cache[page.meta.id] = nil
     }
 
+    /// Lo que se sabía de la lista ya no vale (algo ha cambiado en el disco, quizá desde otro programa).
+    func forgetRecent() { recent = nil }
+
     func list() -> [PageMeta] {
+        let now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        if let recent, now - recent.at < 0.25 { return recent.list }
         var out: [PageMeta] = []
         var seen = Set<String>()
-        let names = (try? fm.contentsOfDirectory(atPath: pagesDir.path)) ?? []
-        for name in names where name.hasSuffix(".md") {
-            let id = String(name.dropLast(3))
+        // Las fechas se piden todas de una vez al leer la carpeta: preguntarlas archivo por archivo era lo lento.
+        let wanted: [URLResourceKey] = [.contentModificationDateKey]
+        let files: [URL] = (try? fm.contentsOfDirectory(at: pagesDir, includingPropertiesForKeys: wanted, options: [])) ?? []
+        for url in files where url.pathExtension == "md" {
+            let id = url.deletingPathExtension().lastPathComponent
             seen.insert(id)
-            let url = pagesDir.appendingPathComponent(name)
-            let mtime = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date.distantPast
+            let stamp: Date? = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let mtime: Date = stamp ?? Date.distantPast
             if let hit = cache[id], hit.mtime == mtime { out.append(hit.meta); continue }
             guard let raw = try? String(contentsOf: url, encoding: .utf8) else { continue }
             let meta = parse(raw, id: id).meta
@@ -440,7 +450,9 @@ final class Store {
             out.append(meta)
         }
         for id in cache.keys where !seen.contains(id) { cache[id] = nil; searchCache[id] = nil }
-        return out.sorted { $0.order != $1.order ? $0.order < $1.order : $0.created < $1.created }
+        let sorted = out.sorted { $0.order != $1.order ? $0.order < $1.order : $0.created < $1.created }
+        recent = (ProcessInfo.processInfo.systemUptime, sorted)
+        return sorted
     }
 
     func exists(_ id: String) -> Bool {
@@ -521,6 +533,7 @@ final class Store {
 
     /// Borra para siempre una página, todo lo que tiene dentro y su historial. Solo se usa desde el Archivo, con confirmación.
     func deleteForever(_ id: String) throws {
+        defer { recent = nil }
         let all = list()
         var doomed: [String] = [id]
         var i = 0

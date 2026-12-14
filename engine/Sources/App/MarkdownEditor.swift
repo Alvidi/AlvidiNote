@@ -57,7 +57,12 @@ struct MarkdownEditor: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: MarkdownTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 680
+        // Sin un ancho concreto (SwiftUI tanteando), se contesta con el ancho que ya tiene esta vista o, si aún no
+        // se ha colocado, con el del último texto colocado: casi siempre es el suyo, y así no se compone dos veces.
+        let floor: CGFloat = 160
+        var width: CGFloat = MarkdownTextView.knownWidth
+        if tv.bounds.width >= floor { width = tv.bounds.width }
+        if let asked = proposal.width, asked.isFinite, asked >= floor { width = asked }
         return CGSize(width: width, height: tv.height(forWidth: width))
     }
 
@@ -115,6 +120,14 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        // Chivato para cuando arrastrar algo «no hace nada»: qué clase de cosa llega (solo sus tipos, nunca su contenido)
+        // y si el texto la va a aceptar.
+        let names: [String] = (sender.draggingPasteboard.types ?? []).map { $0.rawValue }.filter { !$0.hasPrefix("dyn.") }
+        let kinds: String = names.prefix(8).joined(separator: ", ")
+        let taken: Bool = isEditable && (!droppedFiles(sender).isEmpty || carriesImage(sender))
+        var verdict: String = "la página está bloqueada"
+        if isEditable { verdict = taken ? "lo acepta" : "no es archivo ni imagen" }
+        Journal.log("Arrastre sobre el texto: \(verdict) [\(kinds)]")
         guard isEditable, !droppedFiles(sender).isEmpty || carriesImage(sender) else { return super.draggingEntered(sender) }
         // La raya verde enseña desde el primer momento dónde va a caer.
         dropBoundary = dropGap(sender)
@@ -189,11 +202,14 @@ final class MarkdownTextView: NSTextView {
             return super.performDragOperation(sender)
         }
         var links: [URL] = []
+        var placed = 0, unreadable = 0
+        defer { Journal.log("Texto: se sueltan \(files.count) archivos: \(placed) imágenes puestas, \(unreadable) que no se han podido leer o guardar, \(links.count) como enlace") }
         for url in files {
             let isImage = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image) == true
-            if isImage, let data = try? Data(contentsOf: url) {
+            if isImage {
                 // Varias imágenes a la vez quedan una debajo de otra, en el orden en que venían.
-                if placeImage(data, name: url.lastPathComponent, at: at) { at += 1 }
+                guard let data = try? Data(contentsOf: url) else { unreadable += 1; continue }
+                if placeImage(data, name: url.lastPathComponent, at: at) { at += 1; placed += 1 } else { unreadable += 1 }
             } else {
                 links.append(url)
             }
@@ -207,6 +223,11 @@ final class MarkdownTextView: NSTextView {
     private var checkboxes: [(range: NSRange, checked: Bool)] = []
     private var decor = MarkdownStyler.Decorations()
     private var lastWidth: CGFloat = 0
+    /// El ancho con el que se colocó por última vez un texto cualquiera: sirve de primera apuesta para el siguiente.
+    static var knownWidth: CGFloat = 680
+    /// Alturas ya medidas con el texto tal como está (por ancho). Abrir una página pregunta varias veces la misma
+    /// altura; componer el texto cada vez era lo que más tardaba al cambiar de página.
+    private var measured: [Int: CGFloat] = [:]
     private var activeLine: NSRange?
     private var focused = false
     private let hider = GlyphHider()
@@ -277,6 +298,7 @@ final class MarkdownTextView: NSTextView {
     /// Vuelve a dar formato. La línea donde está el cursor muestra el Markdown tal cual; el resto se ve limpio, como en Notion.
     func restyle() {
         guard let storage = textStorage else { return }
+        measured.removeAll()
         let width = max(200, (textContainer?.size.width ?? 680))
         styledWidth = width
         let ns = string as NSString
@@ -697,11 +719,15 @@ final class MarkdownTextView: NSTextView {
         guard let lm = layoutManager, let tc = textContainer else { return 200 }
         // SwiftUI a veces pregunta con anchos diminutos para tantear: no se toman en serio,
         // o el texto se quedaría en una columna de una letra.
-        let width = proposed >= 160 ? proposed : (bounds.width >= 160 ? bounds.width : 680)
+        let width = proposed >= 160 ? proposed : (bounds.width >= 160 ? bounds.width : Self.knownWidth)
+        let doubled: CGFloat = width * 2
+        let key = Int(doubled.rounded())
+        if let known = measured[key] { return known }
         let target = containerWidth(forViewWidth: width)
         if abs(tc.size.width - target) > 0.5 {
             tc.size = NSSize(width: target, height: CGFloat.greatestFiniteMagnitude)
-            if abs(lastWidth - width) > 40 { lastWidth = width; restyle() }
+            // El ancho solo cambia el aspecto del texto si hay imágenes (se ajustan a él): sin ellas no hay nada que rehacer.
+            if abs(lastWidth - width) > 40 { lastWidth = width; if !images.isEmpty { restyle() } }
         }
         lm.ensureLayout(for: tc)
         var used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
@@ -715,7 +741,9 @@ final class MarkdownTextView: NSTextView {
         if bounds.width >= 160, abs(bounds.width - width) > 0.5 {
             DispatchQueue.main.async { [weak self] in self?.syncContainerToBounds() }
         }
-        return max(30, ceil(used + textContainerInset.height * 2 + 4))
+        let height = max(30, ceil(used + textContainerInset.height * 2 + 4))
+        measured[key] = height
+        return height
     }
 
     private func syncContainerToBounds() {
@@ -734,6 +762,7 @@ final class MarkdownTextView: NSTextView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        if newSize.width >= 160 { Self.knownWidth = newSize.width }
         syncContainerToBounds()
     }
 
@@ -940,6 +969,7 @@ final class MarkdownTextView: NSTextView {
 
     override func didChangeText() {
         cachedLength = -1
+        measured.removeAll()
         super.didChangeText()
     }
 

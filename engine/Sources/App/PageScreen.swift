@@ -24,7 +24,9 @@ final class PageDoc: ObservableObject {
 
     static func preloaded(_ store: Store?, _ id: String) -> PageDoc {
         let d = PageDoc()
+        let before = CACurrentMediaTime()
         if let store { d.load(store, id) }
+        PageTiming.reading = CACurrentMediaTime() - before
         return d
     }
 
@@ -274,6 +276,7 @@ struct PageScreen: View {
             }
         }
         .onAppear { if doc.page == nil, let s = model.store { doc.load(s, id) } }
+        .onAppear { PageTiming.shown(blocks: doc.content.components(separatedBy: "\n\n").count, rows: doc.rows.count) }
         .onDisappear { doc.flush() }
         .onReceive(model.diskChanged) { doc.reloadFromDisk() }
         .sheet(isPresented: $showHistory) {
@@ -715,5 +718,25 @@ private struct EmojiCell: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
             .onHover { hover = $0 }
+    }
+}
+
+/// Cronómetro de cuánto tarda una página en verse desde que se pide. Apunta en el diario solo números
+/// (milisegundos y tamaño), nunca lo que hay escrito, y solo cuando la espera se nota.
+enum PageTiming {
+    static var started: CFTimeInterval = 0
+    static var reading: CFTimeInterval = 0
+
+    static func shown(blocks: Int, rows: Int) {
+        let begun = started, read = reading
+        guard begun > 0 else { return }
+        started = 0
+        let built = CACurrentMediaTime()
+        // Dos vueltas del bucle principal: la primera coloca, la segunda ya ha pintado.
+        DispatchQueue.main.async { DispatchQueue.main.async {
+            let total = Int((CACurrentMediaTime() - begun) * 1000)
+            guard total >= 60 else { return }
+            Journal.log("Página: tarda \(total) ms en verse (leer \(Int(read * 1000)) ms, montar \(Int((built - begun - read) * 1000)) ms, pintar \(Int((CACurrentMediaTime() - built) * 1000)) ms; \(blocks) párrafos, \(rows) filas)")
+        } }
     }
 }

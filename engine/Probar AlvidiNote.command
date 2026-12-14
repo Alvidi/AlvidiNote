@@ -6,6 +6,8 @@ ENGINE="$(cd "$(dirname "$0")" && pwd)"
 cd "$ENGINE"
 mkdir -p build
 OUT=build/prueba.txt
+# Si quedó una compilación anterior a medias (o atascada), se para antes de empezar otra.
+pkill -f "module-name AlvidiNote" 2>/dev/null && sleep 1
 echo "Compilando para probar…" > "$OUT"
 cerrar() { nohup sh -c 'sleep 1; osascript -e "tell application \"Terminal\" to close (every window whose name contains \"Probar AlvidiNote\")"' >/dev/null 2>&1 & }
 if ./build.sh > build/ultimo-intento.txt 2>&1 && [ -x build/AlvidiNote.app/Contents/MacOS/AlvidiNote ]; then
