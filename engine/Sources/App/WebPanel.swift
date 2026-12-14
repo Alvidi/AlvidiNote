@@ -126,32 +126,58 @@ struct WebPanel: View {
     }
 }
 
+/// La raya entre el panel y lo demás. Es una vista de AppKit a propósito: así el cursor de «estirar» sale siempre
+/// (la web de al lado y la página de la izquierda ponen cada una su cursor y se lo quitaban a una raya de SwiftUI).
+private struct WebDivider: NSViewRepresentable {
+    var onStart: () -> Void
+    var onDrag: (CGFloat) -> Void
+
+    final class Handle: NSView {
+        var onStart: () -> Void = {}
+        var onDrag: (CGFloat) -> Void = { _ in }
+        private var startX: CGFloat = 0
+
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { startX = event.locationInWindow.x; onStart() }
+        override func mouseDragged(with event: NSEvent) { onDrag(event.locationInWindow.x - startX) }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.labelColor.withAlphaComponent(0.14).setFill()
+            NSRect(x: (bounds.width - 1) / 2, y: 0, width: 1, height: bounds.height).fill()
+        }
+    }
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) { view.onStart = onStart; view.onDrag = onDrag }
+}
+
 /// Pone el panel de la web a la derecha de lo que haya, con una raya que se arrastra para darle más o menos sitio.
 struct WebPanelHost<Content: View>: View {
     @EnvironmentObject var links: LinkStore
-    @AppStorage("webAncho") private var stored = 620.0
-    @State private var dragStart: Double?
+    @AppStorage("webAncho") private var stored = 720.0
+    @State private var dragBase = 720.0
+    /// El ancho total disponible. Solo se apunta con el panel abierto: cerrado, estirar la ventana no repinta nada de aquí.
+    @State private var total: CGFloat = 0
     @ViewBuilder var content: Content
+
+    /// El panel mide lo que se le haya dado, sin dejar nunca a la izquierda menos de 380 puntos.
+    private var width: CGFloat { min(max(360, CGFloat(stored)), max(320, total - 380)) }
 
     var body: some View {
         HStack(spacing: 0) {
-            // Lo de la izquierda nunca se queda con menos de 360 puntos.
-            content.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            content.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             if let url = links.browsing {
-                let width = min(max(360, stored), 1600)
-                Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1)
-                    .overlay(Color.clear.frame(width: 9).contentShape(Rectangle())
-                        .onHover { if $0 { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                            .onChanged { value in
-                                let base = dragStart ?? width
-                                if dragStart == nil { dragStart = width }
-                                stored = min(max(360, base - value.translation.width), 1600)
-                            }
-                            .onEnded { _ in dragStart = nil }))
-                WebPanel(url: url).frame(minWidth: 300, idealWidth: width, maxWidth: width)
-                    .layoutPriority(-1)
+                WebDivider(onStart: { dragBase = Double(width) },
+                           onDrag: { dx in stored = Double(min(max(360, CGFloat(dragBase) - dx), max(320, total - 380))) })
+                    .frame(width: 9)
+                WebPanel(url: url).frame(width: width)
             }
         }
+        .background(GeometryReader { geo in
+            Color.clear
+                .onChange(of: geo.size.width) { _, now in if links.browsing != nil { total = now } }
+                .onChange(of: links.browsing != nil, initial: true) { _, open in if open { total = geo.size.width } }
+        })
     }
 }
