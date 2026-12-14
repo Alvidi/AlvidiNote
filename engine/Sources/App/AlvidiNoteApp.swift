@@ -44,6 +44,15 @@ struct AlvidiNoteApp: App {
                 .environmentObject(news)
                 .tint(Theme.green)
                 .frame(minWidth: Solo.current == nil ? 860 : 620, minHeight: 540)
+                // La copia de pruebas se distingue de un vistazo: una franja naranja arriba del todo.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if TestMode.on {
+                        Text("COPIA DE PRUEBAS · datos de ejemplo, no son los tuyos · puedes cerrarla")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+                            .frame(maxWidth: .infinity).padding(.vertical, 5)
+                            .background(Color.orange)
+                    }
+                }
                 .onReceive(model.diskChanged) { linkCalendar() }
                 // Al volver a este programa: lo que se haya cambiado en Prensa desde el otro, se recoge.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in news.syncFromDisk(); markets.syncFromDisk() }

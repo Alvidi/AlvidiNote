@@ -363,7 +363,7 @@ private struct NewsCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 // Todas las tarjetas miden lo mismo: foto (o su hueco) y un bloque de texto de alto fijo.
                 // El hueco que deja un titular corto se llena con la entradilla; si no cabe, no se pone.
-                NewsPhoto(url: item.image, article: item.dated ? nil : item.link, maxPixels: 1240)
+                NewsPhoto(url: item.image, article: item.image == nil ? item.link : nil, maxPixels: 1240)
                     .frame(maxWidth: .infinity)
                     .frame(height: 210)
                     .clipped()
@@ -755,7 +755,7 @@ private struct HomeNewsCard: View {
             store.reading = item
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                NewsPhoto(url: item.image, article: item.dated ? nil : item.link, maxPixels: 560)
+                NewsPhoto(url: item.image, article: item.image == nil ? item.link : nil, maxPixels: 560)
                     .frame(maxWidth: .infinity)
                     .frame(height: 110)
                     .clipped()

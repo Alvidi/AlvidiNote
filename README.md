@@ -35,8 +35,8 @@ Necesitas **macOS 14 (Sonoma) o posterior**.
    ```sh
    xcode-select --install
    ```
-3. Haz doble clic en `engine/Compilar AlvidiNote.command`.
-4. Aparece `AlvidiNote.app` en la carpeta principal. Ábrela.
+3. Haz doble clic en `engine/Probar AlvidiNote.command`. Compila y abre una copia de pruebas con datos de ejemplo (lleva una franja naranja arriba).
+4. Haz doble clic en `engine/Instalar lo probado.command`. Aparece `AlvidiNote.app` en la carpeta principal y se abre.
 
 La primera vez, la compilación crea en tu llavero un certificado propio («AlvidiNote Local») y macOS pide la contraseña para usarlo: elige **Permitir siempre**. Así macOS reconoce la app de una compilación a otra y no vuelve a pedir los permisos cada vez.
 

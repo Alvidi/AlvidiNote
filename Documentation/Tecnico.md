@@ -20,7 +20,6 @@ AlvidiNote/
     ├── Tools/         importador de Notion
     ├── Tests/         datos de ejemplo para las pruebas
     ├── build.sh       compila la app
-    ├── Compilar AlvidiNote.command   doble clic: compila y cambia tu app
     ├── Probar AlvidiNote.command     doble clic: compila y abre una copia de pruebas, sin tocar tu app
     └── Instalar lo probado.command   doble clic: pasa a tu app lo último probado, sin recompilar
 ```
@@ -59,7 +58,7 @@ Todo va en `data`, en archivos que se abren con cualquier editor:
 
 ```sh
 xcode-select --install     # solo la primera vez
-cd engine && ./build.sh    # o doble clic en «Compilar AlvidiNote.command»
+cd engine && ./build.sh    # o doble clic en «Probar AlvidiNote.command» y luego «Instalar lo probado.command»
 ```
 
 - `./build.sh --instalar` la copia además a `/Applications`.
