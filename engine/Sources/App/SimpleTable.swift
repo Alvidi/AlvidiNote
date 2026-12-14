@@ -215,7 +215,9 @@ final class TableGridView: NSView, NSTextViewDelegate {
     /// Texto de una celda con su formato: negrita, cursiva, color y enlaces ya sin los símbolos de Markdown.
     /// Cada formato deja además su marca, para poder devolverlo a Markdown después de editarlo.
     private static func attributed(_ text: String, header: Bool) -> NSAttributedString {
-        let out = NSMutableAttributedString(string: text, attributes: baseAttributes(header: header))
+        // «<br>» es un salto de línea dentro de la celda (en Markdown una fila de tabla no puede partirse).
+        let broken = text.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+        let out = NSMutableAttributedString(string: broken, attributes: baseAttributes(header: header))
         func strip(_ rx: NSRegularExpression, group: Int, trait: NSFontTraitMask, mark: NSAttributedString.Key) {
             for m in rx.matches(in: out.string, range: NSRange(location: 0, length: out.length)).reversed() {
                 let inner = NSMutableAttributedString(attributedString: out.attributedSubstring(from: m.range(at: group)))
@@ -258,7 +260,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
         text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attrs, range, _ in
             let style = Style(bold: attrs[.cellBold] != nil, italic: attrs[.cellItalic] != nil, link: attrs[.cellLink] as? String,
                               ink: attrs[.cellInk] as? String, wash: attrs[.cellWash] as? String)
-            let piece = (text.string as NSString).substring(with: range).replacingOccurrences(of: "\n", with: " ")
+            let piece = (text.string as NSString).substring(with: range).replacingOccurrences(of: "\u{2028}", with: "\n")
             // Los trozos seguidos con el mismo formato son uno solo, aunque el sistema los haya partido.
             if let last = runs.last, last.style == style { runs[runs.count - 1].text += piece } else { runs.append((style, piece)) }
         }
@@ -277,7 +279,8 @@ final class TableGridView: NSView, NSTextViewDelegate {
             else if let wash = run.style.wash { piece = "{{" + wash + "_bg|" + piece + "}}" }
             out += lead + piece + trail
         }
-        return out
+        // Los saltos de línea de la celda se guardan como «<br>».
+        return out.replacingOccurrences(of: "\n", with: "<br>")
     }
 
     private func relayout() {

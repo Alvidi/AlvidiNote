@@ -156,6 +156,20 @@ enum SelfTest {
             }
         }
 
+        // Enlaces y tablas: lo que se arregló el 14 de diciembre.
+        check("Enlace «localhost:5173»: se acepta, y sin https", LinkStore.normalized("localhost:5173")?.absoluteString == "http://localhost:5173",
+              LinkStore.normalized("localhost:5173")?.absoluteString ?? "no se acepta")
+        check("Enlace «zerolore.com»: lleva https", LinkStore.normalized("zerolore.com")?.absoluteString == "https://zerolore.com")
+        check("Enlace «hola»: no es una web", LinkStore.normalized("hola") == nil)
+        check("Tabla: el nombre de una columna no incluye su color", Tools.plain("{blue} **Rol**") == "Rol", "«\(Tools.plain("{blue} **Rol**"))»")
+        do {
+            let table = "| {blue} Rol | Nota |\n|---|---|\n| a | b |"
+            let changed = (try? Tools.editTable(table, table: nil, row: "a", values: [("Nota", "uno\ndos")], add: false, remove: false).0) ?? "no encuentra la columna"
+            check("Tabla: un salto de línea en una celda se guarda como <br>", changed.contains("uno<br>dos"), changed.replacingOccurrences(of: "\n", with: "⏎"))
+            let byName = (try? Tools.editTable(table, table: nil, row: "b", values: [("Rol", "x")], add: true, remove: false).0) != nil
+            check("Tabla: una columna con color se encuentra por su nombre", byName)
+        }
+
         if let picture { try? FileManager.default.removeItem(at: picture) }
         print(failed == 0 ? "\nTodas las pruebas del editor pasan (\(passed))." : "\nFallan \(failed) de \(passed + failed) pruebas del editor.")
         exit(failed == 0 ? 0 : 1)

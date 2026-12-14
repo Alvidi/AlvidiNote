@@ -101,11 +101,16 @@ final class LinkStore: ObservableObject {
     }
 
     /// Acepta «gmail.com» o una dirección completa.
-    static func normalized(_ raw: String) -> URL? {
+    nonisolated static func normalized(_ raw: String) -> URL? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        if !text.contains("://") { text = "https://" + text }
-        guard let url = URL(string: text), let host = url.host, host.contains(".") else { return nil }
+        if !text.contains("://") {
+            // Una web servida desde este Mac o desde la red de casa («localhost:5173», «192.168.1.20:8080») no lleva https.
+            let host = text.split(whereSeparator: { ":/?#".contains($0) }).first.map(String.init)?.lowercased() ?? ""
+            let local = host == "localhost" || host.hasSuffix(".local") || host.range(of: #"^\d{1,3}(\.\d{1,3}){3}$"#, options: .regularExpression) != nil
+            text = (local ? "http://" : "https://") + text
+        }
+        guard let url = URL(string: text), let host = url.host, host.contains(".") || host.lowercased() == "localhost" else { return nil }
         return url
     }
 

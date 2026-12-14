@@ -920,11 +920,18 @@ struct PageBlocks: View {
             guard alert.runModal() == .alertFirstButtonReturn else { return [] }
             let typed = field.stringValue.trimmingCharacters(in: .whitespaces)
             var name = "", address = typed
-            if let comma = typed.lastIndex(of: ","), typed[typed.index(after: comma)...].contains(".") {
+            if let comma = typed.lastIndex(of: ","), LinkStore.normalized(String(typed[typed.index(after: comma)...])) != nil {
                 name = String(typed[..<comma]).trimmingCharacters(in: .whitespaces)
                 address = String(typed[typed.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
             }
-            guard let url = LinkStore.normalized(address) else { return [] }
+            guard let url = LinkStore.normalized(address) else {
+                // Antes no pasaba nada y parecía que el botón no iba: ahora se dice por qué.
+                let sorry = NSAlert()
+                sorry.messageText = "Esa dirección no parece una web"
+                sorry.informativeText = "«\(address)» no se ha podido añadir. Prueba con algo como «zerolore.com» o «localhost:5173»."
+                sorry.runModal()
+                return []
+            }
             Journal.log("Página: enlaza la web «\(url.absoluteString)»")
             return [.link(id: UUID(), name: name.isEmpty ? LinkStore.shortHost(url.absoluteString) : name, target: url.absoluteString)]
         default:

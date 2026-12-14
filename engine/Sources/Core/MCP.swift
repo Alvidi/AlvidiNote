@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.14.0"
+    static let version = "0.14.1"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -17,7 +17,7 @@ enum MCPServer {
     - PÁGINAS (el cuaderno: documentos en Markdown y bases de datos): `outline` para ver qué hay, `search` para encontrar algo, `read_page` para leer, `create_page` y `update_page` para escribir, `upsert_row` para filas de bases de datos. Para corregir algo en una página que ya existe NO la reenvíes entera: `update_page` con `find` + `replace` cambia solo ese texto, con `section` cambia lo que hay bajo un título, y `edit_table` cambia una celda o una fila de una tabla del texto. Reemplazar la página entera (mode=replace) con lo que devuelve `read_page` estropea las bases de datos y subpáginas insertadas, que ahí salen descritas con palabras. Cada cambio guarda antes una copia: `page_history` y `restore_page` permiten volver atrás.
     - PROYECTOS: no hay un tipo «proyecto»; un proyecto es una página normal que lo tiene todo dentro. Cada página puede llevar sus propios enlaces (webs, carpetas y programas del Mac), que son bloques dentro de ella: al leerla con `read_page` salen como «ENLACES», y se apuntan con `project_access` (por ejemplo su GitHub). Úsalos para saber dónde está cada cosa. Lo que es del proyecto va dentro de su página: `move_page` para meter páginas y `create_page` con `parent` para crear nuevas.
     - ICONOS: un emoji en `icon`, o una imagen del Mac con `icon_image` (ruta completa). Si el original lleva un icono que no es emoji ni imagen (los propios de Notion), pon el emoji que más se parezca.
-    - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red).
+    - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red). Para un salto de línea dentro de una celda, escribe `<br>`.
     - DESPLEGABLES (un título que esconde su texto; los «toggle» de Notion): una línea `<!-- desplegable: Título -->`, debajo el texto en Markdown y, para cerrar, `<!-- /desplegable -->`. DESTACADOS (los «callout»): `<!-- destacado: 💡 | blue -->`, el texto, y `<!-- /destacado -->` (icono y color: gray, brown, orange, yellow, green, blue, purple, pink, red).
     - ETIQUETAS de una base de datos (select): su color se da al crearla, con {name, color}, o después con `set_options`.
     - MAQUETAR una página (lo que el usuario hace con «/»). Cada bloque es una línea propia, con una línea en blanco antes y después:
@@ -296,6 +296,9 @@ struct Tools {
     /// Un texto sin sus símbolos de formato, para comparar nombres.
     static func plain(_ s: String) -> String {
         var t = s.replacingOccurrences(of: #"\{w:\d+\}"#, with: "", options: .regularExpression)
+        // El color de fondo de una celda («{blue} Rol») y los saltos de línea no forman parte de su texto.
+        t = t.replacingOccurrences(of: #"^\s*\{(gray|brown|orange|yellow|green|teal|blue|purple|pink|red)\}\s*"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: [.regularExpression, .caseInsensitive])
         t = t.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         t = t.replacingOccurrences(of: #"\{\{[a-z_]+\|(.+?)\}\}"#, with: "$1", options: .regularExpression)
         for mark in ["**", "__", "~~", "`", "*"] { t = t.replacingOccurrences(of: mark, with: "") }
@@ -410,7 +413,7 @@ struct Tools {
         for (name, _) in values where column(t, name) == nil {
             throw StoreError("La tabla \(ti + 1) no tiene la columna «\(name)». Sus columnas: " + t.names.joined(separator: " | "))
         }
-        func escape(_ v: String) -> String { v.replacingOccurrences(of: "\\|", with: "|").replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ") }
+        func escape(_ v: String) -> String { v.replacingOccurrences(of: "\\|", with: "|").replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: "<br>") }
         func write(_ cells: [String]) -> String { "| " + cells.joined(separator: " | ") + " |" }
         if add {
             var cells = Array(repeating: "", count: t.names.count)

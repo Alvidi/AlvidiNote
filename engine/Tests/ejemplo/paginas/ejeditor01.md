@@ -44,3 +44,10 @@ Texto tras dos imágenes seguidas.
 ---
 
 Fin de la página.
+
+## Tabla con salto de línea
+
+| {blue} Héroe | Rol |
+|---|---|
+| Uno | **Tanque**<br>**Apoyo** |
+| Dos | Tirador |
