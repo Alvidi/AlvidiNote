@@ -21,6 +21,8 @@ struct PageBlocks: View {
     private enum Zone { case left, right, above, below, inside }
     private enum Place { case top, row, box }
     @State private var frames: [UUID: CGRect] = [:]
+    /// Lo que se arrastra está sobre un texto: caería entre dos de sus líneas (en qué texto y en qué punto).
+    @State private var textDrop: (key: UUID, location: Int)?
     @State private var dragId: UUID?
     @State private var target: UUID?
     @State private var zone: Zone = .below
@@ -41,6 +43,7 @@ struct PageBlocks: View {
             BlockChrome(onAdd: addAction(id, place), deleteTitle: "Eliminar tabla", onUp: { shift(id, -1) }, onDown: { shift(id, 1) }, onDelete: { remove(id) },
                         dragId: id.uuidString, onBeside: besideAction(id, place), onLeaveRow: leaveAction(id, place), leaveTitle: leaveTitle(place), onWrap: wrapAction(id, place), bare: place == .box, handleDrop: 26) {
                 SimpleTable(rows: rows, onChange: { update(id, .table(id: id, $0)) }, onRemove: { remove(id) })
+                    .environment(\.blockDragId, id.uuidString)
             }
         case .database(let id, let dbId):
             BlockChrome(onAdd: addAction(id, place), deleteTitle: "Archivar la base de datos", onUp: { shift(id, -1) }, onDown: { shift(id, 1) },
@@ -201,15 +204,9 @@ struct PageBlocks: View {
             } else {
                 let side = zone == .left || zone == .right
                 let edge: Alignment = zone == .left ? .leading : zone == .right ? .trailing : zone == .above ? .top : .bottom
-                // Un velo verde en la mitad donde caerá, y la raya en su borde: se ve de un vistazo.
-                GeometryReader { geo in
-                    RoundedRectangle(cornerRadius: 8).fill(Theme.green.opacity(0.12))
-                        .frame(width: side ? geo.size.width / 2 : nil, height: side ? nil : geo.size.height / 2)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
-                }
-                .allowsHitTesting(false)
-                RoundedRectangle(cornerRadius: 3).fill(Theme.green)
-                    .frame(width: side ? 5 : nil, height: side ? nil : 5)
+                // Solo una raya en el borde donde caerá, como en Notion: nada que parezca un bloque que no está.
+                RoundedRectangle(cornerRadius: 2).fill(Theme.green)
+                    .frame(width: side ? 4 : nil, height: side ? nil : 4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
                     .offset(x: zone == .left ? -5 : zone == .right ? 5 : 0, y: zone == .above ? -5 : zone == .below ? 5 : 0)
                     .allowsHitTesting(false)
@@ -234,7 +231,8 @@ struct PageBlocks: View {
                         // Un hueco vacío entre dos bloques se quita borrando. El primero y el último se quedan:
                         // son el sitio para escribir antes y después.
                         onDeleteEmpty: (segments.first?.id == id || segments.last?.id == id) ? nil : { remove(id) },
-                        onDropFiles: { urls in linkFiles(urls, after: id) }
+                        onDropFiles: { urls in linkFiles(urls, after: id) },
+                        segmentKey: id
                     )
                     .frame(maxWidth: column + MarkdownTextView.gutter * 2, alignment: .leading)
                     .id(id)
@@ -304,7 +302,7 @@ struct PageBlocks: View {
         })
         .coordinateSpace(name: Self.space)
         .onPreferenceChange(BlockFrames.self) { frames = $0 }
-        .environment(\.blockDrag, locked ? nil : BlockDrag(changed: dragChanged, ended: dragEnded))
+        .environment(\.blockDrag, locked ? nil : BlockDrag(changed: dragChanged, moved: dragMoved, ended: dragEnded))
         .onAppear { reload() }
         .onChange(of: doc.reloadToken) { reload() }
     }
@@ -331,7 +329,7 @@ struct PageBlocks: View {
         case .link(_, let name, _): return (name, "link")
         case .pageLink(_, let ref): return (model.byId[String(ref.split(separator: " ").first ?? "")]?.displayTitle ?? "Página", "doc")
         case .database(_, let dbId): return (model.byId[dbId]?.displayTitle ?? "Base de datos", "tablecells")
-        case .table: return ("Tabla", "tablecells")
+        case .table(_, let rows): return SimpleTable.isWeek(rows) ? ("Semana en blanco", "calendar") : ("Tabla", "tablecells")
         case .code: return ("Código", "chevron.left.forwardslash.chevron.right")
         case .note(_, let kind, let head, _, _): return (kind == "destacado" ? "Destacado" : (head.isEmpty ? "Desplegable" : head), kind == "destacado" ? "lightbulb" : "chevron.right.square")
         case .widget: return ("Editado hace poco", "clock")
@@ -367,6 +365,7 @@ struct PageBlocks: View {
                 ghost.hint = "Llevar a «\(model.byId[side]?.displayTitle ?? "")»"
             }
             if target != nil { target = nil }
+            clearTextDrop()
             return
         } else if SidebarTargets.shared.hitsRoot(global), Self.children(in: moving).count == 1, !moving.isBox {
             // Debajo de la última página de la barra lateral: una subpágina o base de datos sale arriba del todo.
@@ -376,6 +375,7 @@ struct PageBlocks: View {
                 ghost.hint = "Sacar arriba del todo"
             }
             if target != nil { target = nil }
+            clearTextDrop()
             return
         } else if sideTarget != nil {
             sideTarget = nil
@@ -407,6 +407,7 @@ struct PageBlocks: View {
         // la marca de destino sale siempre en el cubo entero, no en algo de su interior.
         let hits = frames.filter { !own.contains($0.key) && $0.value.contains(point) && !(moving.isBox && inner.contains($0.key)) }
         if let hit = hits.min(by: { $0.value.width * $0.value.height < $1.value.width * $1.value.height }) {
+            clearTextDrop()
             let r = hit.value
             let fx = (point.x - r.minX) / max(1, r.width)
             let fy = (point.y - r.minY) / max(1, r.height)
@@ -447,8 +448,15 @@ struct PageBlocks: View {
                 let band = min(56, r.width * 0.2)
                 now = point.x - r.minX < band ? .left : (r.maxX - point.x < band ? .right : (fy < 0.5 ? .above : .below))
             }
+        } else if let place = windowPoint(global), let drop = MarkdownTextView.blockDrop(windowPoint: place.point, in: place.window) {
+            // Sobre un texto: cae entre dos de sus líneas, justo donde se apunta (la raya verde lo marca).
+            textDrop = drop
+            if target != nil { target = nil }
+            if ghost.hint != nil { ghost.hint = nil }
+            return
         } else {
-            // En un hueco (texto, márgenes): va encima o debajo del bloque suelto más cercano. Así siempre hay destino
+            clearTextDrop()
+            // En un hueco (márgenes): va encima o debajo del bloque suelto más cercano. Así siempre hay destino
             // y las cosas se pueden sacar de un cubo soltándolas fuera.
             func gap(_ r: CGRect) -> CGFloat { point.y < r.minY ? r.minY - point.y : (point.y > r.maxY ? point.y - r.maxY : 0) }
             guard let near = frames.filter({ !own.contains($0.key) && !inner.contains($0.key) }).min(by: { gap($0.value) < gap($1.value) }) else {
@@ -460,6 +468,18 @@ struct PageBlocks: View {
         }
         if target != hitKey || zone != now { target = hitKey; zone = now }
         if ghost.hint != hint { ghost.hint = hint }
+    }
+
+    private func clearTextDrop() {
+        if textDrop != nil { textDrop = nil }
+        MarkdownTextView.clearBlockDrop()
+    }
+
+    /// Un punto de la ventana medido desde arriba a la izquierda (como lo da SwiftUI), en coordenadas de AppKit.
+    private func windowPoint(_ global: CGPoint) -> (window: NSWindow, point: NSPoint)? {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.orderedWindows.first, let content = window.contentView else { return nil }
+        let y: CGFloat = content.isFlipped ? global.y : content.bounds.height - global.y
+        return (window, content.convert(NSPoint(x: global.x, y: y), to: nil))
     }
 
     private enum Dropped { case placed, around, no }
@@ -565,9 +585,33 @@ struct PageBlocks: View {
             send(id, to: side)
             return
         }
+        let intoText = textDrop
+        clearTextDrop()
         defer {
             BlockGhost.shared.point = nil
             withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
+        }
+        // Soltado sobre un texto: el texto se parte por esa línea y el bloque queda en medio.
+        if let intoText, let id = UUID(uuidString: key) {
+            var list = segments
+            guard let moved = Self.take(id, from: &list) else { return }
+            list = Self.tidy(list)
+            guard let i = list.firstIndex(where: { $0.id == intoText.key }), case .text(_, let t) = list[i] else {
+                Journal.log("Página: suelta sobre un texto que ya no está en su sitio; no se mueve nada")
+                return
+            }
+            let ns = t as NSString
+            let cut = min(max(0, intoText.location), ns.length)
+            let before = ns.substring(to: cut).trimmingCharacters(in: .newlines)
+            let after = ns.substring(from: cut).trimmingCharacters(in: .newlines)
+            var pieces: [Segment] = [moved]
+            if !before.isEmpty { pieces.insert(.text(id: UUID(), before), at: 0) }
+            if !after.isEmpty { pieces.append(.text(id: UUID(), after)) }
+            list.replaceSubrange(i...i, with: pieces)
+            Journal.log("Página: deja «\(ghostLabel(moved).0)» entre dos líneas de un texto")
+            withAnimation(.snappy(duration: 0.22)) { segments = Segments.normalized(Self.tidy(list)) }
+            commit()
+            return
         }
         if let p = BlockGhost.shared.point, SidebarTargets.shared.visible.contains(p) {
             let t = SidebarTargets.shared

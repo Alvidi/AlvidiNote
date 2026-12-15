@@ -21,6 +21,8 @@ struct MarkdownEditor: NSViewRepresentable {
     var onDeleteEmpty: (() -> Void)? = nil
     /// Carpetas, archivos o programas soltados aquí desde el Finder: quien lo monta los pone como enlaces.
     var onDropFiles: (([URL]) -> Void)? = nil
+    /// Qué trozo de la página es este texto: así un bloque arrastrado puede soltarse entre dos de sus líneas.
+    var segmentKey: UUID? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -33,6 +35,7 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.onMoveOut = onMoveOut
         tv.onDeleteEmpty = onDeleteEmpty
         tv.onDropFiles = onDropFiles
+        tv.segmentKey = segmentKey
         tv.setMarkdown(text)
         tv.isEditable = editable
         tv.compactWhenEmpty = compactWhenEmpty
@@ -48,6 +51,7 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.onMoveOut = onMoveOut
         tv.onDeleteEmpty = onDeleteEmpty
         tv.onDropFiles = onDropFiles
+        tv.segmentKey = segmentKey
         if tv.isEditable != editable { tv.isEditable = editable }
         if tv.compactWhenEmpty != compactWhenEmpty { tv.compactWhenEmpty = compactWhenEmpty; tv.invalidateIntrinsicContentSize() }
         if context.coordinator.lastToken != reloadToken {
@@ -539,6 +543,14 @@ final class MarkdownTextView: NSTextView {
         if string.isEmpty, let onDeleteEmpty { onDeleteEmpty(); return }
         var sel = selectedRange()
         if sel.length == 0 {
+            // Al principio del todo de un texto no hay nada que borrar: el cursor pasa al final del texto de arriba,
+            // en vez de quedarse parado (como en Notion).
+            var top = sel.location
+            while markSpan(at: top - 1) != nil { top -= 1 }
+            let onPrefix: Bool = prefixZone(at: sel.location).map { sel.location == NSMaxRange($0) } ?? false
+            if top == 0, !onPrefix, focusNeighbour(above: true) { return }
+        }
+        if sel.length == 0 {
             // Con el cursor detrás de una imagen, borrar se la lleva entera.
             if let image = imageLine(at: sel.location), sel.location == NSMaxRange(image) { removeImage(image); return }
             // Al principio de la línea de debajo de una imagen: si hay texto, no se pega a la imagen; el cursor sube a ella.
@@ -557,6 +569,8 @@ final class MarkdownTextView: NSTextView {
             if at != sel.location {
                 if at == 0 { return }
                 if prefixZone(at: at).map({ at == NSMaxRange($0) }) != true {
+                    // Una línea que empieza en negrita, justo debajo de un separador: tampoco se pega a él.
+                    if removeDivider(at: at) { return }
                     let target = (string as NSString).rangeOfComposedCharacterSequence(at: at - 1)
                     eraseKeepingMarks(target, caret: target.location)
                     return
@@ -580,6 +594,59 @@ final class MarkdownTextView: NSTextView {
         }
         if sel.length == 0, removeDivider(at: sel.location) { return }
         super.deleteBackward(sender)
+    }
+
+    // MARK: Pasar de un texto al de arriba o al de abajo
+
+    /// El texto de la misma página que queda justo encima (o debajo) de este.
+    private func neighbour(above: Bool) -> MarkdownTextView? {
+        guard let window else { return nil }
+        let mine = convert(bounds, to: nil)
+        var best: MarkdownTextView?
+        var bestGap = CGFloat.greatestFiniteMagnitude
+        for other in Self.live.allObjects where other !== self && other.window === window && other.isEditable && !other.isHiddenOrHasHiddenAncestor {
+            let theirs = other.convert(other.bounds, to: nil)
+            // En la ventana, «arriba» es una y mayor.
+            let gap: CGFloat = above ? theirs.minY - mine.maxY : mine.minY - theirs.maxY
+            if gap > -2, gap < bestGap { bestGap = gap; best = other }
+        }
+        return best
+    }
+
+    /// Lleva el cursor al texto de arriba (a su final) o al de abajo (a su principio). Falso si no hay ninguno.
+    @discardableResult
+    private func focusNeighbour(above: Bool) -> Bool {
+        guard let other = neighbour(above: above), let window else { return false }
+        window.makeFirstResponder(other)
+        let at = above ? (other.string as NSString).length : 0
+        other.setSelectedRange(NSRange(location: at, length: 0))
+        other.scrollRangeToVisible(other.selectedRange())
+        return true
+    }
+
+    /// La altura del renglón donde está el cursor, para saber si es el primero o el último.
+    private func caretRowY(_ location: Int) -> CGFloat? {
+        guard let lm = layoutManager else { return nil }
+        let ns = string as NSString
+        if ns.length == 0 { return 0 }
+        if location >= ns.length, ns.character(at: ns.length - 1) == 10 { return lm.extraLineFragmentRect.minY }
+        let g = lm.glyphIndexForCharacter(at: min(location, ns.length - 1))
+        return lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil).minY
+    }
+
+    override func moveUp(_ sender: Any?) {
+        let before = selectedRange()
+        let first: Bool = before.length == 0 && (caretRowY(before.location) ?? 1) <= (caretRowY(0) ?? 0) + 0.5
+        if first, focusNeighbour(above: true) { return }
+        super.moveUp(sender)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        let before = selectedRange()
+        let end = (string as NSString).length
+        let last: Bool = before.length == 0 && (caretRowY(before.location) ?? 0) >= (caretRowY(end) ?? 1) - 0.5
+        if last, focusNeighbour(above: false) { return }
+        super.moveDown(sender)
     }
 
     /// Un separador se borra entero, de un golpe: estando en él, o justo al principio de la línea de debajo.
@@ -1225,6 +1292,30 @@ final class MarkdownTextView: NSTextView {
         return best.map { ($0.view, $0.boundary) }
     }
 
+    var segmentKey: UUID?
+
+    /// Un bloque (una tabla, un cubo…) que se arrastra por encima de un texto: marca con la raya verde entre qué
+    /// dos líneas caería y dice en qué texto y en qué punto. Nada si el puntero no está sobre un texto de la página.
+    static func blockDrop(windowPoint: NSPoint, in window: NSWindow) -> (key: UUID, location: Int)? {
+        var found: (view: MarkdownTextView, boundary: Int)?
+        for view in live.allObjects where view.window === window && view.isEditable && view.segmentKey != nil && !view.isHiddenOrHasHiddenAncestor {
+            let p = view.convert(windowPoint, from: nil)
+            guard p.y >= 0, p.y <= view.bounds.height, p.x >= 0, p.x <= view.bounds.width, view.visibleRect.contains(p) else { continue }
+            var boundary = view.lines.count
+            if let i = view.lineIndex(atPoint: p), let r = view.rectForLine(i) { boundary = p.y > r.midY ? i + 1 : i }
+            found = (view, boundary)
+            break
+        }
+        for view in live.allObjects where view !== found?.view && view.dropBoundary != nil { view.dropBoundary = nil }
+        guard let found, let key = found.view.segmentKey else { return nil }
+        if found.view.dropBoundary != found.boundary { found.view.dropBoundary = found.boundary }
+        return (key, found.view.lineStart(found.boundary))
+    }
+
+    static func clearBlockDrop() {
+        for view in live.allObjects where view.dropBoundary != nil { view.dropBoundary = nil }
+    }
+
     /// Recibe una línea arrastrada desde otro trozo de texto.
     private func insertLine(_ text: String, atBoundary boundary: Int) {
         var ls = lines
@@ -1421,6 +1512,30 @@ final class MarkdownTextView: NSTextView {
             }
         }
         super.mouseDown(with: event)
+        stepOffDivider(clickY: p.y)
+    }
+
+    /// Un clic nunca deja el cursor en un separador: por debajo de la raya va a la línea de debajo (si no la hay,
+    /// se abre una); por encima, al final de la línea de arriba. Así se escribe donde se ha pulsado.
+    private func stepOffDivider(clickY: CGFloat) {
+        guard isEditable, selectedRange().length == 0 else { return }
+        let (range, line) = currentLine()
+        guard line.count >= 3, line.allSatisfy({ $0 == "-" }), let rect = lineRect(forChars: range) else { return }
+        let ns = string as NSString
+        let lineEnd = range.location + (line as NSString).length
+        if clickY >= rect.midY || range.location == 0 {
+            if NSMaxRange(range) > lineEnd {
+                setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
+            } else {
+                let end = NSRange(location: ns.length, length: 0)
+                guard shouldChangeText(in: end, replacementString: "\n") else { return }
+                textStorage?.replaceCharacters(in: end, with: "\n")
+                didChangeText()
+                setSelectedRange(NSRange(location: (string as NSString).length, length: 0))
+            }
+        } else {
+            setSelectedRange(NSRange(location: range.location - 1, length: 0))
+        }
     }
 
     /// Un enlace del texto se abre al lado, como los de «Enlaces web» (con ⌘ pulsado, en el navegador).

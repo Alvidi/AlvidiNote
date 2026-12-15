@@ -261,8 +261,10 @@ enum Segments {
     static func normalized(_ segs: [Segment]) -> [Segment] {
         var out: [Segment] = []
         for s in segs {
-            if case .text(_, let t) = s, case .text(let id, let prev)? = out.last {
-                out[out.count - 1] = .text(id: id, prev + "\n" + t)
+            if case .text(_, let t) = s, case .text(_, let prev)? = out.last {
+                // Dos textos que se juntan son un texto nuevo: con otro nombre, la página lo vuelve a montar entero.
+                // Con el nombre del primero se quedaba enseñando solo su trozo de antes, aunque guardara los dos.
+                out[out.count - 1] = .text(id: UUID(), prev + "\n" + t)
             } else {
                 out.append(s)
             }

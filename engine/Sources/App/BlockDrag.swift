@@ -152,6 +152,9 @@ struct BlockFrames: PreferenceKey {
 /// Lo que un bloque necesita para dejarse arrastrar.
 struct BlockDrag {
     let changed: (String, DragGesture.Value) -> Void
+    /// Lo mismo, para lo que se arrastra desde una vista que no es de SwiftUI (la cabecera de un calendario en blanco):
+    /// el punto, en el espacio de los bloques.
+    var moved: ((String, CGPoint) -> Void)? = nil
     let ended: (String) -> Void
 }
 

@@ -17,6 +17,8 @@ struct SimpleTable: View {
     let onRemove: () -> Void
     @State private var confirmRemove = false
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.blockDrag) private var drag
+    @Environment(\.blockDragId) private var dragId
 
     static let colors = ["gray", "brown", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "red"]
     /// Los colores que se ofrecen en los menús, con su nombre.
@@ -113,7 +115,9 @@ struct SimpleTable: View {
     }
 
     var body: some View {
-        TableGrid(rows: rows, editable: enabled, onChange: onChange, onRemove: { confirmRemove = true })
+        TableGrid(rows: rows, editable: enabled, onChange: onChange, onRemove: { confirmRemove = true },
+                  onBlockDrag: { point in if let dragId { drag?.moved?(dragId, point) } },
+                  onBlockDrop: { if let dragId { drag?.ended(dragId) } })
             .confirmationDialog("¿Quitar esta tabla de la página?", isPresented: $confirmRemove) {
                 Button("Quitar tabla", role: .destructive) { onRemove() }
             } message: {
@@ -128,6 +132,8 @@ struct TableGrid: NSViewRepresentable {
     let editable: Bool
     let onChange: ([[String]]) -> Void
     let onRemove: () -> Void
+    var onBlockDrag: ((CGPoint) -> Void)? = nil
+    var onBlockDrop: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> PassScrollView {
         let sv = PassScrollView()
@@ -150,6 +156,8 @@ struct TableGrid: NSViewRepresentable {
     private func apply(_ grid: TableGridView) {
         grid.onChange = onChange
         grid.onRemove = onRemove
+        grid.onBlockDrag = onBlockDrag
+        grid.onBlockDrop = onBlockDrop
         grid.editable = editable
         if grid.rows != rows { grid.adopt(rows) }
     }
@@ -204,7 +212,11 @@ final class TableGridView: NSView, NSTextViewDelegate {
     var rows: [[String]] = [] { didSet { relayout() } }
     var onChange: (([[String]]) -> Void)?
     var onRemove: (() -> Void)?
+    /// Un calendario en blanco se coge de sus días para moverlo entero por la página.
+    var onBlockDrag: ((CGPoint) -> Void)?
+    var onBlockDrop: (() -> Void)?
     var editable = true
+    private var overDays = false { didSet { if overDays != oldValue { (overDays ? NSCursor.openHand : NSCursor.arrow).set() } } }
 
     private var texts: [[NSAttributedString]] = []
     private var tints: [[String?]] = []
@@ -522,6 +534,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
         inside = bounds.contains(p)
         edgeHot = edgeColumn(at: p)
         edgeRowHot = edgeHot == nil ? edgeRow(at: p) : nil
+        overDays = editable && week && edgeHot == nil && onBlockDrag != nil && (cell(at: p)?.r == 0)
         if let hit = cell(at: p) { hover = hit }
         else {
             // En el margen se mantiene la otra coordenada: así se puede llegar al asa sin que desaparezca.
@@ -544,6 +557,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
         hover = nil
         edgeHot = nil
         edgeRowHot = nil
+        overDays = false
         if hotHandle != nil { hotHandle = nil; NSCursor.arrow.set() }
     }
 
@@ -600,7 +614,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
         if let r = edgeRow(at: p) { trackHeight(of: r, from: p); return }
         if let hit = cell(at: p) {
             // Los días de un calendario en blanco están fijos: no se escribe encima.
-            if week, hit.r == 0 { if cellText != nil { commitEdit() }; return }
+            if week, hit.r == 0 { if cellText != nil { commitEdit() }; trackBlock(from: event); return }
             // En la celda que ya se está escribiendo, el clic es para el texto.
             if let e = editing, e.r == hit.r, e.c == hit.c, let view = cellText { view.mouseDown(with: event); return }
             beginEdit(hit.r, hit.c, click: event)
@@ -758,6 +772,26 @@ final class TableGridView: NSView, NSTextViewDelegate {
             if event.type == .leftMouseUp { break }
         }
         if rows != before { onChange?(rows) }
+    }
+
+    /// Arrastrar los días de un calendario en blanco mueve el bloque entero, igual que cogerlo de su flecha.
+    private func trackBlock(from down: NSEvent) {
+        guard let window, let content = window.contentView, onBlockDrag != nil else { return }
+        let start = down.locationInWindow
+        var dragging = false
+        while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if event.type == .leftMouseUp { break }
+            let at = event.locationInWindow
+            if !dragging, hypot(at.x - start.x, at.y - start.y) > 4 { dragging = true; NSCursor.closedHand.set() }
+            guard dragging else { continue }
+            // El punto, medido desde arriba a la izquierda de la ventana, y de ahí al espacio de los bloques.
+            var p = content.convert(at, from: nil)
+            if !content.isFlipped { p.y = content.bounds.height - p.y }
+            let origin = BlockGhost.shared.origin
+            onBlockDrag?(CGPoint(x: p.x - origin.x, y: p.y - origin.y))
+        }
+        if dragging { onBlockDrop?() }
+        NSCursor.arrow.set()
     }
 
     /// Arrastrar el borde de abajo de una fila de un calendario en blanco: se ve estirarse y se guarda al soltar.
