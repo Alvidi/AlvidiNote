@@ -228,6 +228,11 @@ final class TableGridView: NSView, NSTextViewDelegate {
     /// La columna sobre cuyo borde derecho está el puntero (para ensancharla o estrecharla).
     private var edgeHot: Int? { didSet { if edgeHot != oldValue { (edgeHot == nil ? NSCursor.arrow : NSCursor.resizeLeftRight).set() } } }
     private var editing: (r: Int, c: Int)?
+    /// Varias celdas cogidas a la vez (arrastrando de una a otra, o con ⇧+clic): de esquina a esquina.
+    private var picked: (r0: Int, c0: Int, r1: Int, c1: Int)? { didSet { needsDisplay = true } }
+    private var pickedRows: ClosedRange<Int>? { picked.map { min($0.r0, $0.r1)...max($0.r0, $0.r1) } }
+    private var pickedCols: ClosedRange<Int>? { picked.map { min($0.c0, $0.c1)...max($0.c0, $0.c1) } }
+    private func isPicked(_ r: Int, _ c: Int) -> Bool { (pickedRows?.contains(r) ?? false) && (pickedCols?.contains(c) ?? false) }
     /// Un calendario en blanco (cabecera de lunes a domingo): los días no se tocan y las casillas se estiran hacia abajo.
     private var week = false
     /// La fila sobre cuyo borde de abajo está el puntero (para estirarla), en un calendario en blanco.
@@ -248,7 +253,9 @@ final class TableGridView: NSView, NSTextViewDelegate {
     static let marginX: CGFloat = 22
     private static let marginY: CGFloat = 20
     private static let bar: CGFloat = 18
-    private var ox: CGFloat { Self.marginX }
+    /// En un calendario en blanco, a la izquierda va una franja con «Semana 1», «Semana 2»…
+    static let weekLabel: CGFloat = 84
+    private var ox: CGFloat { Self.marginX + (week ? Self.weekLabel : 0) }
     private var oy: CGFloat { Self.marginY }
     private var gridWidth: CGFloat { colX.last ?? 0 }
     private var gridHeight: CGFloat { rowY.last ?? 0 }
@@ -424,9 +431,12 @@ final class TableGridView: NSView, NSTextViewDelegate {
                 if let e = editing, e.r == r, e.c == c { continue }
                 if week, r == 0 {
                     // Los días, centrados en su columna.
-                    let size = texts[r][c].size()
+                    // Los días, centrados en su columna y en el verde de AlvidiNote.
+                    let day = NSMutableAttributedString(attributedString: texts[r][c])
+                    day.addAttribute(.foregroundColor, value: Theme.greenNS, range: NSRange(location: 0, length: day.length))
+                    let size = day.size()
                     let x: CGFloat = max(rect.minX + 4, rect.midX - size.width / 2)
-                    texts[r][c].draw(at: NSPoint(x: x, y: rect.midY - size.height / 2))
+                    day.draw(at: NSPoint(x: x, y: rect.midY - size.height / 2))
                     continue
                 }
                 texts[r][c].draw(with: rect.insetBy(dx: Self.padX, dy: Self.padY), options: [.usesLineFragmentOrigin, .usesFontLeading])
@@ -435,6 +445,35 @@ final class TableGridView: NSView, NSTextViewDelegate {
         NSColor.labelColor.withAlphaComponent(0.12).setFill()
         for x in colX { NSRect(x: ox + x, y: oy, width: 1, height: height).fill(using: .sourceOver) }
         for y in rowY { NSRect(x: ox, y: oy + y, width: width + 1, height: 1).fill(using: .sourceOver) }
+        if let rs = pickedRows, let cs = pickedCols, rs.upperBound + 1 < rowY.count, cs.upperBound + 1 < colX.count {
+            // Las celdas cogidas: un velo verde y su borde, como en Notion.
+            let box = NSRect(x: ox + colX[cs.lowerBound], y: oy + rowY[rs.lowerBound],
+                             width: colX[cs.upperBound + 1] - colX[cs.lowerBound] + 1, height: rowY[rs.upperBound + 1] - rowY[rs.lowerBound] + 1)
+            Theme.greenNS.withAlphaComponent(0.16).setFill()
+            box.fill(using: .sourceOver)
+            Theme.greenNS.setStroke()
+            let edge = NSBezierPath(rect: box.insetBy(dx: 0.75, dy: 0.75))
+            edge.lineWidth = 1.5
+            edge.stroke()
+            NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        }
+        if week, rowY.count > 2 {
+            // La franja de la izquierda: «Semana 1», «Semana 2»… El número es el de la fila, así que se recoloca solo.
+            let left: CGFloat = Self.marginX
+            let top: CGFloat = oy + rowY[1]
+            for y in rowY.dropFirst() { NSRect(x: left, y: oy + y, width: Self.weekLabel, height: 1).fill(using: .sourceOver) }
+            NSRect(x: left, y: top, width: 1, height: height - rowY[1]).fill(using: .sourceOver)
+            let font = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 12.5), toHaveTrait: .boldFontMask)
+            for r in 1..<(rowY.count - 1) {
+                let band = NSRect(x: left + 1, y: oy + rowY[r] + 1, width: Self.weekLabel - 1, height: rowY[r + 1] - rowY[r] - 1)
+                NSColor.labelColor.withAlphaComponent(0.075).setFill()
+                band.fill(using: .sourceOver)
+                let label = NSAttributedString(string: "Semana \(r)", attributes: [.font: font, .foregroundColor: Theme.greenNS])
+                let size = label.size()
+                label.draw(at: NSPoint(x: band.midX - size.width / 2, y: band.minY + Self.padY))
+            }
+            NSColor.labelColor.withAlphaComponent(0.13).setFill()
+        }
         guard editable, inside else { return }
         // Barras «+»: a la derecha añade una columna; abajo, una fila.
         NSColor.labelColor.withAlphaComponent(0.06).setFill()
@@ -496,7 +535,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
     private var rightBar: NSRect { NSRect(x: ox + gridWidth + 4, y: oy, width: Self.bar - 2, height: gridHeight) }
     private var bottomBar: NSRect { NSRect(x: ox, y: oy + gridHeight + 4, width: gridWidth, height: Self.bar - 2) }
     private func rowHandle(_ r: Int) -> NSRect {
-        NSRect(x: ox - 17, y: oy + (rowY[r] + rowY[r + 1]) / 2 - 13, width: 13, height: 26)
+        NSRect(x: Self.marginX - 17, y: oy + (rowY[r] + rowY[r + 1]) / 2 - 13, width: 13, height: 26)
     }
     private func columnHandle(_ c: Int) -> NSRect {
         NSRect(x: ox + (colX[c] + colX[c + 1]) / 2 - 13, y: oy - 17, width: 26, height: 13)
@@ -524,7 +563,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
 
     /// En un calendario en blanco, la fila cuyo borde de abajo está bajo el puntero: arrastrarlo la estira.
     private func edgeRow(at p: NSPoint) -> Int? {
-        guard editable, week, p.x >= ox, p.x <= ox + gridWidth, rowY.count > 2 else { return nil }
+        guard editable, week, p.x >= Self.marginX, p.x <= ox + gridWidth, rowY.count > 2 else { return nil }
         for r in 2..<rowY.count where abs(p.y - (oy + rowY[r])) <= 4 { return r - 1 }
         return nil
     }
@@ -609,15 +648,27 @@ final class TableGridView: NSView, NSTextViewDelegate {
     override func mouseDown(with event: NSEvent) {
         guard editable else { return }
         let p = convert(event.locationInWindow, from: nil)
+        let anchor: (r: Int, c: Int)? = picked.map { ($0.r0, $0.c0) } ?? editing
+        if picked != nil { picked = nil }
         // El borde entre dos columnas: arrastrarlo ensancha o estrecha la de su izquierda.
         if let c = edgeColumn(at: p) { trackWidth(of: c, from: p); return }
         if let r = edgeRow(at: p) { trackHeight(of: r, from: p); return }
         if let hit = cell(at: p) {
             // Los días de un calendario en blanco están fijos: no se escribe encima.
             if week, hit.r == 0 { if cellText != nil { commitEdit() }; trackBlock(from: event); return }
-            // En la celda que ya se está escribiendo, el clic es para el texto.
-            if let e = editing, e.r == hit.r, e.c == hit.c, let view = cellText { view.mouseDown(with: event); return }
-            beginEdit(hit.r, hit.c, click: event)
+            // ⇧+clic: coge de la celda donde se estaba hasta esta.
+            if event.modifierFlags.contains(.shift), let a = anchor, a.r != hit.r || a.c != hit.c {
+                if cellText != nil { commitEdit() }
+                window?.makeFirstResponder(self)
+                picked = (a.r, a.c, hit.r, hit.c)
+                return
+            }
+            // Doble clic (coger una palabra) y ⇧+clic dentro de la celda que se escribe: eso es cosa del texto.
+            if let e = editing, e.r == hit.r, e.c == hit.c, let view = cellText, event.clickCount > 1 || event.modifierFlags.contains(.shift) {
+                view.mouseDown(with: event)
+                return
+            }
+            trackCells(from: event, at: hit)
             return
         }
         if cellText != nil { commitEdit() }
@@ -627,6 +678,117 @@ final class TableGridView: NSView, NSTextViewDelegate {
         // Asas: arrastrar mueve la fila o la columna; un clic abre su menú.
         if p.x < ox, let r = b.r, r < rows.count { if !(week && r == 0) { trackHandle(from: p, isRow: true, index: r) } }
         else if !week, p.y < oy, let c = b.c { trackHandle(from: p, isRow: false, index: c) }
+    }
+
+    /// La celda bajo el puntero o, si se ha salido de la tabla, la más cercana.
+    private func nearestCell(to p: NSPoint) -> (r: Int, c: Int) {
+        let x: CGFloat = p.x - ox, y: CGFloat = p.y - oy
+        let lastRow = max(0, rowY.count - 2), lastCol = max(0, colX.count - 2)
+        var r = rowY.dropFirst().firstIndex(where: { y < $0 }).map { $0 - 1 } ?? lastRow
+        let c = colX.dropFirst().firstIndex(where: { x < $0 }).map { $0 - 1 } ?? lastCol
+        // Los días de un calendario en blanco no se cogen.
+        if week { r = max(1, r) }
+        return (min(max(0, r), lastRow), min(max(0, c), lastCol))
+    }
+
+    /// Pulsar en una celda: se entra a escribir donde se ha pulsado. Si se arrastra dentro, se coge texto;
+    /// si el arrastre sale a otra celda, se cogen las celdas enteras (de la primera a la del puntero).
+    private func trackCells(from down: NSEvent, at hit: (r: Int, c: Int)) {
+        if !(editing?.r == hit.r && editing?.c == hit.c) { beginEdit(hit.r, hit.c) }
+        guard let window else { return }
+        func index(_ event: NSEvent) -> Int? {
+            guard let view = cellText else { return nil }
+            return view.characterIndexForInsertion(at: view.convert(event.locationInWindow, from: nil))
+        }
+        let start: Int? = index(down)
+        if let start { cellText?.setSelectedRange(NSRange(location: start, length: 0)) }
+        var cells = false
+        while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let now = nearestCell(to: convert(event.locationInWindow, from: nil))
+            if !cells, now.r != hit.r || now.c != hit.c {
+                cells = true
+                if cellText != nil { commitEdit() }
+                window.makeFirstResponder(self)
+            }
+            if cells {
+                if picked == nil || picked!.r1 != now.r || picked!.c1 != now.c { picked = (hit.r, hit.c, now.r, now.c) }
+            } else if let start, let end = index(event), let view = cellText {
+                view.setSelectedRange(NSRange(location: min(start, end), length: abs(end - start)))
+            }
+            if event.type == .leftMouseUp { break }
+        }
+    }
+
+    // MARK: Varias celdas cogidas
+
+    private func pickedPlain() -> String? {
+        guard let rs = pickedRows, let cs = pickedCols else { return nil }
+        var lines: [String] = []
+        for r in rs where r < rows.count {
+            var line: [String] = []
+            for c in cs {
+                let text = c < rows[r].count ? SimpleTable.split(rows[r][c]).text : ""
+                let plain = Self.attributed(text, header: false).string
+                line.append(plain.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " "))
+            }
+            lines.append(line.joined(separator: "\t"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func copyPicked() {
+        guard let text = pickedPlain() else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// Cambia las celdas cogidas de una vez (un solo paso de deshacer).
+    private func changePicked(_ change: (String) -> String) {
+        guard let rs = pickedRows, let cs = pickedCols else { return }
+        var copy = rows
+        for r in rs where r < copy.count {
+            for c in cs {
+                while copy[r].count <= c { copy[r].append("") }
+                copy[r][c] = change(copy[r][c])
+            }
+        }
+        if copy != rows { onChange?(copy) }
+    }
+
+    private func clearPicked() {
+        changePicked { SimpleTable.compose(from: $0, color: SimpleTable.split($0).color, text: "") }
+    }
+
+    /// Pega texto con tabuladores y saltos (de otra tabla, de una hoja de cálculo) a partir de la primera celda cogida.
+    private func pasteIntoPicked() {
+        guard let rs = pickedRows, let cs = pickedCols, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+        var copy = rows
+        for (i, line) in lines.enumerated() {
+            let r = rs.lowerBound + i
+            guard r < copy.count else { break }
+            for (j, value) in line.enumerated() {
+                let c = cs.lowerBound + j
+                guard c < (rows.first?.count ?? 0) else { break }
+                while copy[r].count <= c { copy[r].append("") }
+                copy[r][c] = SimpleTable.compose(from: copy[r][c], color: SimpleTable.split(copy[r][c]).color, text: Segments.escape(value))
+            }
+        }
+        if copy != rows { onChange?(copy) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard picked != nil else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 51, 117: clearPicked()          // borrar
+        case 53: picked = nil                // esc
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        if picked != nil { picked = nil }
+        return super.resignFirstResponder()
     }
 
     /// El borde (entre filas o entre columnas) más cercano al puntero.
@@ -888,10 +1050,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
             return true
         }
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)):
-            // En la casilla de un día, Intro es un renglón más: ahí se apuntan varias cosas.
-            if week { return false }
-            return go(e.r + 1, e.c)
+        case #selector(NSResponder.insertNewline(_:)): return go(e.r + 1, e.c)
         case #selector(NSResponder.insertTab(_:)): return e.c + 1 < cols ? go(e.r, e.c + 1) : go(e.r + 1, 0)
         case #selector(NSResponder.insertBacktab(_:)): return e.c > 0 ? go(e.r, e.c - 1) : go(e.r - 1, cols - 1)
         case #selector(NSResponder.cancelOperation(_:)):
@@ -973,6 +1132,21 @@ final class TableGridView: NSView, NSTextViewDelegate {
                 }
             }
         }
+        // Con varias celdas cogidas: copiar, cortar, pegar. ⌘A con la tabla pulsada las coge todas.
+        if window?.firstResponder === self, editable {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+            if flags == .command {
+                switch event.charactersIgnoringModifiers?.lowercased() {
+                case "c" where picked != nil: copyPicked(); return true
+                case "x" where picked != nil: copyPicked(); clearPicked(); return true
+                case "v" where picked != nil: pasteIntoPicked(); return true
+                case "a" where rows.count > (week ? 1 : 0):
+                    picked = (week ? 1 : 0, 0, rows.count - 1, max(0, (rows.first?.count ?? 1) - 1))
+                    return true
+                default: break
+                }
+            }
+        }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -1035,6 +1209,18 @@ final class TableGridView: NSView, NSTextViewDelegate {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard editable, let hit = cell(at: convert(event.locationInWindow, from: nil)), hit.r < rows.count else { return nil }
         let r = hit.r, c = hit.c
+        // Sobre varias celdas cogidas, el menú es para todas ellas.
+        if isPicked(r, c), let rs = pickedRows, let cs = pickedCols, rs.count * cs.count > 1 {
+            let many = NSMenu()
+            many.addItem(colorMenu("Color de las celdas") { [weak self] name in
+                self?.changePicked { SimpleTable.compose(from: $0, color: name, text: SimpleTable.split($0).text) }
+            })
+            many.addItem(.separator())
+            many.addItem(ClosureItem("Copiar") { [weak self] in self?.copyPicked() })
+            many.addItem(ClosureItem("Vaciar celdas") { [weak self] in self?.clearPicked() })
+            return many
+        }
+        if picked != nil { picked = nil }
         let parts = SimpleTable.split(c < rows[r].count ? rows[r][c] : "")
         let menu = NSMenu()
         menu.addItem(colorMenu("Color de la celda") { [weak self] name in self?.set(r, c, color: name, text: parts.text) })
