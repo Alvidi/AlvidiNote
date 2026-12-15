@@ -156,7 +156,13 @@ private extension NSAttributedString.Key {
 
 /// El texto de la celda que se está escribiendo. Lo que se pega entra sin formato ajeno.
 private final class CellTextView: NSTextView {
-    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+    /// Cómo es el texto normal de esta celda, sin negrita, cursiva, enlace ni color.
+    var plainAttributes: [NSAttributedString.Key: Any] = [:]
+    /// Lo pegado entra como texto normal: no hereda la negrita ni el color de la palabra que tenga al lado.
+    override func paste(_ sender: Any?) {
+        if !plainAttributes.isEmpty { typingAttributes = plainAttributes }
+        pasteAsPlainText(sender)
+    }
     /// Cada celda lleva la cuenta de sus propios cambios mientras se escribe en ella: así ⌘Z deshace lo último
     /// que se ha hecho en la celda (una negrita, unas letras) sin mezclarse con el resto de la página.
     private let ownUndo = UndoManager()
@@ -702,6 +708,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
         view.insertionPointColor = .labelColor
         view.textStorage?.setAttributedString(texts[r][c])
         view.typingAttributes = Self.baseAttributes(header: r == 0)
+        view.plainAttributes = Self.baseAttributes(header: r == 0)
         view.delegate = self
         addSubview(view)
         cellText = view
