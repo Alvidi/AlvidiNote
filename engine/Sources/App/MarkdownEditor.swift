@@ -1647,7 +1647,7 @@ final class MarkdownTextView: NSTextView {
         Block(title: "Separador", symbol: "minus", snippet: "---\n"),
     ]
     private var slashLocation = 0
-    private static let embedKinds: [EmbedKind] = [.table, .database, .budget, .page, .board, .whiteboard, .folder, .app, .web, .recent, .box, .toggle, .callout]
+    private static let embedKinds: [EmbedKind] = [.table, .database, .budget, .page, .board, .whiteboard, .folder, .app, .web, .recent, .box, .toggle, .callout, .week]
 
     private func showSlashMenu(slashAt location: Int) {
         slashLocation = location
@@ -1680,6 +1680,7 @@ final class MarkdownTextView: NSTextView {
             menu.addItem(.separator())
             embed("Página", "doc", .page)
             embed("Tabla", "tablecells", .table)
+            embed("Semana en blanco", "calendar", .week)
             embed("Base de datos", "square.grid.3x2", .database)
             embed("Tablero", "rectangle.split.3x1", .board)
             embed("Cuentas", "eurosign.circle", .budget)

@@ -51,3 +51,10 @@ Fin de la página.
 |---|---|
 | Uno | **Tanque**<br>**Apoyo** |
 | Dos | Tirador |
+
+## Semana en blanco
+
+| {w:150} **Lunes** | {w:150} **Martes** | {w:150} **Miércoles** | {w:150} **Jueves** | {w:150} **Viernes** | {w:150} **Sábado** | {w:150} **Domingo** |
+|---|---|---|---|---|---|---|
+| Pintar | | | Partida | | | |
+| | | | | | | |

@@ -170,6 +170,12 @@ enum SelfTest {
             check("Tabla: una columna con color se encuentra por su nombre", byName)
         }
 
+        do {
+            let week: [[String]] = [SimpleTable.weekdays.map { "{w:150} **\($0)**" }, [String](repeating: "", count: 7)]
+            check("Semana en blanco: una tabla de lunes a domingo se reconoce como calendario", SimpleTable.isWeek(week))
+            check("Semana en blanco: una tabla cualquiera no lo es", !SimpleTable.isWeek([["Unidad", "Coste"], ["a", "1"]]))
+        }
+
         if let picture { try? FileManager.default.removeItem(at: picture) }
         print(failed == 0 ? "\nTodas las pruebas del editor pasan (\(passed))." : "\nFallan \(failed) de \(passed + failed) pruebas del editor.")
         exit(failed == 0 ? 0 : 1)

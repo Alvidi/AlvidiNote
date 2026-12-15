@@ -5,7 +5,7 @@ import AppKit
 // texto (editor), tablas simples (tablas Markdown), bases de datos insertadas (<!-- base:ID -->)
 // y enlaces a subpáginas (<!-- pagina:ID -->), que se ven como una fila con su icono y su título.
 
-enum EmbedKind { case table, database, budget, page, code, board, whiteboard, folder, app, web, recent, box, toggle, callout }
+enum EmbedKind { case table, database, budget, page, code, board, whiteboard, folder, app, web, recent, box, toggle, callout, week }
 
 enum Segment: Identifiable, Equatable {
     case text(id: UUID, String)

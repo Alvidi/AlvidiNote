@@ -49,6 +49,17 @@ struct SimpleTable: View {
     }
 
     /// Recompone una celda con otro color o texto, conservando el ancho de columna que llevara.
+    /// Los días de una «semana en blanco», de lunes a domingo.
+    static let weekdays = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+
+    /// Una tabla cuya cabecera son justo los siete días es un calendario en blanco: sus casillas son altas, como
+    /// las de un calendario de pared, para escribir dentro. No hace falta ninguna marca: basta con esa cabecera.
+    static func isWeek(_ rows: [[String]]) -> Bool {
+        guard let head = rows.first, head.count == 7 else { return false }
+        let names = head.map { split($0).text.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespaces).lowercased() }
+        return names == weekdays.map { $0.lowercased() }
+    }
+
     static func compose(from old: String, color: String?, text: String) -> String {
         let mark = width(of: old).map { "{w:\(Int($0))} " } ?? ""
         return mark + (color.map { "{\($0)} " } ?? "") + text
@@ -319,8 +330,10 @@ final class TableGridView: NSView, NSTextViewDelegate {
         colX = [0]
         for w in widths { colX.append(colX[colX.count - 1] + w) }
         rowY = [0]
-        for line in texts {
-            var h: CGFloat = 37
+        let week = SimpleTable.isWeek(rows)
+        for (r, line) in texts.enumerated() {
+            // En un calendario en blanco las casillas de los días son altas aunque estén vacías.
+            var h: CGFloat = (week && r > 0) ? 104 : 37
             for (c, t) in line.enumerated() where t.length > 0 {
                 let box = t.boundingRect(with: NSSize(width: widths[c] - Self.padX * 2, height: .greatestFiniteMagnitude),
                                          options: [.usesLineFragmentOrigin, .usesFontLeading])
