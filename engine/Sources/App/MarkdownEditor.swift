@@ -315,7 +315,7 @@ final class MarkdownTextView: NSTextView {
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok { focused = true; DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if ok { focused = true; DispatchQueue.main.async { [weak self] in self?.restyle(); Self.live.allObjects.forEach { $0.redrawGutter() } } }
         if ok, compactWhenEmpty { invalidateIntrinsicContentSize() }
         return ok
     }
@@ -323,7 +323,7 @@ final class MarkdownTextView: NSTextView {
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
         if ok, FormatBar.shared.owner === self { FormatBar.shared.hide() }
-        if ok { focused = false; DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if ok { focused = false; DispatchQueue.main.async { [weak self] in self?.restyle(); Self.live.allObjects.forEach { $0.redrawGutter() } } }
         if ok, compactWhenEmpty { invalidateIntrinsicContentSize() }
         return ok
     }
@@ -507,6 +507,7 @@ final class MarkdownTextView: NSTextView {
         lastCaret = selectedRange().location
         lastSelection = selectedRange()
         updateFormatBar()
+        redrawGutter()
         guard focused else { return }
         let ns = string as NSString
         let line = ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0))
@@ -595,8 +596,23 @@ final class MarkdownTextView: NSTextView {
         if isDivider(line) {
             target = line
         } else if location == line.location, line.location > 0 {
+            // Al principio de la línea de debajo de un separador, borrar no se lo lleva: como en Notion, primero
+            // se quita la línea vacía (si lo está) y el cursor sube al separador, que queda marcado. Borrar otra vez sí lo quita.
             let previous = ns.lineRange(for: NSRange(location: line.location - 1, length: 0))
-            if isDivider(previous) { target = previous }
+            guard isDivider(previous) else { return false }
+            let onDivider = line.location - 1
+            let empty = ns.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if empty {
+                // Se quita la línea vacía: su salto de detrás, o el de delante si es la última.
+                let gone = line.length > 0 ? line : NSRange(location: line.location - 1, length: 1)
+                if shouldChangeText(in: gone, replacementString: "") {
+                    textStorage?.replaceCharacters(in: gone, with: "")
+                    didChangeText()
+                }
+            }
+            let end = (string as NSString).length
+            setSelectedRange(NSRange(location: min(onDivider, end), length: 0))
+            return true
         }
         guard var range = target else { return false }
         // El último renglón no lleva salto detrás: se lleva el de delante, para no dejar una línea vacía.
@@ -651,6 +667,11 @@ final class MarkdownTextView: NSTextView {
     }
 
     private func gutterClick(_ event: NSEvent, at p: NSPoint, line: Int) {
+        // La flecha y el «+» van a la línea que se pulsa, y ahí se quedan.
+        if window?.firstResponder !== self || !selectedLines.contains(line) {
+            window?.makeFirstResponder(self)
+            setSelectedRange(NSRange(location: min(lineStart(line), (string as NSString).length), length: 0))
+        }
         if p.x < Self.plusEdge {
             _ = window?.nextEvent(matching: [.leftMouseUp])
             addLineBelow(line)
@@ -850,7 +871,7 @@ final class MarkdownTextView: NSTextView {
                 path.stroke()
             }
         }
-        if isEditable, let h = hoverLine, let r = handleRect(h) {
+        if isEditable, let h = markedLine, let r = handleRect(h) {
             drawHandle(r)
             drawPlus(NSRect(x: 4, y: r.minY, width: 18, height: r.height))
         }
@@ -902,10 +923,18 @@ final class MarkdownTextView: NSTextView {
             NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.minY + 1, width: 3, height: l.height - 2)).fill()
         }
         // Separadores
-        NSColor.separatorColor.setFill()
+        // El separador que tiene el cursor se marca en verde: es el que se borra con la tecla de borrar.
+        var caretLine: Int?
+        if window?.firstResponder === self, selectedRange().length == 0 {
+            let whole = string as NSString
+            caretLine = whole.lineRange(for: NSRange(location: min(selectedRange().location, whole.length), length: 0)).location
+        }
         for r in decor.dividers {
             guard let l = lineRect(forChars: r) else { continue }
-            NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.midY, width: bounds.width - textContainerInset.width * 2, height: 1)).fill()
+            let chosen: Bool = caretLine == r.location
+            (chosen ? Theme.greenNS : NSColor.separatorColor).setFill()
+            let thick: CGFloat = chosen ? 2 : 1
+            NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.midY - (thick - 1) / 2, width: bounds.width - textContainerInset.width * 2, height: thick)).fill()
         }
         let caret = selectedRange()
         let chosenImage: NSRange? = window?.firstResponder === self && caret.length == 0 ? imageLine(at: caret.location) : nil
@@ -950,6 +979,26 @@ final class MarkdownTextView: NSTextView {
         didSet { if hoverLine != oldValue { setNeedsDisplay(NSRect(x: 0, y: 0, width: Self.gutter, height: bounds.height)) } }
     }
     private var dropBoundary: Int? { didSet { if dropBoundary != oldValue { needsDisplay = true } } }
+
+    /// La línea que lleva la flecha y el «+». Mientras se escribe en un texto, es la línea donde está el cursor
+    /// y no se mueve con el ratón: así se ve dónde se ha hecho clic. Sin cursor en ningún texto, la del ratón.
+    private var markedLine: Int? {
+        if let editor = window?.firstResponder as? MarkdownTextView {
+            guard editor === self else { return nil }
+            return lineIndex(at: selectedRange().location)
+        }
+        return hoverLine
+    }
+
+    private func redrawGutter() { setNeedsDisplay(NSRect(x: 0, y: 0, width: Self.gutter, height: bounds.height)) }
+
+    /// Las líneas que abarca lo seleccionado (una sola si solo hay cursor).
+    private var selectedLines: ClosedRange<Int> {
+        let sel = selectedRange()
+        let first = lineIndex(at: sel.location)
+        let last = sel.length > 0 ? lineIndex(at: max(sel.location, NSMaxRange(sel) - 1)) : first
+        return first...max(first, last)
+    }
 
     // Las líneas del texto y dónde empieza cada una se calculan una vez por cambio, no en cada movimiento del ratón.
     private var cachedLines: [String] = []
@@ -1609,6 +1658,22 @@ final class MarkdownTextView: NSTextView {
         if let typed = string as? String, !typed.hasPrefix("\n"), selectedRange().length == 0,
            let image = imageLine(at: selectedRange().location), selectedRange().location == NSMaxRange(image) {
             string = "\n" + typed
+        }
+        // Escribir con el cursor en un separador escribe en la línea de debajo: la raya no se convierte en texto.
+        if let typed = string as? String, !typed.hasPrefix("\n"), typed != "-", selectedRange().length == 0 {
+            let (range, line) = currentLine()
+            if line.count >= 3, line.allSatisfy({ $0 == "-" }) {
+                let ns = self.string as NSString
+                let lineEnd = range.location + (line as NSString).length
+                let next = NSMaxRange(range)
+                var nextEmpty = false
+                if next > lineEnd, next <= ns.length {
+                    let after = next < ns.length ? ns.lineRange(for: NSRange(location: next, length: 0)) : NSRange(location: next, length: 0)
+                    nextEmpty = ns.substring(with: after).trimmingCharacters(in: .newlines).isEmpty
+                }
+                if nextEmpty { setSelectedRange(NSRange(location: next, length: 0)) }
+                else { setSelectedRange(NSRange(location: lineEnd, length: 0)); string = "\n" + typed }
+            }
         }
         // Escribir encima de una selección que pilla símbolos escondidos: primero se borra sin romper el formato.
         let chosen = selectedRange()

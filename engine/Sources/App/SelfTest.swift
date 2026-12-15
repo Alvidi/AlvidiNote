@@ -119,10 +119,21 @@ enum SelfTest {
             check("Escribir sobre una selección que pilla media negrita", tv.string == "**abZ**", "«\(tv.string)»")
         }
         do {
+            func show(_ t: String) -> String { "«" + t.replacingOccurrences(of: "\n", with: "⏎") + "»" }
             let tv = editor("a\n---\nb")
             caret(tv, 6)
             tv.deleteBackward(nil)
-            check("Borrar justo debajo de un separador: se lo lleva entero", tv.string == "a\nb", "«\(tv.string.replacingOccurrences(of: "\n", with: "⏎"))»")
+            check("Borrar justo debajo de un separador: no se lo lleva, el cursor sube a él", tv.string == "a\n---\nb" && tv.selectedRange().location == 5, show(tv.string))
+            tv.deleteBackward(nil)
+            check("Borrar con el cursor en el separador: se lo lleva entero", tv.string == "a\nb", show(tv.string))
+            let blank = editor("a\n---\n\nb")
+            caret(blank, 6)
+            blank.deleteBackward(nil)
+            check("Borrar una línea vacía debajo de un separador: quita la línea y deja el separador", blank.string == "a\n---\nb", show(blank.string))
+            let typed = editor("a\n---\nb")
+            caret(typed, 5)
+            typed.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+            check("Escribir con el cursor en un separador: escribe debajo, la raya sigue", typed.string == "a\n---\nx\nb", show(typed.string))
         }
 
         // — Imágenes —
@@ -174,6 +185,12 @@ enum SelfTest {
             let week: [[String]] = [SimpleTable.weekdays.map { "{w:150} **\($0)**" }, [String](repeating: "", count: 7)]
             check("Semana en blanco: una tabla de lunes a domingo se reconoce como calendario", SimpleTable.isWeek(week))
             check("Semana en blanco: una tabla cualquiera no lo es", !SimpleTable.isWeek([["Unidad", "Coste"], ["a", "1"]]))
+            let tall = SimpleTable.settingHeight("{blue} Pintar", 240)
+            check("Semana en blanco: el alto de una fila se guarda en su primera celda sin tocar color ni texto",
+                  SimpleTable.height(of: tall) == 240 && SimpleTable.split(tall).color == "blue" && SimpleTable.split(tall).text == "Pintar", tall)
+            check("Semana en blanco: al escribir en la celda se conserva el alto",
+                  SimpleTable.height(of: SimpleTable.compose(from: tall, color: nil, text: "Otra")) == 240)
+            check("Semana en blanco: quitar el alto deja la celda como estaba", SimpleTable.settingHeight(tall, nil) == "{blue} Pintar")
         }
 
         if let picture { try? FileManager.default.removeItem(at: picture) }

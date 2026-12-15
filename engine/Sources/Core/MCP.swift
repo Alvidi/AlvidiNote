@@ -295,7 +295,7 @@ struct Tools {
 
     /// Un texto sin sus símbolos de formato, para comparar nombres.
     static func plain(_ s: String) -> String {
-        var t = s.replacingOccurrences(of: #"\{w:\d+\}"#, with: "", options: .regularExpression)
+        var t = s.replacingOccurrences(of: #"\{[wh]:\d+\}\s?"#, with: "", options: .regularExpression)
         // El color de fondo de una celda («{blue} Rol») y los saltos de línea no forman parte de su texto.
         t = t.replacingOccurrences(of: #"^\s*\{(gray|brown|orange|yellow|green|teal|blue|purple|pink|red)\}\s*"#, with: "", options: .regularExpression)
         t = t.replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: [.regularExpression, .caseInsensitive])

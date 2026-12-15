@@ -949,11 +949,11 @@ struct PageBlocks: View {
         case .table:
             return .table(id: UUID(), [["Columna 1", "Columna 2", "Columna 3"], ["", "", ""], ["", "", ""]])
         case .week:
-            // Un calendario en blanco: los siete días arriba y cinco semanas de casillas vacías para escribir.
-            // No lleva fechas ni se conecta con nada: es una tabla normal con las casillas altas.
+            // Un calendario en blanco: los siete días arriba, fijos, y debajo una fila de casillas altas para escribir,
+            // que se estira tirando de su borde de abajo. No lleva fechas ni se conecta con nada.
             let head: [String] = SimpleTable.weekdays.map { "{w:150} **\($0)**" }
             let blank = [String](repeating: "", count: 7)
-            return .table(id: UUID(), [head] + [[String]](repeating: blank, count: 5))
+            return .table(id: UUID(), [head] + [blank])
         case .database:
             guard let store = model.store, let db = try? store.create(title: "Base de datos", parent: doc.id, database: true) else { return nil }
             return .database(id: UUID(), db.meta.id)

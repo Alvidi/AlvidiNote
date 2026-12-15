@@ -56,5 +56,10 @@ Fin de la página.
 
 | {w:150} **Lunes** | {w:150} **Martes** | {w:150} **Miércoles** | {w:150} **Jueves** | {w:150} **Viernes** | {w:150} **Sábado** | {w:150} **Domingo** |
 |---|---|---|---|---|---|---|
-| Pintar | | | Partida | | | |
-| | | | | | | |
+| {h:200} Pintar | | | Partida<br>Vídeo | | | |
+
+Texto encima del separador.
+
+---
+
+Texto debajo del separador.

@@ -48,6 +48,26 @@ struct SimpleTable: View {
         widthMark.stringByReplacingMatches(in: cell, range: NSRange(location: 0, length: (cell as NSString).length), withTemplate: "")
     }
 
+    private static let heightMark = try! NSRegularExpression(pattern: #"^\{h:(\d{2,4})\} ?"#)
+
+    /// El alto fijado para una fila: lo lleva su primera celda, «{h:220} texto». Viaja con la fila si se mueve.
+    static func height(of cell: String) -> CGFloat? {
+        let cell = withoutWidth(cell)
+        guard let m = heightMark.firstMatch(in: cell, range: NSRange(location: 0, length: (cell as NSString).length)) else { return nil }
+        return Double((cell as NSString).substring(with: m.range(at: 1))).map { CGFloat($0) }
+    }
+
+    static func withoutHeight(_ cell: String) -> String {
+        heightMark.stringByReplacingMatches(in: cell, range: NSRange(location: 0, length: (cell as NSString).length), withTemplate: "")
+    }
+
+    /// La misma celda con otro alto de fila (o sin ninguno), sin tocar su ancho, su color ni su texto.
+    static func settingHeight(_ cell: String, _ height: Int?) -> String {
+        let w = width(of: cell).map { "{w:\(Int($0))} " } ?? ""
+        let h = height.map { "{h:\($0)} " } ?? ""
+        return w + h + withoutHeight(withoutWidth(cell))
+    }
+
     /// Recompone una celda con otro color o texto, conservando el ancho de columna que llevara.
     /// Los días de una «semana en blanco», de lunes a domingo.
     static let weekdays = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
@@ -61,13 +81,13 @@ struct SimpleTable: View {
     }
 
     static func compose(from old: String, color: String?, text: String) -> String {
-        let mark = width(of: old).map { "{w:\(Int($0))} " } ?? ""
+        let mark = (width(of: old).map { "{w:\(Int($0))} " } ?? "") + (height(of: old).map { "{h:\(Int($0))} " } ?? "")
         return mark + (color.map { "{\($0)} " } ?? "") + text
     }
 
     /// Una celda puede empezar por «{color}» para llevar color de fondo: "{blue} texto".
     static func split(_ raw: String) -> (color: String?, text: String) {
-        let cell = withoutWidth(raw)
+        let cell = withoutHeight(withoutWidth(raw))
         guard cell.hasPrefix("{"), let end = cell.firstIndex(of: "}") else { return (nil, cell) }
         var name = String(cell[cell.index(after: cell.startIndex)..<end])
         // También como lo escribe Notion (y los agentes que copian de allí): «{color:gray_bg}», «{blue_background}».
@@ -196,6 +216,11 @@ final class TableGridView: NSView, NSTextViewDelegate {
     /// La columna sobre cuyo borde derecho está el puntero (para ensancharla o estrecharla).
     private var edgeHot: Int? { didSet { if edgeHot != oldValue { (edgeHot == nil ? NSCursor.arrow : NSCursor.resizeLeftRight).set() } } }
     private var editing: (r: Int, c: Int)?
+    /// Un calendario en blanco (cabecera de lunes a domingo): los días no se tocan y las casillas se estiran hacia abajo.
+    private var week = false
+    /// La fila sobre cuyo borde de abajo está el puntero (para estirarla), en un calendario en blanco.
+    private var edgeRowHot: Int? { didSet { if edgeRowHot != oldValue { (edgeRowHot == nil ? NSCursor.arrow : NSCursor.resizeUpDown).set() } } }
+    static let weekRow: CGFloat = 170
 
     private static let padX: CGFloat = 10
     private static let padY: CGFloat = 9
@@ -330,10 +355,14 @@ final class TableGridView: NSView, NSTextViewDelegate {
         colX = [0]
         for w in widths { colX.append(colX[colX.count - 1] + w) }
         rowY = [0]
-        let week = SimpleTable.isWeek(rows)
+        week = SimpleTable.isWeek(rows)
         for (r, line) in texts.enumerated() {
-            // En un calendario en blanco las casillas de los días son altas aunque estén vacías.
-            var h: CGFloat = (week && r > 0) ? 104 : 37
+            // En un calendario en blanco las casillas de los días son altas aunque estén vacías, y se pueden estirar.
+            var h: CGFloat = 37
+            if r > 0 {
+                let fixed: CGFloat? = rows[r].first.flatMap { SimpleTable.height(of: $0) }
+                if let fixed { h = max(37, min(2000, fixed)) } else if week { h = Self.weekRow }
+            }
             for (c, t) in line.enumerated() where t.length > 0 {
                 let box = t.boundingRect(with: NSSize(width: widths[c] - Self.padX * 2, height: .greatestFiniteMagnitude),
                                          options: [.usesLineFragmentOrigin, .usesFontLeading])
@@ -373,10 +402,21 @@ final class TableGridView: NSView, NSTextViewDelegate {
                     NSColor(SimpleTable.tint(name)).withAlphaComponent(0.24).setFill()
                     rect.fill(using: .sourceOver)
                 } else if r == 0 {
-                    NSColor.labelColor.withAlphaComponent(0.045).setFill()
+                    NSColor.labelColor.withAlphaComponent(week ? 0.075 : 0.045).setFill()
+                    rect.fill(using: .sourceOver)
+                } else if week, c >= 5 {
+                    // El fin de semana, un punto más oscuro, como en un calendario de pared.
+                    NSColor.labelColor.withAlphaComponent(0.025).setFill()
                     rect.fill(using: .sourceOver)
                 }
                 if let e = editing, e.r == r, e.c == c { continue }
+                if week, r == 0 {
+                    // Los días, centrados en su columna.
+                    let size = texts[r][c].size()
+                    let x: CGFloat = max(rect.minX + 4, rect.midX - size.width / 2)
+                    texts[r][c].draw(at: NSPoint(x: x, y: rect.midY - size.height / 2))
+                    continue
+                }
                 texts[r][c].draw(with: rect.insetBy(dx: Self.padX, dy: Self.padY), options: [.usesLineFragmentOrigin, .usesFontLeading])
             }
         }
@@ -387,10 +427,11 @@ final class TableGridView: NSView, NSTextViewDelegate {
         // Barras «+»: a la derecha añade una columna; abajo, una fila.
         NSColor.labelColor.withAlphaComponent(0.06).setFill()
         let right = rightBar, bottom = bottomBar
-        NSBezierPath(roundedRect: right, xRadius: 4, yRadius: 4).fill()
-        NSBezierPath(roundedRect: bottom, xRadius: 4, yRadius: 4).fill()
+        // Un calendario en blanco tiene siempre sus siete días: no se le añaden columnas.
+        let bars: [NSRect] = week ? [bottom] : [right, bottom]
+        for box in bars { NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4).fill() }
         NSColor.secondaryLabelColor.setStroke()
-        for box in [right, bottom] {
+        for box in bars {
             let plus = NSBezierPath()
             plus.move(to: NSPoint(x: box.midX - 4, y: box.midY)); plus.line(to: NSPoint(x: box.midX + 4, y: box.midY))
             plus.move(to: NSPoint(x: box.midX, y: box.midY - 4)); plus.line(to: NSPoint(x: box.midX, y: box.midY + 4))
@@ -421,8 +462,8 @@ final class TableGridView: NSView, NSTextViewDelegate {
         }
         // Asas de la fila y la columna bajo el ratón: clic para el menú, arrastrar para mover.
         if let h = hover, h.r < rowY.count - 1, h.c < colX.count - 1 {
-            drawHandle(rowHandle(h.r), vertical: true, hot: hotHandle == true || dragBand?.isRow == true)
-            drawHandle(columnHandle(h.c), vertical: false, hot: hotHandle == false || dragBand?.isRow == false)
+            if !(week && h.r == 0) { drawHandle(rowHandle(h.r), vertical: true, hot: hotHandle == true || dragBand?.isRow == true) }
+            if !week { drawHandle(columnHandle(h.c), vertical: false, hot: hotHandle == false || dragBand?.isRow == false) }
         }
     }
 
@@ -469,10 +510,18 @@ final class TableGridView: NSView, NSTextViewDelegate {
         return nil
     }
 
+    /// En un calendario en blanco, la fila cuyo borde de abajo está bajo el puntero: arrastrarlo la estira.
+    private func edgeRow(at p: NSPoint) -> Int? {
+        guard editable, week, p.x >= ox, p.x <= ox + gridWidth, rowY.count > 2 else { return nil }
+        for r in 2..<rowY.count where abs(p.y - (oy + rowY[r])) <= 4 { return r - 1 }
+        return nil
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         inside = bounds.contains(p)
         edgeHot = edgeColumn(at: p)
+        edgeRowHot = edgeHot == nil ? edgeRow(at: p) : nil
         if let hit = cell(at: p) { hover = hit }
         else {
             // En el margen se mantiene la otra coordenada: así se puede llegar al asa sin que desaparezca.
@@ -480,8 +529,9 @@ final class TableGridView: NSView, NSTextViewDelegate {
             if let old = hover { hover = (b.r ?? old.r, b.c ?? old.c) }
         }
         // Sobre el margen de las asas, el cursor de «coger» y el asa resaltada.
-        let onRow = editable && p.x < ox && p.y >= oy && p.y <= oy + gridHeight
-        let onColumn = editable && p.y < oy && p.x >= ox && p.x <= ox + gridWidth
+        let headerBottom: CGFloat = oy + (rowY.count > 1 ? rowY[1] : 0)
+        let onRow = editable && p.x < ox && p.y >= (week ? headerBottom : oy) && p.y <= oy + gridHeight
+        let onColumn = editable && !week && p.y < oy && p.x >= ox && p.x <= ox + gridWidth
         let hot: Bool? = onRow ? true : (onColumn ? false : nil)
         if hot != hotHandle {
             hotHandle = hot
@@ -493,6 +543,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
         inside = false
         hover = nil
         edgeHot = nil
+        edgeRowHot = nil
         if hotHandle != nil { hotHandle = nil; NSCursor.arrow.set() }
     }
 
@@ -546,7 +597,10 @@ final class TableGridView: NSView, NSTextViewDelegate {
         let p = convert(event.locationInWindow, from: nil)
         // El borde entre dos columnas: arrastrarlo ensancha o estrecha la de su izquierda.
         if let c = edgeColumn(at: p) { trackWidth(of: c, from: p); return }
+        if let r = edgeRow(at: p) { trackHeight(of: r, from: p); return }
         if let hit = cell(at: p) {
+            // Los días de un calendario en blanco están fijos: no se escribe encima.
+            if week, hit.r == 0 { if cellText != nil { commitEdit() }; return }
             // En la celda que ya se está escribiendo, el clic es para el texto.
             if let e = editing, e.r == hit.r, e.c == hit.c, let view = cellText { view.mouseDown(with: event); return }
             beginEdit(hit.r, hit.c, click: event)
@@ -554,11 +608,11 @@ final class TableGridView: NSView, NSTextViewDelegate {
         }
         if cellText != nil { commitEdit() }
         let b = band(at: p)
-        if rightBar.insetBy(dx: -3, dy: 0).contains(p) { addColumn(); return }
+        if !week, rightBar.insetBy(dx: -3, dy: 0).contains(p) { addColumn(); return }
         if bottomBar.insetBy(dx: 0, dy: -3).contains(p) { addRow(); return }
         // Asas: arrastrar mueve la fila o la columna; un clic abre su menú.
-        if p.x < ox, let r = b.r, r < rows.count { trackHandle(from: p, isRow: true, index: r) }
-        else if p.y < oy, let c = b.c { trackHandle(from: p, isRow: false, index: c) }
+        if p.x < ox, let r = b.r, r < rows.count { if !(week && r == 0) { trackHandle(from: p, isRow: true, index: r) } }
+        else if !week, p.y < oy, let c = b.c { trackHandle(from: p, isRow: false, index: c) }
     }
 
     /// El borde (entre filas o entre columnas) más cercano al puntero.
@@ -587,6 +641,8 @@ final class TableGridView: NSView, NSTextViewDelegate {
             if dragging {
                 dragAt = isRow ? p.y : p.x
                 dropLine = isRow ? nearestEdge(rowY, p.y - oy) : nearestEdge(colX, p.x - ox)
+                // En un calendario en blanco nada se cuela por encima de los días.
+                if isRow, week, let line = dropLine { dropLine = max(1, line) }
                 needsDisplay = true
                 displayIfNeeded()
             }
@@ -648,10 +704,12 @@ final class TableGridView: NSView, NSTextViewDelegate {
         menu.addItem(ClosureItem("Insertar fila debajo") { var c = rows; c.insert(Array(repeating: "", count: cols), at: r + 1); change(c) })
         if r > 0 {
             menu.addItem(ClosureItem("Duplicar fila") { var c = rows; c.insert(rows[r], at: r + 1); change(c) })
-            menu.addItem(ClosureItem("Subir fila") { var c = rows; c.swapAt(r, r - 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
+            if !(week && r == 1) {
+                menu.addItem(ClosureItem("Subir fila") { var c = rows; c.swapAt(r, r - 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
+            }
             if r < rows.count - 1 { menu.addItem(ClosureItem("Bajar fila") { var c = rows; c.swapAt(r, r + 1); change(c) }) }
         }
-        if r == 0, rows.count > 1 {
+        if r == 0, rows.count > 1, !week {
             menu.addItem(ClosureItem("Bajar fila") { var c = rows; c.swapAt(0, 1); change(SimpleTable.carryWidths(from: rows, to: c)) })
         }
         menu.addItem(colorMenu("Color de la fila") { name in
@@ -702,11 +760,32 @@ final class TableGridView: NSView, NSTextViewDelegate {
         if rows != before { onChange?(rows) }
     }
 
+    /// Arrastrar el borde de abajo de una fila de un calendario en blanco: se ve estirarse y se guarda al soltar.
+    private func trackHeight(of r: Int, from start: NSPoint) {
+        if cellText != nil { commitEdit() }
+        guard let window, r > 0, r < rows.count, r + 1 < rowY.count else { return }
+        let before = rows
+        let startHeight: CGFloat = rowY[r + 1] - rowY[r]
+        while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let p = convert(event.locationInWindow, from: nil)
+            let wanted: CGFloat = startHeight + p.y - start.y
+            let height = Int(max(60, min(2000, wanted)).rounded())
+            var copy = rows
+            if copy[r].isEmpty { copy[r].append("") }
+            copy[r][0] = SimpleTable.settingHeight(copy[r][0], height)
+            if copy != rows { rows = copy }
+            NSCursor.resizeUpDown.set()
+            if event.type == .leftMouseUp { break }
+        }
+        if rows != before { onChange?(rows) }
+    }
+
     /// Entra a escribir en una celda. El texto se queda como estaba —mismo tamaño, misma negrita, mismo color—
     /// y el cursor cae donde se ha pulsado, como en Notion.
     private func beginEdit(_ r: Int, _ c: Int, click: NSEvent? = nil) {
         if cellText != nil { commitEdit() }
         guard r < rows.count, r < texts.count, c < texts[r].count else { return }
+        if week, r == 0 { window?.makeFirstResponder(self); return }
         let view = CellTextView(frame: editorFrame(r, c))
         view.isRichText = true
         view.importsGraphics = false
@@ -775,7 +854,10 @@ final class TableGridView: NSView, NSTextViewDelegate {
             return true
         }
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)): return go(e.r + 1, e.c)
+        case #selector(NSResponder.insertNewline(_:)):
+            // En la casilla de un día, Intro es un renglón más: ahí se apuntan varias cosas.
+            if week { return false }
+            return go(e.r + 1, e.c)
         case #selector(NSResponder.insertTab(_:)): return e.c + 1 < cols ? go(e.r, e.c + 1) : go(e.r + 1, 0)
         case #selector(NSResponder.insertBacktab(_:)): return e.c > 0 ? go(e.r, e.c - 1) : go(e.r - 1, cols - 1)
         case #selector(NSResponder.cancelOperation(_:)):
@@ -783,7 +865,7 @@ final class TableGridView: NSView, NSTextViewDelegate {
             window?.makeFirstResponder(self)
             return true
         case #selector(NSResponder.moveUp(_:)):
-            return onEdgeLine(textView, first: true) && e.r > 0 ? go(e.r - 1, e.c) : false
+            return onEdgeLine(textView, first: true) && e.r > (week ? 1 : 0) ? go(e.r - 1, e.c) : false
         case #selector(NSResponder.moveDown(_:)):
             return onEdgeLine(textView, first: false) && e.r + 1 < texts.count ? go(e.r + 1, e.c) : false
         default: return false
@@ -923,6 +1005,22 @@ final class TableGridView: NSView, NSTextViewDelegate {
         let menu = NSMenu()
         menu.addItem(colorMenu("Color de la celda") { [weak self] name in self?.set(r, c, color: name, text: parts.text) })
         menu.addItem(.separator())
+        if week {
+            if r > 0 {
+                rowItems(r, into: menu)
+                if SimpleTable.height(of: rows[r].first ?? "") != nil {
+                    let rows = self.rows
+                    menu.addItem(ClosureItem("Alto normal") { [weak self] in
+                        var copy = rows
+                        copy[r][0] = SimpleTable.settingHeight(copy[r][0], nil)
+                        self?.onChange?(copy)
+                    })
+                }
+                menu.addItem(.separator())
+            }
+            menu.addItem(ClosureItem("Quitar calendario") { [weak self] in self?.onRemove?() })
+            return menu
+        }
         rowItems(r, into: menu)
         menu.addItem(.separator())
         columnItems(c, into: menu)

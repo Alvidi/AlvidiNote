@@ -180,7 +180,10 @@ enum MarkdownStyler {
                 storage.addAttribute(.font, value: italicFont, range: abs(NSRange(location: m.range.length, length: local.length - m.range.length)))
             } else if divider.firstMatch(in: line, range: local) != nil {
                 storage.addAttribute(.foregroundColor, value: marker, range: lineRange)
-                if !raw { clear(local); result.decor.dividers.append(lineRange) }
+                // Una raya de guiones se ve siempre como raya, también con el cursor en ella (como en Notion).
+                // La de asteriscos sí enseña sus símbolos con el cursor: «***» también empieza una negrita.
+                let dashes = line.hasPrefix("-")
+                if !raw || dashes { clear(local, always: true); result.decor.dividers.append(lineRange) }
             } else if let m = image.firstMatch(in: line, range: local) {
                 let path = (line as NSString).substring(with: m.range(at: 2))
                 storage.addAttributes([.foregroundColor: marker, .font: NSFont.systemFont(ofSize: 11)], range: lineRange)
