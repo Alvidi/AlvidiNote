@@ -1050,7 +1050,8 @@ final class TableGridView: NSView, NSTextViewDelegate {
             return true
         }
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)): return go(e.r + 1, e.c)
+        // Intro es un renglón más dentro de la misma celda (como en Notion). De celda se cambia con Tab o las flechas.
+        case #selector(NSResponder.insertNewline(_:)): return false
         case #selector(NSResponder.insertTab(_:)): return e.c + 1 < cols ? go(e.r, e.c + 1) : go(e.r + 1, 0)
         case #selector(NSResponder.insertBacktab(_:)): return e.c > 0 ? go(e.r, e.c - 1) : go(e.r - 1, cols - 1)
         case #selector(NSResponder.cancelOperation(_:)):
