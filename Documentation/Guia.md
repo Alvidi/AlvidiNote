@@ -109,6 +109,7 @@ En Prensa, Inversiones e Inicio, **tira hacia abajo con dos dedos** estando arri
 - **Varios a la vez**: con Mayúsculas o ⌘ y clic se van sumando.
 - **Copiar y pegar**: ⌘C copia lo señalado; pulsa el día de destino y ⌘V lo pega. Cada copia es un evento nuevo, independiente del original. Si copias varios, conservan los días que había entre ellos.
 - **Mover**: arrastra un evento a otro día. Si es uno de varios señalados, se mueven todos.
+- **Cuando no caben**: si en la casilla de un día pone «y N más», púlsalo y sale la lista con todo lo de ese día. Desde ahí cada evento se abre con dos clics o se arrastra a otro día.
 - **Borrar**: la tecla de borrar elimina lo señalado, siempre con pregunta antes.
 - **Varios días**: un evento que dura varios días se ve como una sola barra. Al guardarlo eliges «Todo junto» o «Partido: un evento por día». Partido crea eventos sueltos: puedes quitar un día y dejar los demás. En uno que ya existe: botón derecho → «Partir en días sueltos».
 - **Doble clic en un día vacío** crea un evento.

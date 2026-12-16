@@ -396,7 +396,7 @@ private struct WeekRow: View, Equatable {
                 DayCell(day: day,
                         dimmed: month.map { !cal.isDate(day, equalTo: $0, toGranularity: .month) } ?? false,
                         isToday: day == today, isSelected: day == selected,
-                        events: perDay[index].filter { !long.contains($0.id) }, lines: lines, detailed: detailed,
+                        events: perDay[index].filter { !long.contains($0.id) }, all: perDay[index], lines: lines, detailed: detailed,
                         reserved: min(cap, (over.map(\.lane).max() ?? -1) + 1),
                         hiddenLong: over.filter { $0.lane >= cap }.count,
                         onOpen: onOpen, onMove: onMove)
@@ -494,6 +494,8 @@ private struct DayCell: View {
     let isToday: Bool
     let isSelected: Bool
     let events: [CalEvent]
+    /// Todo lo del día, también lo de varios días: es lo que enseña la lista de «y N más».
+    var all: [CalEvent] = []
     let lines: Int
     let detailed: Bool
     /// Filas que ocupan arriba las barras de los eventos de varios días (las pinta la semana, por encima).
@@ -505,6 +507,8 @@ private struct DayCell: View {
     var onMove: (CalEvent, Date) -> Void = { _, _ in }
     @EnvironmentObject var store: CalendarStore
     @State private var targeted = false
+    /// La lista con todo lo del día, que se abre al pulsar «y N más».
+    @State private var showAll = false
 
     var body: some View {
         let room = max(0, lines - reserved)
@@ -546,7 +550,16 @@ private struct DayCell: View {
                     .eventMenu(event, onEdit: { onOpen(event) })
             }
             if hidden > 0 {
-                Text("y \(hidden) más").font(.caption2).foregroundStyle(.secondary).padding(.leading, 8)
+                // Lo que no cabe en la casilla se abre aquí: se ve entero y se puede abrir o arrastrar a otro día.
+                Button { showAll = true } label: {
+                    Text("y \(hidden) más").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                        .padding(.leading, 8).padding(.vertical, 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Ver todo lo de este día")
+                .popover(isPresented: $showAll, arrowEdge: .bottom) { allOfDay }
             }
             Spacer(minLength: 0)
         }
@@ -564,6 +577,38 @@ private struct DayCell: View {
             onMove(event, day)
             return true
         }
+    }
+
+    /// Todo lo del día en una lista: cada evento se señala con un clic, se abre con dos y se arrastra a otro día.
+    private var allOfDay: some View {
+        let list = all.isEmpty ? events : all
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(Fecha.capitalized(Fecha.dayLong.string(from: day))).font(.headline)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(list) { event in
+                        EventRow(event: event)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.green, lineWidth: store.isPicked(event) ? 1.5 : 0))
+                            .onTapGesture { store.tap(event) }
+                            .simultaneousGesture(TapGesture(count: 2).onEnded { store.touched(); showAll = false; onOpen(event) })
+                            .onDrag {
+                                store.dragging = event.page == nil ? event : nil
+                                // La lista se quita de en medio para poder soltar en cualquier día.
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { showAll = false }
+                                return NSItemProvider(object: event.id as NSString)
+                            } preview: {
+                                chip(event).frame(width: 150).padding(4)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .windowBackgroundColor)))
+                            }
+                            .eventMenu(event, onEdit: { showAll = false; onOpen(event) })
+                    }
+                }
+            }
+            .frame(maxHeight: 360)
+        }
+        .padding(12)
+        .frame(width: 300)
+        .environmentObject(store)
     }
 
     /// La pastilla de un evento dentro de la casilla.
