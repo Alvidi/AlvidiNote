@@ -268,9 +268,9 @@ struct PageBlocks: View {
                         onMoveOut: { line, direction in moveOut(line, from: id, direction: direction) },
                         editable: !locked,
                         compactWhenEmpty: segments.count > 1 && segments.first?.id == id,
-                        // Un hueco vacío entre dos bloques se quita borrando. El primero y el último se quedan:
-                        // son el sitio para escribir antes y después.
-                        onDeleteEmpty: (segments.first?.id == id || segments.last?.id == id) ? nil : { remove(id) },
+                        // Un hueco vacío entre dos bloques se quita borrando. El último se queda: es el sitio para escribir
+                        // después. El primero también se queda, pero borrar en él lo cierra (ver `closeTop`).
+                        onDeleteEmpty: segments.last?.id == id ? nil : segments.first?.id == id ? { closeTop() } : { remove(id) },
                         onDropFiles: { urls in linkFiles(urls, after: id) },
                         segmentKey: id,
                         onType: { new, reshaped in typed(id, new, reshaped: reshaped) },
@@ -1032,6 +1032,14 @@ struct PageBlocks: View {
             segments.insert(.text(id: UUID(), ""), at: i + 1)
         }
         commit()
+    }
+
+    /// Borrar en la línea vacía de antes del primer bloque: se cierra y el cursor sube al final del título, como en
+    /// Notion. La línea no desaparece del todo (es el sitio para escribir antes; Intro en el título la abre otra vez),
+    /// pero sin el cursor se queda en una franja fina y el primer bloque sube hasta el título.
+    private func closeTop() {
+        Journal.log("Página: borra la línea vacía de arriba; el cursor sube al título")
+        doc.titleRequest.send()
     }
 
     private func remove(_ id: UUID) {

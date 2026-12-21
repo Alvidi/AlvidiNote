@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import AppKit
+import Combine
 
 /// Una página abierta: carga, guarda con retardo y recarga si cambia desde fuera.
 @MainActor
@@ -21,6 +22,8 @@ final class PageDoc: ObservableObject {
     @Published var children: [PageMeta] = []
     @Published var parentDb: Page?
     @Published var reloadToken = 0
+    /// Pide poner el cursor al final del título (al borrar en la línea vacía de antes del primer bloque). No repinta nada.
+    let titleRequest = PassthroughSubject<Void, Never>()
     /// «Guardando…» / «Guardado». Va aparte: al cambiar solo se repinta ese letrero, no la página.
     let saving = SaveStatus()
     var status: String {
@@ -470,6 +473,30 @@ struct PageScreen: View {
         // la barra de la ventana entera. El nombre de la ventana (menú Ventana, Mission Control) se pone aparte, al
         // terminar de abrir (`WindowTitle`).
         .onAppear { if doc.title.isEmpty && doc.content.isEmpty && !isDb { titleFocused = true } }
+        .onReceive(doc.titleRequest) {
+            titleFocused = true
+            Self.caretToTitleEnd(doc.title, ticks: 8, found: false)
+        }
+    }
+
+    /// Al ponerse en el título, macOS lo elige entero (y la tecla siguiente lo borraría todo): el cursor se deja al final,
+    /// como en Notion. El título tarda un instante en tener el cursor, así que se mira varias veces seguidas (y solo se
+    /// toca si sigue elegido entero: si ya se ha movido el cursor, se deja).
+    private static func caretToTitleEnd(_ title: String, ticks: Int, found: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
+            var found = found
+            let editor = NSApp.windows.lazy.compactMap { $0.firstResponder as? NSTextView }
+                .first { !($0 is MarkdownTextView) && $0.string == title }
+            if let editor {
+                found = true
+                let length = (editor.string as NSString).length
+                if length > 0, editor.selectedRange() == NSRange(location: 0, length: length) {
+                    editor.setSelectedRange(NSRange(location: length, length: 0))
+                }
+            }
+            if ticks > 1 { caretToTitleEnd(title, ticks: ticks - 1, found: found) }
+            else if !found { Journal.log("Página: el cursor no ha llegado al título") }
+        }
     }
 
     /// Deshace lo último (ver `PageActions.undo`).
