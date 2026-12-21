@@ -83,6 +83,22 @@ enum SelfTest {
             tv.restyle()
             check("Dar estilo dos veces deja lo mismo", before.isEqual(to: tv.textStorage!))
         }
+        do {
+            // Al escribir solo se rehace el formato de las líneas tocadas: tiene que quedar igual que dado desde cero.
+            let tv = editor("# Título\n- uno\n- uno\nHola **x** y [enlace](https://example.com)\n```\ncódigo\n```\nfin")
+            func put(_ text: String, at location: Int) {
+                caret(tv, location)
+                tv.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            put("- uno\n", at: 9)
+            put("zz ", at: 0)
+            put("```\n", at: (tv.string as NSString).range(of: "código").location)
+            let fresh = editor(tv.string)
+            check("Formato recordado: igual que dado desde cero", NSAttributedString(attributedString: tv.textStorage!).isEqual(to: fresh.textStorage!),
+                  "texto: \(tv.string.debugDescription)")
+            let bold = (tv.string as NSString).range(of: "**x**")
+            check("Formato recordado: los símbolos de abajo siguen escondidos", attr(tv, .mdHide, NSMaxRange(bold) - 1) != nil)
+        }
 
         // — El cursor salta los símbolos —
         do {

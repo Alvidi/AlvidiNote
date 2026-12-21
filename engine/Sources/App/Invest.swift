@@ -114,8 +114,8 @@ final class MarketStore: ObservableObject {
 
     func load(root: URL?) {
         self.root = root
-        guard let file, let raw = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode(InvestData.self, from: raw) else { data = InvestData(); return }
+        // Si el archivo está pero no se entiende, se aparta una copia antes de empezar de cero: nada se pisa.
+        guard let file, let saved = Unreadable.load(InvestData.self, from: file, what: "Inversiones") else { data = InvestData(); return }
         data = saved
     }
 

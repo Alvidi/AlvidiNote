@@ -69,12 +69,18 @@ final class StickyStore: ObservableObject {
 
     private var file: URL? { root?.appendingPathComponent("notas.json") }
 
+    /// La de la ventana abierta, para guardar lo pendiente al cerrar la app.
+    static weak var current: StickyStore?
+
+    /// Al cerrar la app: si quedaba algo por guardar (se guarda medio segundo después de escribir), se guarda ya.
+    func flushPending() { if saveWork != nil { saveNow() } }
+
     func load(root: URL?) {
         saveNow()
+        Self.current = self
         self.root = root
-        archived = archiveFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([ArchivedSticky].self, from: $0) } ?? []
-        guard let file, let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([StickyNote].self, from: data) else { objectWillChange.send(); notes = []; return }
+        archived = archiveFile.flatMap { Unreadable.load([ArchivedSticky].self, from: $0, what: "el archivo de notas rápidas") } ?? []
+        guard let file, let saved = Unreadable.load([StickyNote].self, from: file, what: "las notas rápidas") else { objectWillChange.send(); notes = []; return }
         objectWillChange.send()
         notes = saved
     }

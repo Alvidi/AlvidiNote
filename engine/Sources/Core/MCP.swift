@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.14.1"
+    static let version = "0.14.2"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -257,7 +257,7 @@ struct Tools {
                  "Sección Inversiones. Apunta un producto en Seguimiento (o en una cartera, si se da `portfolio`; la cartera se crea si no existe). Con el símbolo exacto se añade ese; con un nombre, el primer resultado, y la respuesta dice cuál ha sido. Para varios productos, una llamada por cada uno.",
                  ["query": s("símbolo exacto (mejor) o nombre: NVDA, SAN.MC, Nintendo…"), "portfolio": s("opcional: nombre de la cartera; vacío = Seguimiento")], required: ["query"]),
             tool("invest_remove", "Inversiones: quitar",
-                 "Sección Inversiones. Quita un producto de Seguimiento, o de una cartera si se da `portfolio`. No borra carteras ni apuntes de dinero.",
+                 "Sección Inversiones. Quita un producto de Seguimiento, o de una cartera si se da `portfolio`, por su símbolo o su nombre exactos (ver invest_list). Un producto de una cartera que tiene cantidades apuntadas no se quita desde aquí: lo quita el usuario en la app. No borra carteras ni apuntes de dinero.",
                  ["symbol": s("símbolo o nombre del producto (ver invest_list)"), "portfolio": s("opcional: nombre de la cartera; vacío = Seguimiento")], required: ["symbol"]),
 
             tool("add_image", "Páginas: añadir imagen",

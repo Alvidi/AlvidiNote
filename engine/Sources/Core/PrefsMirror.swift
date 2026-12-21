@@ -47,6 +47,14 @@ enum PrefsMirror {
         }
     }
 
+    /// Al cerrar la app: si quedaba un cambio por guardar, se guarda ya.
+    static func flushPending() {
+        guard let work = pending, !work.isCancelled else { return }
+        work.cancel()
+        pending = nil
+        save()
+    }
+
     private static func save() {
         guard let folder, FileManager.default.fileExists(atPath: folder.path),
               let data = try? JSONSerialization.data(withJSONObject: snapshot(), options: [.prettyPrinted, .sortedKeys]),

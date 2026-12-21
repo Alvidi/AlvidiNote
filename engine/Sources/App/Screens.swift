@@ -578,6 +578,23 @@ struct ArchiveScreen: View {
     @EnvironmentObject var stickies: StickyStore
     @State private var toDelete: PageMeta?
     @State private var emptyAll = false
+    /// Se está haciendo la copia de seguridad que va antes de borrar.
+    @State private var copying = false
+
+    /// Borrar para siempre solo después de una copia de seguridad hecha. Si la copia no sale, no se borra nada.
+    private func afterBackup(_ work: @escaping @MainActor () -> Void) {
+        guard !copying else { return }
+        copying = true
+        Task { @MainActor in
+            let ok = await BackupCenter.shared.copyBeforeDeleting()
+            copying = false
+            guard ok else {
+                model.errorMessage = "No se ha borrado nada: antes de borrar se hace una copia de seguridad y no ha salido. " + BackupCenter.shared.message
+                return
+            }
+            work()
+        }
+    }
 
     var body: some View {
         let items = model.pages.filter { $0.archived && !model.isHidden($0.parent ?? "") }.sorted { $0.updated > $1.updated }
@@ -592,7 +609,14 @@ struct ArchiveScreen: View {
                 }
                 .padding(.top, 48)
                 Text("Aquí va lo que eliminas. Puedes devolverlo a su sitio o borrarlo para siempre.")
-                    .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, 24)
+                    .foregroundStyle(.secondary).padding(.top, 4).padding(.bottom, copying ? 8 : 24)
+                if copying {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Haciendo una copia de seguridad antes de borrar…").foregroundStyle(.secondary)
+                    }
+                    .padding(.bottom, 16)
+                }
                 if items.isEmpty && stickies.archived.isEmpty { Text("El archivo está vacío.").foregroundStyle(.tertiary) }
                 ForEach(items) { p in
                     HStack(spacing: 12) {
@@ -619,7 +643,7 @@ struct ArchiveScreen: View {
                             Spacer()
                             Text(relativeDate(old.date)).font(.caption).foregroundStyle(.tertiary)
                             Button("Restaurar") { stickies.restore(old.id) }
-                            Button { stickies.purge(old.id) } label: { Image(systemName: "trash") }
+                            Button { afterBackup { stickies.purge(old.id) } } label: { Image(systemName: "trash") }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.red)
                                 .help("Eliminar para siempre")
@@ -635,21 +659,24 @@ struct ArchiveScreen: View {
         .navigationTitle("Archivo")
         .confirmationDialog("¿Eliminar «\(toDelete?.displayTitle ?? "")» para siempre?",
                             isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } }), titleVisibility: .visible) {
-            Button("Eliminar para siempre", role: .destructive) { if let p = toDelete { model.deleteForever(p.id) }; toDelete = nil }
+            Button("Eliminar para siempre", role: .destructive) {
+                if let p = toDelete { let id = p.id; afterBackup { model.deleteForever(id) } }
+                toDelete = nil
+            }
         } message: {
-            Text("Se borrará con todo lo que tenga dentro y su historial. No se puede deshacer.")
+            Text("Se borrará con todo lo que tenga dentro y su historial. Antes se hace una copia de seguridad de todo.")
         }
         .confirmationDialog("¿Vaciar el archivo?", isPresented: $emptyAll, titleVisibility: .visible) {
             Button("Eliminar todo para siempre", role: .destructive) {
-                Task { @MainActor in
-                    // Antes de vaciar, una copia de cómo estaba todo.
-                    if AppSettings.backupOn { await BackupCenter.shared.make(extra: true) }
-                    for p in items { model.deleteForever(p.id) }
+                // Lo que había en el momento de decir que sí; se borra después de la copia.
+                let doomed = items.map(\.id)
+                afterBackup {
+                    for id in doomed { model.deleteForever(id) }
                     stickies.purgeAll()
                 }
             }
         } message: {
-            Text("Se borrarán para siempre \(items.count + stickies.archived.count) elementos con lo que tengan dentro. No se puede deshacer.")
+            Text("Se borrarán para siempre \(items.count + stickies.archived.count) elementos con lo que tengan dentro. Antes se hace una copia de seguridad de todo.")
         }
     }
 }

@@ -195,6 +195,18 @@ final class BackupCenter: ObservableObject {
         return true
     }
 
+    /// Antes de borrar algo para siempre: una copia de todo, aunque las copias diarias estén apagadas. Si ya había una
+    /// en marcha, se espera a que acabe. Devuelve si se ha hecho. La copia de pruebas no hace copias: ahí se deja borrar.
+    func copyBeforeDeleting() async -> Bool {
+        if TestMode.on { return true }
+        var waited = 0
+        while busy, waited < 600 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            waited += 1
+        }
+        return await make(extra: true)
+    }
+
     private func fail(_ text: String) {
         problem = text
         message = text
@@ -208,22 +220,19 @@ final class BackupCenter: ObservableObject {
 
     // MARK: Aclarar las antiguas
 
-    /// Se quedan todas las de los últimos 14 días, luego una por semana (dos meses) y una por mes (un año).
+    /// Se quedan las de los últimos 14 días; las más viejas se borran, para que no se acumulen.
+    /// La más reciente no se borra nunca, aunque sea vieja: siempre queda al menos una copia.
     private func prune() {
         let calendar = Calendar(identifier: .iso8601)
         let today = calendar.startOfDay(for: Date())
-        var seen: Set<String> = []
-        for file in files {
+        var removed = 0
+        for file in files.dropFirst() {
             guard let day = Self.dayFormat.date(from: file.day) else { continue }
             let age = calendar.dateComponents([.day], from: day, to: today).day ?? 0
-            let key: String?
-            if age <= 14 { key = nil }
-            else if age <= 60 { key = "s\(calendar.component(.yearForWeekOfYear, from: day))-\(calendar.component(.weekOfYear, from: day))" }
-            else if age <= 365 { key = "m" + String(file.day.prefix(7)) }
-            else { key = "" }
-            guard let key else { continue }
-            if key.isEmpty || seen.contains(key) { try? FileManager.default.removeItem(at: file.url) } else { seen.insert(key) }
+            guard age > 14 else { continue }
+            if (try? FileManager.default.removeItem(at: file.url)) != nil { removed += 1 }
         }
+        if removed > 0 { Journal.log("Copia de seguridad: se borran \(removed) copia(s) de más de 14 días") }
         reload()
     }
 
@@ -349,7 +358,7 @@ struct BackupOptions: View {
         } header: {
             Text("Copia de seguridad")
         } footer: {
-            Text("Cada copia es un archivo con su fecha; no se pisan. Se guardan las de los últimos 14 días, una por semana de los dos últimos meses y una por mes del último año. Si eliges una carpeta de iCloud Drive, Google Drive o Dropbox, la copia sube a esa nube: en ese caso conviene cifrarla. Si pierdes la contraseña, las copias cifradas no se pueden abrir.")
+            Text("Cada copia es un archivo con su fecha; no se pisan. Se guardan las de los últimos 14 días; las más viejas se borran solas. Si eliges una carpeta de iCloud Drive, Google Drive o Dropbox, la copia sube a esa nube: en ese caso conviene cifrarla. Si pierdes la contraseña, las copias cifradas no se pueden abrir.")
         }
         .onAppear { center.reload() }
         .sheet(isPresented: $askPassword) { passwordSheet }

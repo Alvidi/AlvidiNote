@@ -169,7 +169,7 @@ En la barra lateral, o con ⌘,:
 
 - Están en la carpeta `data`, junto al programa (o donde tú elijas en Opciones).
 - Para llevarlos a otro Mac, copia esa carpeta. Va todo: páginas, enlaces, periódicos, notas y cómo lo tienes organizado.
-- **Copia de seguridad** (Opciones): una al día, cada una en su archivo con fecha. Se guardan todas las de los últimos 14 días, luego una por semana durante dos meses y una por mes durante un año; las demás se borran solas. Tú eliges la carpeta: local, un disco externo o una carpeta de iCloud Drive, Google Drive o Dropbox. AlvidiNote no se conecta a ninguna cuenta: solo deja el archivo en esa carpeta. Las copias se pueden cifrar con contraseña; si la pierdes, esas copias no se pueden abrir.
+- **Copia de seguridad** (Opciones): una al día, cada una en su archivo con fecha. Se guardan las de los últimos 14 días; las más viejas se borran solas (la más reciente no se borra nunca). Tú eliges la carpeta: local, un disco externo o una carpeta de iCloud Drive, Google Drive o Dropbox. AlvidiNote no se conecta a ninguna cuenta: solo deja el archivo en esa carpeta. Las copias se pueden cifrar con contraseña; si la pierdes, esas copias no se pueden abrir.
 - **Diario** (Opciones → «Mostrar el diario»): un registro de lo que se hace en la app (qué se abre, se crea, se mueve y qué errores salen). No guarda lo que escribes. Sirve para entender qué pasó cuando algo falla.
 
 ## Calendario, Prensa e Inversiones como programas aparte

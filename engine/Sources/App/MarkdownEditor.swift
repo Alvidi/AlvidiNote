@@ -76,9 +76,16 @@ struct MarkdownEditor: NSViewRepresentable {
         init(_ p: MarkdownEditor) { parent = p }
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? MarkdownTextView else { return }
+            TypingTiming.keystroke()
+            let begun = CACurrentMediaTime()
             tv.restyle()
             tv.invalidateIntrinsicContentSize()
-            parent.text = tv.string
+            let styled = CACurrentMediaTime()
+            // Una copia propia del texto: comparar y contar sobre ella es mucho más rápido que sobre el del editor.
+            var text = tv.string
+            text.makeContiguousUTF8()
+            parent.text = text
+            TypingTiming.parts(styling: styled - begun, page: CACurrentMediaTime() - styled)
         }
     }
 }
@@ -235,6 +242,8 @@ final class MarkdownTextView: NSTextView {
     private var activeLine: NSRange?
     private var focused = false
     private let hider = GlyphHider()
+    /// Apunta qué parte del texto cambia, para dar formato solo ahí.
+    fileprivate let edits = EditTracker()
 
     /// Con «defaults write com.alvidinote.app depurar -bool YES» se apuntan los clics en build/app.log.
     static let bodySize: CGFloat = 16
@@ -267,6 +276,7 @@ final class MarkdownTextView: NSTextView {
         layout.addTextContainer(container)
         let tv = MarkdownTextView(frame: NSRect(x: 0, y: 0, width: 680, height: 200), textContainer: container)
         layout.delegate = tv.hider
+        storage.delegate = tv.edits
         tv.isRichText = false
         tv.importsGraphics = false
         tv.allowsUndo = true
@@ -308,7 +318,7 @@ final class MarkdownTextView: NSTextView {
         let ns = string as NSString
         activeLine = focused ? ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0)) : nil
         let result = MarkdownStyler.apply(storage, maxImageWidth: width, activeLine: activeLine,
-                                          selection: focused ? selectedRange() : nil,
+                                          selection: focused ? selectedRange() : nil, memory: edits.memory,
                                           loadImage: { [weak self] path in self?.image(for: path) })
         images = result.images
         checkboxes = result.checkboxes
@@ -370,8 +380,11 @@ final class MarkdownTextView: NSTextView {
 
     /// El trozo con formato al que pertenece el símbolo escondido que hay en `index` (si lo hay).
     private func markSpan(at index: Int) -> NSRange? {
-        guard let storage = textStorage, index >= 0, index < storage.length else { return nil }
-        return (storage.attribute(.mdSpan, at: index, effectiveRange: nil) as? NSValue)?.rangeValue
+        guard let storage = textStorage, index >= 0, index < storage.length,
+              let span = (storage.attribute(.mdSpan, at: index, effectiveRange: nil) as? NSValue)?.rangeValue else { return nil }
+        // Va apuntado desde el principio de su línea (así no cambia al escribir más arriba).
+        let start = (storage.string as NSString).lineRange(for: NSRange(location: index, length: 0)).location
+        return NSRange(location: start + span.location, length: span.length)
     }
 
     /// Saca `index` de en medio de una tira de símbolos escondidos, hacia delante o hacia atrás.
@@ -515,7 +528,15 @@ final class MarkdownTextView: NSTextView {
         guard focused else { return }
         let ns = string as NSString
         let line = ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0))
-        if line != activeLine { DispatchQueue.main.async { [weak self] in self?.restyle() } }
+        if line != activeLine { DispatchQueue.main.async { [weak self] in self?.restyleIfLineMoved() } }
+    }
+
+    /// Al escribir, el formato ya se ha rehecho con el texto nuevo: solo hace falta otra vez si el cursor ha cambiado de línea.
+    private func restyleIfLineMoved() {
+        guard focused else { restyle(); return }
+        let ns = string as NSString
+        let line = ns.lineRange(for: NSRange(location: min(selectedRange().location, ns.length), length: 0))
+        if line != activeLine { restyle() }
     }
 
     /// Borrar al principio de un título, una lista o una cita lo convierte en texto normal.
@@ -817,7 +838,9 @@ final class MarkdownTextView: NSTextView {
             // El ancho solo cambia el aspecto del texto si hay imágenes (se ajustan a él): sin ellas no hay nada que rehacer.
             if abs(lastWidth - width) > 40 { lastWidth = width; if !images.isEmpty { restyle() } }
         }
+        let laying = CACurrentMediaTime()
         lm.ensureLayout(for: tc)
+        TypingTiming.laidOut(CACurrentMediaTime() - laying)
         var used = lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height
         // Una imagen se dibuja en el hueco que deja debajo de su línea. Si es la última línea del texto, ese hueco
         // no cuenta en la medida del texto y lo siguiente (un enlace, una tabla) se montaba encima de la imagen.
@@ -909,11 +932,23 @@ final class MarkdownTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        // Solo se decora lo que se pinta ahora (y un margen): recorrer todas las viñetas, casillas y citas de una página
+        // larga en cada tecla era lo que más tardaba al escribir en ella.
+        let shown: NSRange? = {
+            guard let lm = layoutManager, let tc = textContainer else { return nil }
+            let area = rect.offsetBy(dx: -textContainerInset.width, dy: -textContainerInset.height).insetBy(dx: 0, dy: -40)
+            let glyphs = lm.glyphRange(forBoundingRect: area, in: tc)
+            return lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        }()
+        func inView(_ r: NSRange) -> Bool {
+            guard let shown else { return true }
+            return r.location <= NSMaxRange(shown) && NSMaxRange(r) >= shown.location
+        }
         // Asa ⋮⋮ de la línea bajo el ratón y línea de destino al arrastrar
         // Color de fondo de las líneas que lo llevan
         if let lm = layoutManager, let tc = textContainer {
             let length = (string as NSString).length
-            for (r, name) in decor.tints where r.location < length && NSMaxRange(r) <= length {
+            for (r, name) in decor.tints where inView(r) && r.location < length && NSMaxRange(r) <= length {
                 let g = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
                 let box = lm.boundingRect(forGlyphRange: g, in: tc)
                 NSColor(SimpleTable.tint(name)).withAlphaComponent(0.2).setFill()
@@ -925,7 +960,7 @@ final class MarkdownTextView: NSTextView {
         // Bloques de código: una caja, como en Notion
         if let lm = layoutManager, let tc = textContainer {
             let length = (string as NSString).length
-            for r in decor.codeBlocks where r.length > 0 && NSMaxRange(r) <= length {
+            for r in decor.codeBlocks where inView(r) && r.length > 0 && NSMaxRange(r) <= length {
                 let g = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
                 let box = lm.boundingRect(forGlyphRange: g, in: tc)
                 let rect = NSRect(x: textContainerInset.width, y: box.minY + textContainerInset.height + 10,
@@ -950,7 +985,7 @@ final class MarkdownTextView: NSTextView {
         }
         // Viñetas
         NSColor.labelColor.setFill()
-        for r in decor.bullets {
+        for r in decor.bullets where inView(r) {
             guard let b = charRect(r), let lm = layoutManager, let storage = textStorage, r.location < storage.length else { continue }
             let d: CGFloat = 5.5
             // El punto va a media altura de las letras de su renglón (medido desde la línea base), no a media altura
@@ -964,7 +999,7 @@ final class MarkdownTextView: NSTextView {
             NSBezierPath(ovalIn: NSRect(x: b.midX - d / 2, y: middle - d / 2, width: d, height: d)).fill()
         }
         // Casillas de tareas
-        for (r, checked) in decor.boxes {
+        for (r, checked) in decor.boxes where inView(r) {
             guard let b = charRect(r) else { continue }
             let side: CGFloat = 15
             let box = NSRect(x: b.minX + 1, y: b.midY - side / 2, width: side, height: side)
@@ -985,7 +1020,7 @@ final class MarkdownTextView: NSTextView {
         }
         // Citas: barra a la izquierda
         Theme.yellowNS.setFill()
-        for r in decor.quotes {
+        for r in decor.quotes where inView(r) {
             guard let l = lineRect(forChars: r) else { continue }
             NSBezierPath(rect: NSRect(x: textContainerInset.width, y: l.minY + 1, width: 3, height: l.height - 2)).fill()
         }
@@ -996,7 +1031,7 @@ final class MarkdownTextView: NSTextView {
             let whole = string as NSString
             caretLine = whole.lineRange(for: NSRange(location: min(selectedRange().location, whole.length), length: 0)).location
         }
-        for r in decor.dividers {
+        for r in decor.dividers where inView(r) {
             guard let l = lineRect(forChars: r) else { continue }
             let chosen: Bool = caretLine == r.location
             (chosen ? Theme.greenNS : NSColor.separatorColor).setFill()
@@ -1068,19 +1103,23 @@ final class MarkdownTextView: NSTextView {
     }
 
     // Las líneas del texto y dónde empieza cada una se calculan una vez por cambio, no en cada movimiento del ratón.
-    private var cachedLines: [String] = []
+    private var cachedLines: [String]?
     private var cachedStarts: [Int] = []
     private var cachedLength = -1
 
     private func refreshLineCache() {
         let length = textStorage?.length ?? 0
-        guard length != cachedLength || cachedLines.isEmpty else { return }
+        guard length != cachedLength || cachedStarts.isEmpty else { return }
         cachedLength = length
-        cachedLines = string.components(separatedBy: "\n")
-        cachedStarts = []
-        cachedStarts.reserveCapacity(cachedLines.count)
-        var loc = 0
-        for l in cachedLines { cachedStarts.append(loc); loc += (l as NSString).length + 1 }
+        // Solo dónde empieza cada línea (se usa al pintar, en cada tecla); el texto de cada línea, cuando se pide.
+        cachedLines = nil
+        let ns = string as NSString
+        var chars = [unichar](repeating: 0, count: ns.length)
+        ns.getCharacters(&chars, range: NSRange(location: 0, length: ns.length))
+        var starts = [0]
+        starts.reserveCapacity(cachedStarts.count + 8)
+        for (i, c) in chars.enumerated() where c == 10 { starts.append(i + 1) }
+        cachedStarts = starts
     }
 
     override func didChangeText() {
@@ -1089,7 +1128,13 @@ final class MarkdownTextView: NSTextView {
         super.didChangeText()
     }
 
-    private var lines: [String] { refreshLineCache(); return cachedLines }
+    private var lines: [String] {
+        refreshLineCache()
+        if let cachedLines { return cachedLines }
+        let all = string.components(separatedBy: "\n")
+        cachedLines = all
+        return all
+    }
 
     private func lineStart(_ index: Int) -> Int {
         refreshLineCache()
@@ -1947,5 +1992,16 @@ final class MarkdownTextView: NSTextView {
             return
         }
         pasteAsPlainText(sender)
+    }
+}
+
+/// Apunta qué parte del texto se ha cambiado desde el último formato (letras, no estilos): solo ahí se rehace.
+final class EditTracker: NSObject, NSTextStorageDelegate {
+    let memory = MarkdownStyler.Memory()
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        memory.touch(editedRange, delta: delta)
     }
 }

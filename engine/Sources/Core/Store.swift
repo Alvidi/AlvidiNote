@@ -220,6 +220,9 @@ struct PageMeta: Codable, Hashable, Identifiable {
 struct Page: Hashable {
     var meta: PageMeta
     var content: String
+    /// La cabecera del archivo cuando no se ha podido leer (estropeada a mano, o de otra versión de la app).
+    /// Se conserva letra por letra al guardar: el texto se sigue guardando, pero la cabecera no se pisa.
+    var brokenHeader: String? = nil
 }
 
 struct StoreError: LocalizedError {
@@ -400,23 +403,52 @@ final class Store {
 
     // MARK: Lectura y escritura
 
-    func parse(_ raw: String, id: String) -> Page {
+    func parse(_ original: String, id: String) -> Page {
+        // Un archivo guardado desde otro editor puede traer saltos de línea de Windows: se leen igual.
+        let raw = original.contains("\r\n") ? original.replacingOccurrences(of: "\r\n", with: "\n") : original
         var content = raw
         var meta = PageMeta(id: id, created: "1970-01-01T00:00:00Z", updated: "1970-01-01T00:00:00Z")
+        var broken: String?
         if raw.hasPrefix("---\n"), let end = raw.range(of: "\n---\n", range: raw.index(raw.startIndex, offsetBy: 4)..<raw.endIndex) {
             let header = String(raw[raw.index(raw.startIndex, offsetBy: 4)..<end.lowerBound])
-            if let data = header.data(using: .utf8), let m = try? JSONDecoder().decode(PageMeta.self, from: data) { meta = m }
+            let data = Data(header.utf8)
+            if let m = try? JSONDecoder().decode(PageMeta.self, from: data) {
+                meta = m
+            } else if let m = Store.metaFillingGaps(data, id: id) {
+                // Le faltaba algún dato (por ejemplo, tocada a mano): se completa con lo de siempre.
+                meta = m
+            } else {
+                // No se entiende: se enseña como aviso y, al guardar, la cabecera se deja tal cual estaba.
+                broken = header
+                meta.title = "⚠️ Página que no se puede leer bien (\(id))"
+            }
             content = String(raw[end.upperBound...])
             if content.hasPrefix("\n") { content.removeFirst() }
         }
         meta.id = id
-        return Page(meta: meta, content: content)
+        return Page(meta: meta, content: content, brokenHeader: broken)
+    }
+
+    /// Una cabecera a la que le falta algún dato obligatorio (título, orden, fechas…): se rellena con el valor de
+    /// siempre. Si lo que falla es otra cosa (un JSON roto, un tipo de propiedad que no se conoce), no se adivina: nil.
+    static func metaFillingGaps(_ data: Data, id: String) -> PageMeta? {
+        guard var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        // Sin fecha: la otra fecha si la tiene, y si no, ahora (mejor que una fecha de 1970).
+        let now = ISO8601DateFormatter().string(from: Date())
+        let created = (obj["created"] as? String) ?? (obj["updated"] as? String) ?? now
+        let updated = (obj["updated"] as? String) ?? created
+        let defaults: [String: Any] = ["id": id, "title": "", "type": "page", "order": 0, "archived": false,
+                                       "created": created, "updated": updated]
+        for (key, value) in defaults where obj[key] == nil || obj[key] is NSNull { obj[key] = value }
+        guard let fixed = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+        return try? JSONDecoder().decode(PageMeta.self, from: fixed)
     }
 
     func serialize(_ page: Page) -> String {
+        let body = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let broken = page.brokenHeader { return "---\n\(broken)\n---\n\n\(body)\n" }
         let data = (try? Store.encoder.encode(page.meta)) ?? Data("{}".utf8)
         let header = String(decoding: data, as: UTF8.self)
-        let body = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
         return "---\n\(header)\n---\n\n\(body)\n"
     }
 
@@ -510,13 +542,21 @@ final class Store {
     }
 
     /// Aplica un cambio, guarda copia de la versión anterior y escribe.
+    /// `keepingChangesSince`: la fecha de la versión que tenía delante quien escribe (el editor). Si la del disco es
+    /// otra, alguien la ha cambiado entretanto (un asistente, otro programa): esa versión se guarda siempre en el
+    /// historial antes de escribir encima, para que no se pierda sin dejar rastro.
     @discardableResult
-    func update(_ id: String, _ change: (inout Page) throws -> Void) throws -> Page {
+    func update(_ id: String, keepingChangesSince known: String? = nil, _ change: (inout Page) throws -> Void) throws -> Page {
         let prev = try get(id)
+        if let known, !known.isEmpty, prev.meta.updated != known {
+            snapshot(prev, force: true)
+            Journal.log("Página [\(id)]: había cambiado desde fuera mientras se escribía en ella; esa versión queda en su historial")
+        }
         var next = prev
         try change(&next)
         next.meta.id = id
-        next.meta.created = prev.meta.created
+        // Con la cabecera estropeada, su fecha de creación no es la de verdad: no se copia (al restaurar, vale la de la copia).
+        if prev.brokenHeader == nil { next.meta.created = prev.meta.created }
         if let p = next.meta.parent, p != prev.meta.parent {
             if p == id || ancestors(p).contains(where: { $0.id == id }) { throw StoreError("No se puede mover una página dentro de sí misma") }
             if !exists(p) { throw StoreError("No existe la página destino") }
@@ -596,10 +636,14 @@ final class Store {
         snapshot(try get(id), force: true)
         return try update(id) { p in
             let keep = p.meta
+            // Si la cabecera de ahora no se puede leer, su sitio tampoco se sabe: vale el de la copia.
+            let readable = p.brokenHeader == nil
             p = old
             p.meta.archived = false
-            p.meta.parent = keep.parent
-            p.meta.order = keep.order
+            if readable {
+                p.meta.parent = keep.parent
+                p.meta.order = keep.order
+            }
         }
     }
 

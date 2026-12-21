@@ -87,8 +87,7 @@ final class LinkStore: ObservableObject {
     func load(root: URL?) {
         Self.current = self
         self.root = root
-        guard let file, let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([LinkItem].self, from: data) else { links = []; return }
+        guard let file, let saved = Unreadable.load([LinkItem].self, from: file, what: "los enlaces") else { links = []; return }
         links = saved
         for link in links where !link.isLocal && icon(for: link) == nil { fetchIcon(for: link) }
     }
@@ -167,11 +166,30 @@ final class LinkStore: ObservableObject {
     }
 
     /// Guarda una carpeta o un archivo del Mac. Si ya estaba, no lo repite.
+    /// El enlace que acaba de soltarse y ya estaba: se enciende un momento para que se vea dónde está.
+    @Published var flashed: String?
+
     func addLocal(_ file: URL) {
         let url = file.standardizedFileURL.absoluteString
-        guard file.isFileURL, !links.contains(where: { $0.url == url }) else { return }
-        links.append(LinkItem(title: file.lastPathComponent, url: url))
+        guard file.isFileURL else { return }
+        // Tampoco se repite si solo cambia la barra del final.
+        func bare(_ text: String) -> String { text.hasSuffix("/") ? String(text.dropLast()) : text }
+        if let existing = links.first(where: { bare($0.url) == bare(url) }) {
+            Journal.log("Enlaces: «\(existing.title)» ya estaba; se señala dónde está")
+            flash(existing.id)
+            return
+        }
+        let item = LinkItem(title: file.lastPathComponent, url: url)
+        links.append(item)
         persist()
+        flash(item.id)
+    }
+
+    private func flash(_ id: String) {
+        flashed = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            if self?.flashed == id { self?.flashed = nil }
+        }
     }
 
     func delete(_ id: String) {
@@ -582,6 +600,8 @@ private struct LinkTile: View {
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(hover ? 0.08 : 0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.green, lineWidth: store.flashed == link.id ? 2 : 0))
+        .animation(.easeInOut(duration: 0.25), value: store.flashed)
         .pressGlow(12)
         .contentShape(Rectangle())
         .onTapGesture { store.open(link) }
@@ -678,6 +698,8 @@ struct HomeLinks: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.green, lineWidth: store.flashed == link.id ? 2 : 0))
+                .animation(.easeInOut(duration: 0.25), value: store.flashed)
                 .pressGlow(10)
                 .contentShape(Rectangle())
                 .onTapGesture { store.open(link) }

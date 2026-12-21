@@ -19,6 +19,15 @@ final class SidebarTargets {
         return rows.first { $0.value.contains(local) }?.key
     }
 
+    /// La página cuya fila está a la altura del puntero, y a qué altura de ella va (0 arriba, 1 abajo). Solo mira
+    /// la altura, para que el hueco entre dos filas no cuente como fuera de la lista.
+    func locate(_ point: CGPoint) -> (id: String, fraction: CGFloat)? {
+        guard visible.contains(point) else { return nil }
+        let y = point.y - origin.y
+        guard let row = rows.first(where: { y >= $0.value.minY - 0.5 && y <= $0.value.maxY + 0.5 }) else { return nil }
+        return (row.key, (y - row.value.minY) / max(1, row.value.height))
+    }
+
     /// ¿Está el puntero justo debajo de la última página (donde «Nueva página»)? Soltar ahí es sacar algo arriba
     /// del todo, fuera de cualquier página.
     func hitsRoot(_ point: CGPoint) -> Bool {
@@ -82,20 +91,7 @@ struct Sidebar: View {
                 ForEach(model.sidebarChildren(of: nil)) { page in
                     TreeRow(page: page, depth: 0, dragId: dragId, drag: model.drag, onDrag: dragChanged, onDrop: dragEnded)
                 }
-                if let moving = dragId, model.byId[moving]?.parent != nil {
-                    // Mientras se arrastra una página que está dentro de otra: el sitio donde soltarla para sacarla.
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.up.to.line")
-                        Text("Suelta aquí para sacarla arriba del todo").lineLimit(1)
-                    }
-                    .font(.caption).foregroundStyle(toRootEnd ? Color.white : Theme.green)
-                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.green.opacity(toRootEnd ? 0.85 : 0.12)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.green.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                    .padding(.top, 3)
-                } else if toRootEnd {
-                    Capsule().fill(Theme.green).frame(height: 2.5).padding(.horizontal, 8)
-                }
+                RootEndMark(drag: model.drag, nested: dragId.map { model.byId[$0]?.parent != nil } ?? false, here: toRootEnd)
                 NavRow(title: "Nueva página", symbol: "plus", selected: false, dimmed: true) { model.createPage() }
 
                 Divider().padding(.vertical, 10).padding(.horizontal, 8)
@@ -165,20 +161,10 @@ struct Sidebar: View {
         dragPoint = point
         let known = model.byId
         let rows = frames.filter { known[$0.key] != nil }
-        if let hit = rows.first(where: { point.y >= $0.value.minY - 0.5 && point.y <= $0.value.maxY + 0.5 }),
-           let target = model.byId[hit.key] {
+        if let hit = rows.first(where: { point.y >= $0.value.minY - 0.5 && point.y <= $0.value.maxY + 0.5 }) {
             toRootEnd = false
-            guard hit.key != id, !model.isDescendant(hit.key, of: id) else { model.drag.dropTarget = nil; return }
             let t = (point.y - hit.value.minY) / max(1, hit.value.height)
-            let zone: DropZone
-            if target.isDatabase { zone = t < 0.5 ? .before : .after }
-            else {
-                // Si la fila es de otro nivel que la página que se lleva, lo más probable es que se quiera
-                // dejar a su lado (sacarla o cambiarla de nivel): los bordes de «encima» y «debajo» son más anchos.
-                let edge: CGFloat = target.parent != model.byId[id]?.parent ? 0.36 : 0.3
-                zone = t < edge ? .before : (t > 1 - edge ? .after : .inside)
-            }
-            let drop = SidebarDrop(id: hit.key, zone: zone)
+            let drop = model.sidebarDrop(moving: id, over: hit.key, at: t)
             if model.drag.dropTarget != drop { model.drag.dropTarget = drop }
         } else {
             model.drag.dropTarget = nil
@@ -223,6 +209,61 @@ struct Sidebar: View {
     }
 
     fileprivate static var spaceName: String { space }
+}
+
+extension SidebarDrop {
+    /// Debajo de la última página: soltar ahí saca lo que se lleva arriba del todo.
+    static let rootEnd = SidebarDrop(id: "", zone: .after)
+}
+
+extension AppModel {
+    /// Dónde quedaría una página soltada sobre una fila de la barra lateral, según a qué altura de la fila va el
+    /// puntero (0 arriba, 1 abajo): por el borde de arriba o el de abajo, encima o debajo de esa página y a su mismo
+    /// nivel (así se saca de donde estaba); por el centro, dentro. Lo mismo arrastrando en la barra que desde una página.
+    /// Debajo de una página desplegada va la primera de sus subpáginas, que es donde se ve la raya (como en Notion).
+    /// nil si ahí no puede ir: sobre sí misma o sobre una de sus subpáginas.
+    func sidebarDrop(moving id: String, over row: String, at t: CGFloat, inside: Bool = true) -> SidebarDrop? {
+        guard row != id, byId[id] != nil, !isDescendant(row, of: id), let target = byId[row] else { return nil }
+        let zone: DropZone
+        if target.isDatabase || !inside { zone = t < 0.5 ? .before : .after }
+        else {
+            // Si la fila es de otro nivel que la página que se lleva, lo más probable es que se quiera
+            // dejar a su lado (sacarla o cambiarla de nivel): los bordes de «encima» y «debajo» son más anchos.
+            let edge: CGFloat = target.parent != byId[id]?.parent ? 0.36 : 0.3
+            zone = t < edge ? .before : (t > 1 - edge ? .after : .inside)
+        }
+        if zone == .after, expanded.contains(row), let first = sidebarChildren(of: row).first(where: { $0.id != id }) {
+            return SidebarDrop(id: first.id, zone: .before)
+        }
+        return SidebarDrop(id: row, zone: zone)
+    }
+}
+
+/// El final de la lista de páginas mientras se arrastra: soltar ahí saca la página arriba del todo.
+private struct RootEndMark: View {
+    @ObservedObject var drag: SidebarDragState
+    /// Se arrastra en la barra una página que está dentro de otra: se enseña el sitio donde soltarla para sacarla.
+    let nested: Bool
+    /// El puntero de un arrastre en la barra está ahí.
+    let here: Bool
+
+    var body: some View {
+        // También cuando lo que llega es una subpágina arrastrada desde la página abierta.
+        let on: Bool = here || drag.dropTarget == SidebarDrop.rootEnd
+        if nested {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.to.line")
+                Text("Suelta aquí para sacarla arriba del todo").lineLimit(1)
+            }
+            .font(.caption).foregroundStyle(on ? Color.white : Theme.green)
+            .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.green.opacity(on ? 0.85 : 0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.green.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .padding(.top, 3)
+        } else if on {
+            Capsule().fill(Theme.green).frame(height: 2.5).padding(.horizontal, 8)
+        }
+    }
 }
 
 /// Fila fija de la barra lateral (Inicio, Calendario…): toda la fila se puede pulsar.

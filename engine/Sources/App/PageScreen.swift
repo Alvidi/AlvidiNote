@@ -22,6 +22,13 @@ final class PageDoc: ObservableObject {
     private var contentWork: DispatchWorkItem?
     private var pending: Bool { titleWork != nil || contentWork != nil }
 
+    /// Las páginas abiertas ahora mismo (también las bases de datos insertadas): al cerrar la app se guarda lo pendiente de todas.
+    private static let live = NSHashTable<PageDoc>.weakObjects()
+    init() { PageDoc.live.add(self) }
+
+    /// Al cerrar la app (⌘Q, o al instalar una versión nueva): lo que estaba a punto de guardarse se guarda ya.
+    static func flushAll() { for doc in live.allObjects { doc.flush() } }
+
     static func preloaded(_ store: Store?, _ id: String) -> PageDoc {
         let d = PageDoc()
         let before = CACurrentMediaTime()
@@ -52,16 +59,25 @@ final class PageDoc: ObservableObject {
 
     func reloadFromDisk() {
         guard let store else { return }
+        // Lo normal (tras un guardado propio, o un cambio en otra página): lo de esta página no ha cambiado. Se comprueba
+        // con la lista, que ya está leída, y no se vuelve a leer el archivo, sus filas ni su base de datos.
+        let all = store.list()
+        if let current = page, let mine = all.first(where: { $0.id == id }), mine == current.meta {
+            let kids = all.filter { $0.parent == id && !$0.archived }
+            let shown = current.meta.isDatabase ? rows : children
+            let parentSame = parentDb.map { db in all.first(where: { $0.id == db.meta.id }) == db.meta } ?? true
+            if kids == shown && parentSame { return }
+        }
         load(store, id, force: false)
     }
 
     private func save(_ change: @escaping (inout Page) -> Void) {
         guard let store else { return }
         do {
-            let saved = try store.update(id, change)
+            let saved = try store.update(id, keepingChangesSince: known, change)
             known = saved.meta.updated
             page = saved
-            status = "Guardado"
+            if status != "Guardado" { status = "Guardado" }
         } catch {
             status = "No se pudo guardar: \(error.localizedDescription)"
         }
@@ -78,7 +94,8 @@ final class PageDoc: ObservableObject {
             }
         }
         titleWork = work
-        status = "Guardando…"
+        // Solo se avisa si cambia: cada aviso hace repintar la página entera, y esto pasa a cada tecla.
+        if status != "Guardando…" { status = "Guardando…" }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
@@ -92,7 +109,12 @@ final class PageDoc: ObservableObject {
     /// Cuándo fue el último cambio de texto que se puede deshacer.
     var lastChange: Date { lastStep }
 
-    private static func lineCount(_ s: String) -> Int { s.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 } }
+    private static func lineCount(_ s: String) -> Int {
+        // Sobre una copia seguida en memoria: contar letra a letra un texto que viene del editor era lento en páginas largas.
+        var s = s
+        s.makeContiguousUTF8()
+        return s.utf8.withContiguousStorageIfAvailable { bytes in bytes.reduce(1) { $1 == 10 ? $0 + 1 : $0 } } ?? s.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
+    }
 
     /// Guarda cómo estaba la página antes de un cambio. Lo que se teclea seguido cuenta como un solo paso.
     private func remember(before new: String) {
@@ -143,7 +165,7 @@ final class PageDoc: ObservableObject {
             }
         }
         contentWork = work
-        status = "Guardando…"
+        if status != "Guardando…" { status = "Guardando…" }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
@@ -741,5 +763,66 @@ enum PageTiming {
             guard total >= 60 else { return }
             Journal.log("Página: tarda \(total) ms en verse (leer \(Int(read * 1000)) ms, montar \(Int((built - begun - read) * 1000)) ms, pintar \(Int((CACurrentMediaTime() - built) * 1000)) ms; \(blocks) párrafos, \(rows) filas)")
         } }
+    }
+}
+
+/// Cuánto tarda en verse cada tecla, desde que se pulsa hasta que la página ya está repintada. Se apunta en el diario
+/// un resumen (nunca lo escrito): cuántas teclas, la media, la peor y cuántas pasaron de 50 ms, que es cuando se nota.
+@MainActor
+enum TypingTiming {
+    private static var count = 0
+    private static var total: Double = 0
+    private static var worst: Double = 0
+    private static var slow = 0
+    private static var styling: Double = 0
+    private static var page: Double = 0
+    private static var layout: Double = 0
+    private static var measuring = false
+    private static var pressed: TimeInterval = 0
+
+    /// Se llama cuando cambia el texto. Solo mide lo que viene de una tecla, y de una en una.
+    /// En la copia de pruebas mide también lo que se escribe sin teclado (las pruebas automáticas), desde ese momento.
+    static func keystroke() {
+        guard !measuring else { return }
+        let now = CACurrentMediaTime()
+        if let event = NSApp.currentEvent, event.type == .keyDown, now - event.timestamp < 1 { pressed = event.timestamp }
+        else if TestMode.on { pressed = now }
+        else { return }
+        measuring = true
+        // Dos vueltas del bucle principal: en la primera se coloca la página, en la segunda ya se ha pintado.
+        DispatchQueue.main.async { DispatchQueue.main.async { MainActor.assumeIsolated { finish() } } }
+    }
+
+    /// Lo que se ha ido en dar formato al texto y en avisar a la página, dentro de esa misma tecla.
+    static func parts(styling s: Double, page p: Double) {
+        guard measuring else { return }
+        styling += s
+        page += p
+    }
+
+    /// Lo que se ha ido en colocar las líneas del texto para saber su alto.
+    static func laidOut(_ s: Double) {
+        guard measuring else { return }
+        layout += s
+    }
+
+    private static func finish() {
+        measuring = false
+        let ms = (CACurrentMediaTime() - pressed) * 1000
+        guard ms >= 0, ms < 5000 else { return }
+        count += 1
+        total += ms
+        worst = max(worst, ms)
+        if ms > 50 { slow += 1 }
+        if count >= 200 { flush() }
+    }
+
+    /// Apunta el resumen de lo medido (al cambiar de página, al cerrar o cada 200 teclas) y empieza de cero.
+    static func flush() {
+        defer { count = 0; total = 0; worst = 0; slow = 0; styling = 0; page = 0; layout = 0 }
+        guard count >= 10 else { return }
+        let n = Double(count)
+        let mean = total / n, style = styling * 1000 / n, rest = page * 1000 / n, lines = layout * 1000 / n
+        Journal.log("Escribir: \(count) teclas, media \(Int(mean)) ms (formato \(Int(style)) ms, avisar a la página \(Int(rest)) ms, colocar líneas \(Int(lines)) ms, lo demás \(Int(max(0, mean - style - rest - lines))) ms), la peor \(Int(worst)) ms, \(slow) por encima de 50 ms")
     }
 }

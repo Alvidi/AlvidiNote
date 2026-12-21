@@ -28,6 +28,8 @@ struct PageBlocks: View {
     @State private var zone: Zone = .below
     /// La página de la barra lateral sobre la que está lo que se arrastra (para llevarlo a ella).
     @State private var sideTarget: String?
+    /// Una subpágina que se lleva sobre el borde de una fila de la barra lateral: quedaría encima o debajo de esa página.
+    @State private var sideSpot: SidebarDrop?
 
     private func addAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top ? { addLine(after: id) } : nil }
     private func besideAction(_ id: UUID, _ place: Place) -> (() -> Void)? { place == .top && !locked ? { beside(id) } : nil }
@@ -357,6 +359,24 @@ struct PageBlocks: View {
         ghost.local = point
         let global = CGPoint(x: point.x + ghost.origin.x, y: point.y + ghost.origin.y)
         ghost.point = global
+        // Una subpágina o base de datos sobre el borde de arriba o de abajo de una página de la barra lateral: al
+        // soltar queda encima o debajo de ella, a su mismo nivel (así se saca arriba del todo), como en Notion.
+        if let spot = sidePlace(moving, at: global) {
+            if sideSpot != spot {
+                sideSpot = spot
+                sideTarget = nil
+                model.drag.dropTarget = spot
+                let name: String = model.byId[spot.id]?.displayTitle ?? ""
+                ghost.hint = spot.zone == .before ? "Encima de «\(name)»" : "Debajo de «\(name)»"
+            }
+            if target != nil { target = nil }
+            clearTextDrop()
+            return
+        } else if sideSpot != nil {
+            sideSpot = nil
+            model.drag.dropTarget = nil
+            ghost.hint = nil
+        }
         // Sobre una página de la barra lateral: al soltar, el bloque se va a esa página.
         if let side = SidebarTargets.shared.hit(global), canSend(moving, to: side) {
             if sideTarget != side {
@@ -367,11 +387,12 @@ struct PageBlocks: View {
             if target != nil { target = nil }
             clearTextDrop()
             return
-        } else if SidebarTargets.shared.hitsRoot(global), Self.children(in: moving).count == 1, !moving.isBox {
+        } else if SidebarTargets.shared.hitsRoot(global), Self.loosePage(moving) != nil {
             // Debajo de la última página de la barra lateral: una subpágina o base de datos sale arriba del todo.
+            // Solo una suelta: de una fila con más cosas se perdería lo demás.
             if sideTarget != "" {
                 sideTarget = ""
-                model.drag.dropTarget = nil
+                model.drag.dropTarget = SidebarDrop.rootEnd
                 ghost.hint = "Sacar arriba del todo"
             }
             if target != nil { target = nil }
@@ -552,6 +573,37 @@ struct PageBlocks: View {
         }
     }
 
+    /// La subpágina o base de datos que es este bloque, si va suelta (no en un cubo ni en una fila con más cosas).
+    private static func loosePage(_ seg: Segment) -> String? {
+        switch seg {
+        case .pageLink(_, let ref): return String(ref.split(separator: " ").first ?? "")
+        case .database(_, let id): return id
+        default: return nil
+        }
+    }
+
+    /// Dónde quedaría en la barra lateral una subpágina suelta que se lleva por encima de ella: encima o debajo de la
+    /// página bajo el puntero. nil si no va por el borde de una fila (por el centro es meterla dentro), o si
+    /// quedaría otra vez en esta misma página.
+    private func sidePlace(_ moving: Segment, at point: CGPoint) -> SidebarDrop? {
+        guard let child = Self.loosePage(moving), let spot = SidebarTargets.shared.locate(point),
+              let drop = model.sidebarDrop(moving: child, over: spot.id, at: spot.fraction, inside: canSend(moving, to: spot.id)),
+              drop.zone != .inside, model.byId[drop.id]?.parent != doc.id else { return nil }
+        return drop
+    }
+
+    /// Saca de esta página una subpágina o base de datos y la deja encima o debajo de otra página de la barra
+    /// lateral, a su nivel: arriba del todo o dentro de otra página.
+    private func placeInSidebar(_ id: UUID, _ spot: SidebarDrop) {
+        var list = segments
+        guard let moved = Self.take(id, from: &list), let child = Self.loosePage(moved) else { return }
+        Journal.log("Página: lleva «\(ghostLabel(moved).0)» " + (spot.zone == .before ? "encima de" : "debajo de") + " una página de la barra lateral")
+        withAnimation(.snappy(duration: 0.2)) { segments = Segments.normalized(Self.tidy(list)) }
+        commit()
+        doc.flush()
+        model.place(child, relativeTo: spot.id, zone: spot.zone)
+    }
+
     /// ¿Se puede llevar este bloque a esa página? No a sí misma, ni a una base de datos, ni dentro de algo suyo.
     private func canSend(_ seg: Segment, to page: String) -> Bool {
         guard page != doc.id, let host = model.byId[page], !host.isDatabase, !host.isWhiteboard, !host.isLocked else { return false }
@@ -576,6 +628,15 @@ struct PageBlocks: View {
 
     private func dragEnded(_ key: String) {
         DragAutoScroll.shared.stop()
+        if let spot = sideSpot, let id = UUID(uuidString: key) {
+            sideSpot = nil
+            model.drag.dropTarget = nil
+            BlockGhost.shared.hint = nil
+            BlockGhost.shared.point = nil
+            withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
+            placeInSidebar(id, spot)
+            return
+        }
         if let side = sideTarget, let id = UUID(uuidString: key) {
             sideTarget = nil
             model.drag.dropTarget = nil

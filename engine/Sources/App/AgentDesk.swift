@@ -99,6 +99,10 @@ final class AgentDesk {
             // Primero se retira la petición: si algo fallara a medias, no se repite al volver a abrir.
             try? fm.removeItem(at: file)
             let args = request["args"] as? [String: Any] ?? [:]
+            // Inversiones y Prensa pueden tener su propio programa abierto, con cambios que esta ventana (quizá en
+            // segundo plano) aún no ha visto: se recogen del disco antes de tocar nada, para no guardar encima una copia vieja.
+            if op.hasPrefix("invest") { markets?.syncFromDisk() }
+            if op.hasPrefix("news") { news?.syncFromDisk() }
             // Lo que necesita internet (buscar los titulares de una web, bajar una imagen) contesta cuando acaba.
             if op == "news_add" || op == "invest_search" || op == "invest_add" || (op == "attach" && ((args["path"] as? String) ?? "").hasPrefix("http")) {
                 closeWork?.cancel()
@@ -247,8 +251,9 @@ final class AgentDesk {
         case "invest_remove":
             guard let markets, let what = str("symbol") else { throw StoreError("Falta el parámetro «symbol».") }
             func fold(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
+            // Solo por su símbolo o su nombre exactos: con un parecido se podría quitar otro producto.
             func pick(_ list: [Holding]) -> Holding? {
-                list.first { fold($0.symbol) == fold(what) } ?? list.first { fold($0.name) == fold(what) } ?? list.first { fold($0.name).contains(fold(what)) }
+                list.first { fold($0.symbol) == fold(what) } ?? list.first { fold($0.name) == fold(what) }
             }
             let wanted = (str("portfolio") ?? "").trimmingCharacters(in: .whitespaces)
             if wanted.isEmpty {
@@ -259,7 +264,11 @@ final class AgentDesk {
             guard let portfolio = markets.data.portfolios.first(where: { fold($0.name) == fold(wanted) }) else {
                 throw StoreError("No hay ninguna cartera llamada «\(wanted)» (ver invest_list).")
             }
-            guard let found = pick(portfolio.holdings) else { throw StoreError("No hay nada llamado «\(what)» en la cartera «\(portfolio.name)».") }
+            guard let found = pick(portfolio.holdings) else { throw StoreError("No hay nada llamado «\(what)» en la cartera «\(portfolio.name)». Usa el símbolo o el nombre exactos que da invest_list.") }
+            // Las cantidades son del usuario: un asistente no las borra. Si el producto tiene alguna apuntada, lo quita él en la app.
+            if found.units != nil || found.invested != nil {
+                throw StoreError("«\(found.name)» tiene cantidades apuntadas en la cartera «\(portfolio.name)». Desde aquí no se quita para no borrarlas: díselo al usuario, que lo puede quitar él en Inversiones.")
+            }
             markets.removeHolding(found.id, from: portfolio.id)
             return "Quitado de la cartera «\(portfolio.name)»: \(found.name) (\(found.symbol))."
 

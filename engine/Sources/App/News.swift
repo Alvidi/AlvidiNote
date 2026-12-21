@@ -49,8 +49,7 @@ final class NewsStore: ObservableObject {
         self.root = root
         bySource = [:]
         items = []
-        guard let file, let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([NewsSource].self, from: data) else { sources = []; return }
+        guard let file, let saved = Unreadable.load([NewsSource].self, from: file, what: "los periódicos de Prensa") else { sources = []; return }
         sources = saved
     }
 

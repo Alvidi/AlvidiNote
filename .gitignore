@@ -18,3 +18,6 @@ data/*
 
 # Datos de prueba que solo están en un Mac
 engine/Tests/local/
+
+# Notas de trabajo propias: se quedan en el Mac
+TRASPASO.md

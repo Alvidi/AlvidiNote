@@ -37,7 +37,7 @@ final class AppModel: ObservableObject {
     @Published var route: Route? = .home {
         didSet {
             if let r = route, tabs.indices.contains(activeTab) { tabs[activeTab] = r }
-            if let r = route, r != oldValue { Journal.log("Abre: " + name(of: r)); PageTiming.started = CACurrentMediaTime() }
+            if let r = route, r != oldValue { TypingTiming.flush(); Journal.log("Abre: " + name(of: r)); PageTiming.started = CACurrentMediaTime() }
             guard !walkingHistory, let r = route, r != oldValue else { return }
             history = Array(history.prefix(historyIndex + 1)) + [r]
             if history.count > 100 { history.removeFirst(history.count - 100) }
@@ -172,8 +172,9 @@ final class AppModel: ObservableObject {
     func refresh() {
         store?.forgetRecent()
         let fresh = store?.list() ?? []
-        defer { diskChanged.send() }
+        // Si nada ha cambiado en el disco, no se avisa: cada aviso hace que las páginas abiertas vuelvan a mirarse.
         guard fresh != pages else { return }
+        defer { diskChanged.send() }
         // Mientras escribes, cada guardado solo cambia la fecha de «modificado» de esa página. Eso no altera
         // nada de lo que se ve con una página abierta, así que no se repinta la app entera por ello.
         let onlyStamps = fresh.count == pages.count && zip(fresh, pages).allSatisfy { a, b in
@@ -591,7 +592,45 @@ final class AppModel: ObservableObject {
         case let (nil, a?): order = a.order - 1
         default: order = 1
         }
-        perform { try store.update(id) { $0.meta.parent = parent; $0.meta.order = order } }
+        let old = byId[id]?.parent.flatMap { byId[$0] != nil ? $0 : nil }
+        guard old != parent else {
+            perform { try store.update(id) { $0.meta.parent = parent; $0.meta.order = order } }
+            return
+        }
+        // Cambia de página: como con «Mover a…», su línea sale del texto de la página de antes (para que allí no
+        // siga enlazada) y entra en el de la nueva, junto a la página que tiene al lado.
+        let mark = byId[id]?.isDatabase == true ? "<!-- base:\(id) -->" : "<!-- pagina:\(id) -->"
+        PageDoc.flushAll()
+        perform {
+            if let old, let host = byId[old], !host.isDatabase {
+                try store.update(old) { $0.content = Self.removing(id, from: $0.content) }
+            }
+            try store.update(id) { $0.meta.parent = parent; $0.meta.order = order }
+            if let parent, let host = byId[parent], !host.isDatabase, !host.isWhiteboard {
+                try store.update(parent) { $0.content = Self.inserting(mark, of: id, beside: targetId, before: zone == .before, in: $0.content) }
+            }
+        }
+        diskChanged.send()
+    }
+
+    /// Pone en el texto de una página la línea que coloca ahí una subpágina o base de datos: junto a la de la página
+    /// que va a su lado (encima o debajo de ella); si esa no está en el texto, al final.
+    static func inserting(_ mark: String, of id: String, beside neighbour: String, before: Bool, in content: String) -> String {
+        let text = removing(id, from: content)
+        var lines = text.components(separatedBy: "\n")
+        let isNeighbour: (String) -> Bool = { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return t.hasPrefix("<!-- pagina:\(neighbour) ") || t.hasPrefix("<!-- base:\(neighbour) ")
+        }
+        guard let i = lines.firstIndex(where: isNeighbour) else {
+            let kept = text.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+            return kept.isEmpty ? mark : kept + "\n\n" + mark
+        }
+        // Dos subpáginas seguidas van juntas, sin línea en blanco; una base de datos va en su propio bloque.
+        let together = mark.hasPrefix("<!-- pagina:") && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("<!-- pagina:")
+        let piece = together ? [mark] : (before ? [mark, ""] : ["", mark])
+        lines.insert(contentsOf: piece, at: before ? i : i + 1)
+        return lines.joined(separator: "\n")
     }
 
     func setExpanded(_ id: String, _ value: Bool) {

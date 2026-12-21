@@ -2,7 +2,31 @@ import SwiftUI
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var quitSignal: DispatchSourceSignal?
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // «Instalar lo probado» cierra la app con una señal: se trata igual que ⌘Q, para que lo pendiente se guarde.
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { NSApp.terminate(nil) }
+        source.resume()
+        quitSignal = source
+    }
+
+    /// Al cerrar: lo que se estaba escribiendo (en el texto, en una celda, en una nota rápida) se guarda ya,
+    /// sin esperar al medio segundo de siempre.
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            // Una celda o un campo a medio escribir se da por terminado: así se guarda lo escrito.
+            for window in NSApp.windows { _ = window.makeFirstResponder(nil) }
+            PageDoc.flushAll()
+            StickyStore.current?.flushPending()
+            TypingTiming.flush()
+        }
+        PrefsMirror.flushPending()
+    }
 }
 
 struct AlvidiNoteApp: App {
@@ -49,6 +73,14 @@ struct AlvidiNoteApp: App {
                 .onReceive(model.diskChanged) { linkCalendar() }
                 // Al volver a este programa: lo que se haya cambiado en Prensa desde el otro, se recoge.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in news.syncFromDisk(); markets.syncFromDisk() }
+                // Un archivo de datos que no se ha podido leer: se avisa (su copia ya está apartada).
+                .onReceive(NotificationCenter.default.publisher(for: Unreadable.notice)) { note in
+                    // Si salen dos avisos a la vez (por ejemplo, dos archivos ilegibles), se enseñan juntos.
+                    if let text = note.object as? String {
+                        if let shown = model.errorMessage, !shown.contains(text) { model.errorMessage = shown + "\n\n" + text }
+                        else { model.errorMessage = text }
+                    }
+                }
                 .onChange(of: model.store?.root, initial: true) { _, root in
                     calendar.load(root: root); links.load(root: root); markets.load(root: root); stickies.load(root: root); news.load(root: root)
                     linkCalendar()
