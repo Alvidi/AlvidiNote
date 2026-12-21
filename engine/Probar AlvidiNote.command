@@ -11,11 +11,11 @@ pkill -f "module-name AlvidiNote" 2>/dev/null && sleep 1
 echo "Compilando para probar…" > "$OUT"
 cerrar() { nohup sh -c 'sleep 1; osascript -e "tell application \"Terminal\" to close (every window whose name contains \"Probar AlvidiNote\")"' >/dev/null 2>&1 & }
 if ./build.sh > build/ultimo-intento.txt 2>&1 && [ -x build/AlvidiNote.app/Contents/MacOS/AlvidiNote ]; then
-  # Pruebas automáticas del editor de texto, sin abrir ventanas.
+  # Pruebas automáticas (editor, datos y conector), sin abrir ventanas ni tocar tus datos.
   if build/AlvidiNote.app/Contents/MacOS/AlvidiNote pruebas > build/pruebas-editor.txt 2>&1; then
-    echo "Pruebas del editor: bien" >> "$OUT"
+    echo "Pruebas: bien ($(grep -c '✓' build/pruebas-editor.txt))" >> "$OUT"
   else
-    echo "Pruebas del editor: FALLAN (ver build/pruebas-editor.txt)" >> "$OUT"
+    echo "Pruebas: FALLAN (ver build/pruebas-editor.txt); «Instalar lo probado» no instalará esto" >> "$OUT"
   fi
   COPIA="build/AlvidiNote Pruebas.app"
   pkill -f "AlvidiNote Pruebas.app/Contents/MacOS/AlvidiNote" 2>/dev/null
