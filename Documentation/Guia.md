@@ -83,11 +83,13 @@ Un cubo es una caja con título donde agrupas bloques: páginas, enlaces, tabler
 
 Como en Notion, se pueden coger varias líneas y bloques juntos (texto, tablas, subpáginas, código…) para moverlos, copiarlos o quitarlos de una vez.
 
+- **Con un recuadro**: pincha en un hueco de la página (el margen de la derecha, entre dos bloques o debajo de todo) o en el «+» de una línea, y arrastra: sale un recuadro verde y queda elegido todo lo que toca. Con **⇧** o **⌘** se suma a lo que ya había. Si llegas al borde de arriba o de abajo, la página se desplaza sola. Y si seleccionas texto arrastrando y te sales de él (por ejemplo, hasta pasar una tabla), se pasa a elegir bloques enteros.
 - **Elegir**: con **⇧** pulsado, haz clic en la flechita verde de otra línea o de otro bloque: queda elegido todo lo que hay en medio. Con **⌘**, se añade o se quita uno suelto. Escribiendo, **Esc** elige la línea donde está el cursor (o las que tengas seleccionadas).
 - Lo elegido se ve con un fondo verde suave. **⇧↑ / ⇧↓** eligen una más o una menos; **↑ / ↓** pasan a la de arriba o la de abajo.
-- **Qué hacer con ello**: arrastra la flechita de cualquiera de ellos y se mueve todo junto. Pulsa la flechita para su menú: subir, bajar, duplicar, copiar, cortar, convertir las líneas en título o lista, color y eliminar. También con teclas: **Borrar** las quita, **⌘C / ⌘X** copian o cortan, **⌘D** duplica y **⇧⌘↑ / ⇧⌘↓** suben o bajan.
+- **Qué hacer con ello**: arrastra cualquiera de ellos (desde su flechita o desde el propio texto) y se mueve todo junto; una raya verde marca dónde caerá. Pulsa la flechita, o haz clic derecho encima, para su menú: subir, bajar, duplicar, copiar, cortar, convertir las líneas en título o lista, color y eliminar. También con teclas: **Borrar** las quita, **⌘C / ⌘X** copian o cortan, **⌘D** duplica y **⇧⌘↑ / ⇧⌘↓** suben o bajan.
 - **Pegar**: lo copiado se pega en cualquier página (⌘V) y las tablas, subpáginas y bases de datos aparecen ya montadas. Una tabla en Markdown copiada de otro sitio también.
-- **Esc** o un clic en otro sitio dejan de elegir; **Intro** vuelve a escribir en la primera línea elegida.
+- Con texto seleccionado, el clic derecho también tiene **«Eliminar»**.
+- **Esc** o un clic dejan de elegir; **Intro** vuelve a escribir en la primera línea elegida.
 - Quitar una subpágina o una base de datos de la página no la borra: sigue existiendo y sale abajo, entre las no enlazadas. Al duplicar, las subpáginas y bases de datos no se copian (se duplican una a una con su menú).
 
 ### Deshacer

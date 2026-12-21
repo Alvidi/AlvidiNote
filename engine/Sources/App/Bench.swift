@@ -148,6 +148,36 @@ enum Bench {
                     latest.act?(.clear)
                 }
             }
+            // El recuadro (21 de diciembre): dónde se ve cada pieza en la página de verdad y lo que elige un recuadro.
+            BlockPick.latest?.act?(.clear)
+            let boxed = "Uno\nDos\n\n" + table + "\n\nTres\nCuatro"
+            if let other = try? store.create(title: "Elegir con un recuadro", content: boxed) {
+                model.refresh()
+                model.route = .page(other.meta.id)
+                await wait(1.5)
+                func boxContent() -> String { ((try? store.get(other.meta.id).content) ?? "").trimmingCharacters(in: .newlines) }
+                if let latest = BlockPick.latest, let spots = latest.spots?() {
+                    check("recuadro: se ve dónde está cada pieza (4 líneas y la tabla)", spots.count == 5, "\(spots.count)")
+                    let ordered = zip(spots, spots.dropFirst()).allSatisfy { $0.rect.maxY <= $1.rect.minY + 0.5 } && spots.allSatisfy { $0.rect.height > 4 }
+                    check("recuadro: las piezas van de arriba abajo sin pisarse", ordered,
+                          spots.map { "\(Int($0.rect.minY))–\(Int($0.rect.maxY))" }.joined(separator: " "))
+                    if let i = spots.firstIndex(where: { $0.key.line == nil }), i > 0, i + 1 < spots.count {
+                        let tableSpot = spots[i]
+                        let only = PagePieces.touched(spots, top: tableSpot.rect.midY - 5, bottom: tableSpot.rect.midY + 5)
+                        check("recuadro: uno pequeño sobre la tabla elige solo la tabla", only == [tableSpot.key])
+                        let around = PagePieces.touched(spots, top: spots[i - 1].rect.midY, bottom: spots[i + 1].rect.midY)
+                        check("recuadro: de la línea de encima a la de debajo elige las tres cosas", around.count == 3, "\(around.count)")
+                        latest.set(Set(around), anchor: nil)
+                        Journal.log("Elegir varios: 3 segundos para ver lo elegido con el recuadro")
+                        await wait(3)
+                        latest.act?(.delete)
+                        await wait(1.2)
+                        check("recuadro y Borrar: quita lo elegido, tabla incluida", boxContent() == "Uno\nCuatro", boxContent())
+                    }
+                } else {
+                    check("recuadro: la página abierta dice dónde está cada pieza", false)
+                }
+            }
             Journal.log("Elegir varios: termina")
         }
     }

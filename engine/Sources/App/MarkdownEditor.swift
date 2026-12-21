@@ -30,6 +30,9 @@ struct MarkdownEditor: NSViewRepresentable {
     var onPick: ((PickRequest) -> Void)? = nil
     /// Pegar Markdown que lleva bloques (una tabla, una subpágina…): (lo pegado, dónde). Quien lo monta los coloca.
     var onPasteBlocks: ((String, NSRange) -> Void)? = nil
+    /// Si hay más página por encima y por debajo de este texto: seleccionando hacia allí se pasa a elegir bloques.
+    var sweepUp = false
+    var sweepDown = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -45,6 +48,8 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.segmentKey = segmentKey
         tv.onPick = onPick
         tv.onPasteBlocks = onPasteBlocks
+        tv.sweepUp = sweepUp
+        tv.sweepDown = sweepDown
         tv.setMarkdown(text)
         tv.isEditable = editable
         tv.compactWhenEmpty = compactWhenEmpty
@@ -63,6 +68,8 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.segmentKey = segmentKey
         tv.onPick = onPick
         tv.onPasteBlocks = onPasteBlocks
+        tv.sweepUp = sweepUp
+        tv.sweepDown = sweepDown
         if tv.isEditable != editable { tv.isEditable = editable }
         if tv.compactWhenEmpty != compactWhenEmpty { tv.compactWhenEmpty = compactWhenEmpty; tv.invalidateIntrinsicContentSize() }
         if context.coordinator.lastToken != reloadToken {
@@ -155,6 +162,29 @@ final class MarkdownTextView: NSTextView {
             guard view.window === event.window, view.segmentKey != nil, !view.isHiddenOrHasHiddenAncestor else { return false }
             let p = view.convert(event.locationInWindow, from: nil)
             return view.bounds.contains(p) && view.visibleRect.contains(p) && p.x < gutter - 2
+        }
+    }
+
+    /// Los textos de una página (por sus nombres) que se ven en esa ventana.
+    static func pageViews(_ keys: Set<UUID>, in window: NSWindow) -> [MarkdownTextView] {
+        live.allObjects.filter { view in
+            guard view.window === window, !view.isHiddenOrHasHiddenAncestor, let key = view.segmentKey else { return false }
+            return keys.contains(key)
+        }
+    }
+
+    /// Dónde está cada línea, de lado a lado de la vista (para elegirlas con un recuadro). Cada una llega hasta donde
+    /// empieza la siguiente: así una imagen cuenta como parte de su línea.
+    func lineBands() -> [(line: Int, rect: NSRect)] {
+        let count = lines.count
+        var tops: [CGFloat] = []
+        tops.reserveCapacity(count)
+        for i in 0..<count { tops.append(rectForLine(i)?.minY ?? tops.last ?? textContainerInset.height) }
+        let bottom = bounds.height - textContainerInset.height
+        return (0..<count).map { i in
+            let top = tops[i]
+            let next = i + 1 < count ? tops[i + 1] : max(bottom, top + 1)
+            return (i, NSRect(x: 0, y: top, width: bounds.width, height: max(1, next - top)))
         }
     }
 
@@ -587,7 +617,8 @@ final class MarkdownTextView: NSTextView {
             }
         }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        guard !stillSelecting else { return }
+        // Seleccionando con el ratón: ¿ha salido ya de este texto hacia otro bloque?
+        guard !stillSelecting else { checkSweep(NSApp.currentEvent); return }
         lastCaret = selectedRange().location
         lastSelection = selectedRange()
         updateFormatBar()
@@ -847,7 +878,12 @@ final class MarkdownTextView: NSTextView {
             setSelectedRange(NSRange(location: min(lineStart(line), (string as NSString).length), length: 0))
         }
         if p.x < Self.plusEdge {
-            _ = window?.nextEvent(matching: [.leftMouseUp])
+            // Pulsar aquí (el margen) y arrastrar dibuja un recuadro para elegir bloques, como en Notion. Sin arrastrar, el «+».
+            if let onPick, PageSpace.dragStarts(event, keepClick: false) {
+                Journal.log("Texto: arrastra desde el margen de la línea \(line + 1): recuadro para elegir")
+                onPick(.box(event))
+                return
+            }
             addLineBelow(line)
         } else {
             handleMouseDown(event, line: line)
@@ -1513,26 +1549,8 @@ final class MarkdownTextView: NSTextView {
     /// cuanto más cerca. Devuelve si se ha movido algo. (El deslizamiento automático de AppKit solo actúa al
     /// salir de la ventana, y con la ventana pegada al borde de la pantalla eso no se puede.)
     private func edgeScroll(mouseInWindow: NSPoint) -> Bool {
-        guard let scroll = enclosingScrollView, let doc = scroll.documentView else { return false }
-        let clip = scroll.contentView
-        let p = clip.convert(mouseInWindow, from: nil)
-        let bounds = clip.bounds
-        let zone: CGFloat = 56
-        // Distancia al borde de arriba y al de abajo tal como se ven en pantalla.
-        let toTop = clip.isFlipped ? p.y - bounds.minY : bounds.maxY - p.y
-        let toBottom = clip.isFlipped ? bounds.maxY - p.y : p.y - bounds.minY
-        var step: CGFloat = 0
-        if toBottom < zone { step = min(26, (zone - toBottom) * 0.35 + 2) }
-        else if toTop < zone { step = -min(26, (zone - toTop) * 0.35 + 2) }
-        guard step != 0 else { return false }
-        var origin = bounds.origin
-        origin.y += clip.isFlipped ? step : -step
-        let limit = max(0, doc.frame.height - bounds.height)
-        origin.y = min(max(0, origin.y), limit)
-        guard abs(origin.y - bounds.origin.y) > 0.5 else { return false }
-        clip.scroll(to: origin)
-        scroll.reflectScrolledClipView(clip)
-        return true
+        guard let scroll = enclosingScrollView else { return false }
+        return PageSpace(scroll: scroll).edgeScroll(mouseInWindow: mouseInWindow)
     }
 
     private func replaceAll(_ newLines: [String], caretLine: Int) {
@@ -1713,8 +1731,49 @@ final class MarkdownTextView: NSTextView {
                 return
             }
         }
+        // Seleccionando texto con el ratón: si sale de este texto hacia otro bloque, se pasa a elegir bloques enteros.
+        let plain = event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
+        pressLine = onPick != nil && isEditable && event.clickCount == 1 && plain ? lineIndex(atPoint: p) : nil
         super.mouseDown(with: event)
+        let from = sweepAway ? pressLine : nil
+        pressLine = nil
+        sweepAway = false
+        if let from {
+            setSelectedRange(NSRange(location: selectedRange().location, length: 0))
+            Journal.log("Texto: seleccionando desde la línea \(from + 1) sale del texto: pasa a elegir bloques")
+            onPick?(.sweep(from))
+            return
+        }
         stepOffDivider(clickY: p.y)
+    }
+
+    /// La línea donde se pulsó, mientras se selecciona texto con el ratón.
+    private var pressLine: Int?
+    /// La selección de texto se ha dado por terminada para seguir eligiendo bloques.
+    private var sweepAway = false
+    /// Hacia dónde hay más página: hacia arriba no la hay en el primer texto; hacia abajo, en el último.
+    var sweepUp = false
+    var sweepDown = false
+
+    override func autoscroll(with event: NSEvent) -> Bool {
+        checkSweep(event)
+        if sweepAway { return false }
+        return super.autoscroll(with: event)
+    }
+
+    /// Seleccionando texto, ¿ha salido el ratón de este texto, por arriba o por abajo, hacia otra parte de la página?
+    /// Entonces la selección de texto se termina aquí (como si se soltara) y, al volver de ella, se eligen bloques.
+    private func checkSweep(_ event: NSEvent?) {
+        guard pressLine != nil, !sweepAway, let window else { return }
+        let inWindow = event.flatMap { $0.window === window && $0.type == .leftMouseDragged ? $0.locationInWindow : nil }
+            ?? window.mouseLocationOutsideOfEventStream
+        let p = convert(inWindow, from: nil)
+        guard (sweepUp && p.y < -12) || (sweepDown && p.y > bounds.height + 12) else { return }
+        sweepAway = true
+        if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: inWindow, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0) {
+            NSApp.postEvent(up, atStart: true)
+        }
     }
 
     /// Un clic nunca deja el cursor en un separador: por debajo de la raya va a la línea de debajo (si no la hay,
@@ -1770,7 +1829,20 @@ final class MarkdownTextView: NSTextView {
             }
             return menu
         }
-        return super.menu(for: event)
+        let menu = super.menu(for: event)
+        // Con texto seleccionado, «Eliminar» lo quita (como Borrar), arriba del todo.
+        if let menu, isEditable, selectedRange().length > 0 {
+            let item = NSMenuItem(title: "Eliminar", action: #selector(deleteSelectedFromMenu), keyEquivalent: "")
+            item.target = self
+            menu.insertItem(item, at: 0)
+            menu.insertItem(.separator(), at: 1)
+        }
+        return menu
+    }
+
+    @objc private func deleteSelectedFromMenu() {
+        Journal.log("Texto: elimina lo seleccionado desde el botón derecho")
+        delete(nil)
     }
 
     @objc private func openMenuImage() { if let url = menuImage?.url { NSWorkspace.shared.open(url) } }

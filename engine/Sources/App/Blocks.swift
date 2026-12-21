@@ -275,7 +275,9 @@ struct PageBlocks: View {
                         segmentKey: id,
                         onType: { new, reshaped in typed(id, new, reshaped: reshaped) },
                         onPick: locked ? nil : { pickRequest($0, in: id) },
-                        onPasteBlocks: locked ? nil : { md, range in pasteBlocks(md, into: id, range: range) }
+                        onPasteBlocks: locked ? nil : { md, range in pasteBlocks(md, into: id, range: range) },
+                        sweepUp: segments.first?.id != id,
+                        sweepDown: segments.last?.id != id
                     )
                     .frame(maxWidth: column + MarkdownTextView.gutter * 2, alignment: .leading)
                     .id(id)
@@ -357,9 +359,15 @@ struct PageBlocks: View {
             reload()
             pick.act = { pickAct($0) }
             pick.onHandle = { onHandle($0) }
+            pick.onPress = { pressed($0) }
+            pick.spots = { currentSpots() }
+            pick.listen()
             BlockPick.latest = pick
         }
-        .onDisappear { pick.clear() }
+        .onDisappear {
+            pick.clear()
+            pick.deafen()
+        }
         .onChange(of: doc.reloadToken) {
             pick.clear()
             reload()
@@ -1240,6 +1248,13 @@ extension PageBlocks {
             movePicked(toText: key, boundary: boundary)
         case .release:
             pick.clear()
+        case .box(let event):
+            guard let window = event.window, let space = pageSpace(in: window) else { return }
+            drawBox(from: event, in: window, space, adding: false)
+        case .sweep(let line):
+            guard let view = NSApp.windows.lazy.compactMap({ MarkdownTextView.pageViews([textId], in: $0).first }).first,
+                  let window = view.window, let space = pageSpace(in: window) else { return }
+            sweep(from: PagePieces.Key(seg: textId, line: line), in: window, space)
         }
     }
 
@@ -1359,6 +1374,11 @@ extension PageBlocks {
 
     private func movePicked(before target: PagePieces.Key?) {
         guard let done = PagePieces.move(pick.keys, before: target, in: segments) else { return }
+        // Soltado donde ya estaba: nada que guardar.
+        if done.segs == segments {
+            pick.set(done.keys, anchor: nil)
+            return
+        }
         Journal.log("Página: mueve \(pick.count) cosas elegidas a la vez")
         withAnimation(.snappy(duration: 0.22)) { segments = done.segs }
         commit()
@@ -1452,6 +1472,187 @@ final class FrameBox<Key: Hashable> {
 @MainActor
 final class SegmentList: ObservableObject {
     var list: [Segment] = []
+}
+
+// MARK: - Elegir con un recuadro (como en Notion)
+
+extension PageBlocks {
+    /// Los textos de esta página que se ven en esa ventana.
+    private func pageViews(in window: NSWindow) -> [MarkdownTextView] {
+        var ids: Set<UUID> = []
+        for case .text(let id, _) in segments { ids.insert(id) }
+        return MarkdownTextView.pageViews(ids, in: window)
+    }
+
+    /// Lo que se desliza de esta página, en esa ventana (nada si la página no está en ella).
+    private func pageSpace(in window: NSWindow) -> PageSpace? {
+        pageViews(in: window).lazy.compactMap(\.enclosingScrollView).first.map { PageSpace(scroll: $0) }
+    }
+
+    /// Dónde empiezan los bloques de la página, en lo que se desliza: en la esquina de su primer texto (la página
+    /// siempre empieza por un texto, arriba a la izquierda).
+    private func blocksOrigin(_ space: PageSpace, _ views: [MarkdownTextView]) -> CGPoint? {
+        guard let first = segments.first, let view = views.first(where: { $0.segmentKey == first.id }) else { return nil }
+        return space.rect(window: view.convert(view.bounds, to: nil)).origin
+    }
+
+    /// Dónde está un bloque de la página (una fila: todo lo que lleva), en el espacio de los bloques.
+    private func blockRect(_ seg: Segment) -> CGRect? {
+        if case .row(_, let items) = seg {
+            let rects = items.compactMap { frames[$0.id] }
+            guard let first = rects.first else { return nil }
+            return rects.dropFirst().reduce(first) { $0.union($1) }
+        }
+        return frames[seg.id]
+    }
+
+    /// Cada pieza de la página (cada línea y cada bloque) y dónde se ve, en orden. Lo que aún no está montado no sale.
+    private func pieceSpots(_ space: PageSpace, _ views: [MarkdownTextView]) -> [PieceSpot] {
+        var byKey: [UUID: MarkdownTextView] = [:]
+        for view in views { if let key = view.segmentKey { byKey[key] = view } }
+        let origin = blocksOrigin(space, views)
+        var out: [PieceSpot] = []
+        for seg in segments {
+            if case .text(let id, _) = seg {
+                guard let view = byKey[id] else { continue }
+                for band in view.lineBands() {
+                    out.append(PieceSpot(key: PagePieces.Key(seg: id, line: band.line), rect: space.rect(window: view.convert(band.rect, to: nil))))
+                }
+            } else if let origin, let r = blockRect(seg) {
+                out.append(PieceSpot(key: PagePieces.Key(seg: seg.id, line: nil), rect: r.offsetBy(dx: origin.x, dy: origin.y)))
+            }
+        }
+        return out
+    }
+
+    /// Para la prueba automática: las piezas de la página abierta tal como se ven ahora.
+    func currentSpots() -> [PieceSpot] {
+        guard let window = NSApp.windows.first(where: { !pageViews(in: $0).isEmpty }), let space = pageSpace(in: window) else { return [] }
+        return pieceSpots(space, pageViews(in: window))
+    }
+
+    /// Un clic en la ventana, antes que nadie. Devuelve si lo ha atendido (si no, sigue su camino).
+    func pressed(_ event: NSEvent) -> Bool {
+        // Bloqueada no se elige nada (se mira en la página: esto se preparó al abrirla y puede haber cambiado).
+        guard doc.page?.meta.isLocked != true, let window = event.window, window.attachedSheet == nil else { return false }
+        let views = pageViews(in: window)
+        guard let scroll = views.first?.enclosingScrollView else { return false }
+        let space = PageSpace(scroll: scroll)
+        guard space.contains(window: event.locationInWindow) else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        // Botón derecho sobre lo elegido: el menú de todo ello (Eliminar, Duplicar, Mover…).
+        if event.type == .rightMouseDown {
+            guard !pick.isEmpty, onPicked(event, space, views) else { return false }
+            Journal.log("Página: botón derecho sobre lo elegido (\(pick.count) cosas)")
+            pickMenu()
+            return true
+        }
+        guard event.type == .leftMouseDown else { return false }
+        // Sobre lo elegido (fuera de las flechas, que van por su cuenta): arrastrar lo lleva a otro sitio; un clic lo suelta.
+        if !pick.isEmpty, flags.isEmpty, !onHandle(event), onPicked(event, space, views) {
+            guard PageSpace.dragStarts(event) else {
+                Journal.log("Página: clic sobre lo elegido: se deja de elegir")
+                return false
+            }
+            carryPicked(in: window, space, views)
+            return true
+        }
+        // En un hueco de la página: arrastrar dibuja un recuadro que elige lo que toca.
+        guard boxCanStart(event, space, views), PageSpace.dragStarts(event) else { return false }
+        drawBox(from: event, in: window, space, adding: flags == .shift || flags == .command)
+        return true
+    }
+
+    /// ¿Empieza aquí un recuadro? En los huecos de la página: el margen derecho, entre un bloque y otro, debajo de todo
+    /// y al lado del título; también en el «+» de un bloque (si se arrastra; pulsado sin más, hace lo de siempre). En el
+    /// texto no: ahí se selecciona texto. Y en el margen izquierdo de las líneas lo atiende el propio texto (`.box`).
+    private func boxCanStart(_ event: NSEvent, _ space: PageSpace, _ views: [MarkdownTextView]) -> Bool {
+        let w = event.locationInWindow
+        if MarkdownTextView.gutterHit(event) { return false }
+        for view in views {
+            let p = view.convert(w, from: nil)
+            if view.bounds.contains(p) { return p.x >= view.bounds.width - MarkdownTextView.gutter }
+        }
+        guard let origin = blocksOrigin(space, views) else { return false }
+        let p = space.point(window: w)
+        for seg in segments where !seg.isText {
+            guard let r = blockRect(seg)?.offsetBy(dx: origin.x, dy: origin.y), r.contains(p) else { continue }
+            return p.x < r.minX + 16
+        }
+        // Entre los bloques, o debajo de todos: es un hueco.
+        if p.y >= origin.y { return true }
+        // Por encima (el título, el icono): solo el margen de la derecha.
+        let textRight = origin.x + (views.first?.bounds.width ?? 0) - MarkdownTextView.gutter
+        return p.x > textRight
+    }
+
+    /// ¿Cae el clic sobre algo elegido? (Cuenta la altura: también el margen de al lado.)
+    private func onPicked(_ event: NSEvent, _ space: PageSpace, _ views: [MarkdownTextView]) -> Bool {
+        let p = space.point(window: event.locationInWindow)
+        return pieceSpots(space, views).contains { pick.keys.contains($0.key) && $0.rect.minY <= p.y && p.y <= $0.rect.maxY }
+    }
+
+    /// Arrastrando desde un hueco: un recuadro verde sigue al ratón y lo que toca queda elegido. Con ⇧ o ⌘, se añade
+    /// a lo que ya había elegido.
+    func drawBox(from event: NSEvent, in window: NSWindow, _ space: PageSpace, adding: Bool) {
+        let views = pageViews(in: window)
+        let all = pieceSpots(space, views)
+        guard !all.isEmpty else { return }
+        let start = space.point(window: event.locationInWindow)
+        let before = adding ? pick.keys : []
+        if !adding { pick.clear() }
+        dropCaret()
+        let mark = SweepMark()
+        space.scroll.addSubview(mark)
+        defer { mark.removeFromSuperview() }
+        space.follow(window) { p in
+            let r = CGRect(x: min(start.x, p.x), y: min(start.y, p.y), width: abs(p.x - start.x), height: abs(p.y - start.y))
+            mark.frame = space.shown(r)
+            let touched = PagePieces.touched(all, top: r.minY, bottom: r.maxY)
+            let now = before.union(touched)
+            if now != pick.keys { pick.set(now, anchor: touched.first ?? pick.anchor) }
+        }
+        Journal.log("Página: elige \(pick.count) cosas con un recuadro")
+    }
+
+    /// Seleccionando texto, el ratón ha salido de él: desde la línea donde se pulsó hasta lo que haya a su altura,
+    /// todo elegido como bloques.
+    func sweep(from start: PagePieces.Key, in window: NSWindow, _ space: PageSpace) {
+        let all = pieceSpots(space, pageViews(in: window))
+        guard all.contains(where: { $0.key == start }) else { return }
+        dropCaret()
+        space.follow(window) { p in
+            let keys = Set(PagePieces.sweep(all, from: start, to: p.y))
+            if keys != pick.keys { pick.set(keys, anchor: start) }
+        }
+        Journal.log("Página: elige \(pick.count) cosas arrastrando desde un texto")
+    }
+
+    /// Lo elegido se coge de cualquier parte (no solo de su flecha) y se lleva: una raya verde dice dónde caerá.
+    private func carryPicked(in window: NSWindow, _ space: PageSpace, _ views: [MarkdownTextView]) {
+        let all = pieceSpots(space, views)
+        guard !all.isEmpty, let first = views.first else { return }
+        let column = space.rect(window: first.convert(first.bounds, to: nil))
+        let left = column.minX + MarkdownTextView.gutter - 6
+        let width = max(40, column.width - MarkdownTextView.gutter * 2 + 12)
+        let mark = SweepMark()
+        mark.line = true
+        space.scroll.addSubview(mark)
+        defer { mark.removeFromSuperview() }
+        var target: PagePieces.Key?
+        var placed = false
+        Journal.log("Página: empieza a llevar \(pick.count) cosas elegidas")
+        NSCursor.closedHand.set()
+        space.follow(window) { p in
+            let spot = PagePieces.drop(all, picked: pick.keys, at: p.y)
+            target = spot.before
+            placed = true
+            mark.frame = space.shown(CGRect(x: left, y: spot.line - 2, width: width, height: 4))
+        }
+        NSCursor.arrow.set()
+        guard placed else { return }
+        movePicked(before: target)
+    }
 }
 
 /// Un menú que se abre donde está el ratón, para los sitios donde un botón de menú estorbaría (las asas).

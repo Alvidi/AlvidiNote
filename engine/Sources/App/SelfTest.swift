@@ -294,6 +294,41 @@ enum SelfTest {
             check("Varios bloques: borrarlo todo deja la página vacía y lista para escribir", Segments.serialize(empty) == "" && empty.first?.isText == true)
         }
 
+        // Elegir con un recuadro (21 de diciembre): qué toca el recuadro, arrastrar desde un texto y dónde cae lo llevado.
+        do {
+            typealias K = PagePieces.Key
+            let table = "| a | b |\n| --- | --- |\n| 1 | 2 |"
+            let segs = Segments.parse("Uno\nDos\n\n" + table + "\n\nTres")
+            check("Recuadro: la página de prueba son texto, tabla y texto", segs.count == 3 && !segs[1].isText, "\(segs.count) trozos")
+            if segs.count == 3 {
+                let uno = K(seg: segs[0].id, line: 0), dos = K(seg: segs[0].id, line: 1), tab = K(seg: segs[1].id, line: nil), tres = K(seg: segs[2].id, line: 0)
+                // Como se ven: dos líneas, un hueco, la tabla, otro hueco y la última línea.
+                let spots = [
+                    PieceSpot(key: uno, rect: CGRect(x: 0, y: 0, width: 600, height: 24)),
+                    PieceSpot(key: dos, rect: CGRect(x: 0, y: 24, width: 600, height: 24)),
+                    PieceSpot(key: tab, rect: CGRect(x: 6, y: 60, width: 500, height: 120)),
+                    PieceSpot(key: tres, rect: CGRect(x: 0, y: 192, width: 600, height: 24)),
+                ]
+                check("Recuadro: elige lo que toca de arriba abajo, tabla incluida", PagePieces.touched(spots, top: 30, bottom: 100) == [dos, tab])
+                check("Recuadro: dibujado de abajo arriba elige lo mismo", PagePieces.touched(spots, top: 100, bottom: 30) == [dos, tab])
+                check("Recuadro: una raya sin altura elige la línea que cruza", PagePieces.touched(spots, top: 10, bottom: 10) == [uno])
+                check("Recuadro: en el hueco entre un texto y la tabla no elige nada", PagePieces.touched(spots, top: 50, bottom: 57).isEmpty)
+                check("Recuadro: de arriba abajo del todo lo elige todo", PagePieces.touched(spots, top: -20, bottom: 400) == [uno, dos, tab, tres])
+                check("Arrastrar desde un texto: de la línea donde se pulsó hasta la tabla", PagePieces.sweep(spots, from: dos, to: 100) == [dos, tab])
+                check("Arrastrar desde un texto: hacia arriba, hasta arriba del todo", PagePieces.sweep(spots, from: tres, to: -30) == [uno, dos, tab, tres])
+                let lower = PagePieces.drop(spots, picked: [uno], at: 150)
+                check("Llevar lo elegido: en la mitad de abajo de la tabla cae después de ella", lower.before == tres && lower.line > 180 && lower.line < 192)
+                check("Llevar lo elegido: debajo de todo cae al final", PagePieces.drop(spots, picked: [uno], at: 500).before == nil)
+                check("Llevar lo elegido: arriba del todo cae antes de lo primero que no se lleva", PagePieces.drop(spots, picked: [uno], at: -5).before == dos)
+                if let moved = PagePieces.move([uno], before: lower.before, in: segs) {
+                    check("Llevar lo elegido: la línea queda debajo de la tabla", Segments.serialize(moved.segs) == "Dos\n\n" + table + "\n\nUno\nTres",
+                          shown(Segments.serialize(moved.segs)))
+                }
+                let gone = PagePieces.delete(Set(PagePieces.touched(spots, top: 30, bottom: 200)), in: segs)
+                check("Recuadro y Borrar: quita lo elegido, tabla incluida", Segments.serialize(gone) == "Uno", shown(Segments.serialize(gone)))
+            }
+        }
+
         if let picture { try? FileManager.default.removeItem(at: picture) }
         print(failed == 0 ? "\nTodas las pruebas del editor pasan (\(passed))." : "\nFallan \(failed) de \(passed + failed) pruebas del editor.")
         // Después, las de los datos y el conector (DataTests.swift), con su propio recuento.

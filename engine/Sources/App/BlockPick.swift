@@ -246,6 +246,11 @@ enum PickRequest {
     case moveTo(UUID, Int)
     /// Un clic normal en otra flecha: se deja de elegir.
     case release
+    /// Se pulsa en el margen de una línea (donde sale el «+») y se arrastra: un recuadro para elegir, desde ahí.
+    case box(NSEvent)
+    /// Seleccionando texto, el ratón sale de ese texto hacia otro bloque: desde la línea donde se pulsó se pasa a
+    /// elegir bloques enteros, como en Notion.
+    case sweep(Int)
 }
 
 @MainActor
@@ -271,9 +276,14 @@ final class BlockPick: ObservableObject {
     var act: ((Action) -> Void)?
     /// ¿El clic cae en la flecha de una línea o de un bloque? (Esos clics los atiende la propia flecha).
     var onHandle: ((NSEvent) -> Bool)?
+    /// Un clic (izquierdo o derecho) en la ventana, antes que nadie: la página mira si empieza un recuadro, si se lleva
+    /// lo elegido o si es el botón derecho sobre ello. Devuelve si lo ha atendido.
+    var onPress: ((NSEvent) -> Bool)?
+    /// Dónde se ve ahora cada pieza de la página (para la prueba automática del recuadro).
+    var spots: (() -> [PieceSpot])?
 
     private var keyMonitor: Any?
-    private var mouseMonitor: Any?
+    private var pressMonitor: Any?
 
     var isEmpty: Bool { keys.isEmpty }
     var count: Int { keys.count }
@@ -313,8 +323,30 @@ final class BlockPick: ObservableObject {
         set(now, anchor: anchor ?? key)
     }
 
-    /// Mientras hay algo elegido, el teclado y los clics se miran antes que nadie: Borrar, ⌘C, ⌘X, ⌘D, Esc y las
-    /// flechas actúan sobre lo elegido; cualquier otra tecla o un clic fuera lo sueltan.
+    /// Mientras la página se ve, sus clics se miran antes que nadie: un arrastre desde un hueco dibuja el recuadro,
+    /// lo elegido se puede llevar o abrir su menú con el botón derecho, y un clic en otro sitio lo suelta.
+    func listen() {
+        guard pressMonitor == nil else { return }
+        pressMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self else { return event }
+            let taken = MainActor.assumeIsolated { () -> Bool in
+                // Solo cuentan los clics que caen dentro de la ventana: hay programas que mandan pulsaciones sin sitio
+                // (muy lejos, fuera de la pantalla) y no deben soltar lo elegido.
+                guard let window = event.window, NSRect(origin: .zero, size: window.frame.size).contains(event.locationInWindow) else { return false }
+                if self.onPress?(event) == true { return true }
+                if !self.keys.isEmpty, self.onHandle?(event) != true { self.clear() }
+                return false
+            }
+            return taken ? nil : event
+        }
+    }
+
+    func deafen() {
+        if let m = pressMonitor { NSEvent.removeMonitor(m); pressMonitor = nil }
+    }
+
+    /// Mientras hay algo elegido, el teclado se mira antes que nadie: Borrar, ⌘C, ⌘X, ⌘D, Esc y las flechas actúan
+    /// sobre lo elegido; cualquier otra tecla lo suelta. (Los clics los mira `listen`.)
     private func watch() {
         if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -323,20 +355,10 @@ final class BlockPick: ObservableObject {
                 return eaten ? nil : event
             }
         }
-        if mouseMonitor == nil {
-            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-                guard let self else { return event }
-                MainActor.assumeIsolated {
-                    if !self.keys.isEmpty, self.onHandle?(event) != true { self.clear() }
-                }
-                return event
-            }
-        }
     }
 
     private func unwatch() {
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
-        if let m = mouseMonitor { NSEvent.removeMonitor(m); mouseMonitor = nil }
     }
 
     /// ¿Se queda la tecla? (si no, sigue su camino).
@@ -382,5 +404,156 @@ extension EnvironmentValues {
     var blockPickTap: ((String) -> Bool)? {
         get { self[BlockPickTapKey.self] }
         set { self[BlockPickTapKey.self] = newValue }
+    }
+}
+
+// MARK: - Elegir con un recuadro y llevar lo elegido (como en Notion)
+
+/// Una pieza de la página y dónde se ve, medida en lo que se desliza (de arriba abajo): no cambia al deslizar.
+struct PieceSpot: Equatable {
+    let key: PagePieces.Key
+    let rect: CGRect
+}
+
+extension PagePieces {
+    /// Las piezas que toca un recuadro que va de `top` a `bottom`. Solo cuenta la altura: un recuadro dibujado en el
+    /// margen elige lo que tiene al lado, aunque no llegue a tocar el texto.
+    static func touched(_ spots: [PieceSpot], top: CGFloat, bottom: CGFloat) -> [Key] {
+        let lo = min(top, bottom), hi = max(top, bottom)
+        return spots.filter { $0.rect.minY < hi - 1 && $0.rect.maxY > lo + 1 }.map(\.key)
+    }
+
+    /// Arrastrando desde un texto hasta fuera de él: de la pieza donde se empezó hasta la que hay a la altura `y`.
+    static func sweep(_ spots: [PieceSpot], from start: Key, to y: CGFloat) -> [Key] {
+        guard let a = spots.firstIndex(where: { $0.key == start }) else { return [] }
+        let b = spots.lastIndex(where: { $0.rect.minY <= y }) ?? 0
+        return spots[min(a, b)...max(a, b)].map(\.key)
+    }
+
+    /// Dónde caería lo elegido si se suelta a la altura `y`: justo antes de la primera pieza no elegida cuyo centro queda
+    /// por debajo (nil: al final de la página), y a qué altura va la raya que lo enseña.
+    static func drop(_ spots: [PieceSpot], picked: Set<Key>, at y: CGFloat) -> (before: Key?, line: CGFloat) {
+        guard let i = spots.firstIndex(where: { !picked.contains($0.key) && $0.rect.midY > y }) else {
+            return (nil, (spots.last?.rect.maxY ?? y) + 3)
+        }
+        let next = spots[i].rect
+        let above = i > 0 ? spots[i - 1].rect.maxY : next.minY - 6
+        return (spots[i].key, (above + next.minY) / 2)
+    }
+}
+
+/// Lo que se desliza de una página: pasa puntos de la ventana a la página (de arriba abajo, sin que cuente lo que se
+/// ha deslizado), la desliza sola cerca de los bordes y es donde se pinta el recuadro.
+@MainActor
+struct PageSpace {
+    let scroll: NSScrollView
+    private var doc: NSView { scroll.documentView ?? scroll.contentView }
+
+    /// Lo alto de todo lo que se desliza.
+    var height: CGFloat { doc.bounds.height }
+
+    func point(window p: NSPoint) -> CGPoint {
+        let q = doc.convert(p, from: nil)
+        return CGPoint(x: q.x, y: doc.isFlipped ? q.y : doc.bounds.height - q.y)
+    }
+
+    func rect(window r: NSRect) -> CGRect {
+        let a = point(window: r.origin), b = point(window: NSPoint(x: r.maxX, y: r.maxY))
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    /// Un rectángulo de la página, donde se ve dentro de la zona (para pintar encima), recortado a lo visible.
+    func shown(_ r: CGRect) -> NSRect {
+        let native = NSRect(x: r.minX, y: doc.isFlipped ? r.minY : doc.bounds.height - r.maxY, width: r.width, height: r.height)
+        let cut = scroll.convert(native, from: doc).intersection(scroll.contentView.frame)
+        return cut.isNull ? .zero : cut
+    }
+
+    /// ¿Cae este punto de la ventana en lo que se ve de la página? (No en la barra de desplazamiento de la derecha.)
+    func contains(window p: NSPoint) -> Bool {
+        let q = scroll.convert(p, from: nil)
+        let visible = scroll.contentView.frame
+        return visible.contains(q) && q.x < visible.maxX - 16
+    }
+
+    /// Desliza la página cuando el puntero se acerca al borde de arriba o de abajo de lo visible, más rápido cuanto más
+    /// cerca. Devuelve si se ha movido algo. (El deslizamiento automático de AppKit solo actúa al salir de la ventana, y
+    /// con la ventana pegada al borde de la pantalla eso no se puede.)
+    func edgeScroll(mouseInWindow: NSPoint) -> Bool {
+        let clip = scroll.contentView
+        let p = clip.convert(mouseInWindow, from: nil)
+        let bounds = clip.bounds
+        let zone: CGFloat = 56
+        // Distancia al borde de arriba y al de abajo tal como se ven en pantalla.
+        let toTop = clip.isFlipped ? p.y - bounds.minY : bounds.maxY - p.y
+        let toBottom = clip.isFlipped ? bounds.maxY - p.y : p.y - bounds.minY
+        var step: CGFloat = 0
+        if toBottom < zone { step = min(26, (zone - toBottom) * 0.35 + 2) }
+        else if toTop < zone { step = -min(26, (zone - toTop) * 0.35 + 2) }
+        guard step != 0 else { return false }
+        var origin = bounds.origin
+        origin.y += clip.isFlipped ? step : -step
+        let limit = max(0, doc.frame.height - bounds.height)
+        origin.y = min(max(0, origin.y), limit)
+        guard abs(origin.y - bounds.origin.y) > 0.5 else { return false }
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+        return true
+    }
+
+    /// Sigue al ratón con el botón pulsado hasta que se suelta. `moved` recibe dónde está (en la página) al empezar,
+    /// cada vez que se mueve y cada vez que la página se desliza sola por estar cerca de un borde.
+    func follow(_ window: NSWindow, moved: (CGPoint) -> Void) {
+        var last = window.mouseLocationOutsideOfEventStream
+        if let now = NSApp.currentEvent, now.window === window, now.type == .leftMouseDragged { last = now.locationInWindow }
+        moved(point(window: last))
+        // Un pulso periódico mantiene el arrastre vivo con el ratón quieto: la página sigue deslizándose en el borde.
+        NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.016)
+        defer { NSEvent.stopPeriodicEvents() }
+        while let ev = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .periodic]) {
+            if ev.type == .leftMouseUp { break }
+            if ev.type == .periodic {
+                guard edgeScroll(mouseInWindow: last) else { continue }
+            } else {
+                last = ev.locationInWindow
+            }
+            moved(point(window: last))
+        }
+    }
+
+    /// Tras pulsar: espera a ver si el ratón se mueve (se arrastra) o se suelta sin moverse (un clic). El clic sigue su
+    /// camino como si nada (`keepClick`), o se queda aquí para quien pregunta.
+    static func dragStarts(_ event: NSEvent, keepClick: Bool = true) -> Bool {
+        guard let window = event.window else { return false }
+        let start = event.locationInWindow
+        while let ev = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if ev.type == .leftMouseUp {
+                if keepClick { NSApp.postEvent(ev, atStart: true) }
+                return false
+            }
+            if hypot(ev.locationInWindow.x - start.x, ev.locationInWindow.y - start.y) > 4 { return true }
+        }
+        return false
+    }
+}
+
+/// Lo que se pinta encima de la página mientras se arrastra: el recuadro, o la raya de dónde caerá lo elegido.
+final class SweepMark: NSView {
+    var line = false { didSet { needsDisplay = true } }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if line {
+            Theme.greenNS.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 2, yRadius: 2).fill()
+            return
+        }
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+        Theme.greenNS.withAlphaComponent(0.10).setFill()
+        path.fill()
+        Theme.greenNS.withAlphaComponent(0.6).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 }
