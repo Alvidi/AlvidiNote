@@ -63,6 +63,8 @@ struct FavoritesSection: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Favoritos").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     .padding(.leading, 10).padding(.top, 14).padding(.bottom, 4)
+                    // Arrastrando el título hasta Inicio, su bloque vuelve a salir allí (como las demás secciones).
+                    .onDrag { NSItemProvider(object: (HomeBlocks.dragPrefix + "favoritos") as NSString) }
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(pages) { page in
                         FavoriteRow(page: page, selected: model.route == .page(page.id), dimmed: dragId == page.id,

@@ -13,6 +13,8 @@ struct HomeScreen: View {
     @State private var dropping = false
     @AppStorage("inicioOrden") private var orderRaw = ""
     @AppStorage("inicioEncogidos") private var collapsedRaw = ""
+    /// Para que el bloque «Favoritos» cambie en cuanto se marca o se quita una (ver Favorites.swift).
+    @ObservedObject private var favorites = Favorites.shared
 
     private static let all = HomeBlocks.all
     private static let titles = HomeBlocks.titles
@@ -40,10 +42,20 @@ struct HomeScreen: View {
     }
 
     private var order: [String] {
-        let saved = orderRaw.split(separator: ",").map(String.init).filter { Self.all.contains($0) }
+        var saved = orderRaw.split(separator: ",").map(String.init).filter { Self.all.contains($0) }
+        var fresh = Self.all.filter { !saved.contains($0) }
+        // Favoritos, si no tenía sitio guardado, va justo antes de «Tus páginas».
+        if fresh.contains("favoritos"), let at = saved.firstIndex(of: "paginas") {
+            saved.insert("favoritos", at: at)
+            fresh.removeAll { $0 == "favoritos" }
+        }
         // Las notas rápidas, si no tenían sitio guardado, van arriba del todo.
-        let fresh = Self.all.filter { !saved.contains($0) }
         return fresh.filter { $0 == "notas" } + saved + fresh.filter { $0 != "notas" }
+    }
+
+    /// Las páginas favoritas que se ven, en su orden: las mismas que en la barra lateral.
+    private var favoritePages: [PageMeta] {
+        FavoriteList.visible(favorites.ids, pages: model.byId, hidden: { model.isHidden($0) })
     }
     private var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
 
@@ -56,6 +68,7 @@ struct HomeScreen: View {
         case "locales": return !links.local.isEmpty
         case "inversiones": return !market.data.watch.isEmpty
         case "paginas": return !model.sidebarChildren(of: nil).isEmpty
+        case "favoritos": return !favoritePages.isEmpty
         default: return true
         }
     }
@@ -106,6 +119,7 @@ struct HomeScreen: View {
         case "enlaces": HomeLinks(local: false)
         case "locales": HomeLinks(local: true)
         case "inversiones": HomeMarkets()
+        case "favoritos": favoritesBlock
         case "paginas":
             VStack(alignment: .leading, spacing: 10) {
                 Text("Tus páginas").font(.headline).foregroundStyle(.secondary)
@@ -114,6 +128,32 @@ struct HomeScreen: View {
             .homeBlock()
         default: recentBlock
         }
+    }
+
+    /// «Favoritos»: las páginas de la estrella, en el orden de la barra lateral. Se pulsan para abrirlas.
+    private var favoritesBlock: some View {
+        let pages = favoritePages
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Favoritos").font(.headline).foregroundStyle(.secondary).padding(.bottom, 4)
+            ForEach(Array(pages.enumerated()), id: \.element.id) { index, p in
+                if index > 0 { Divider() }
+                Button { model.route = .page(p.id) } label: {
+                    HStack(spacing: 12) {
+                        PageIcon(meta: p, size: 16)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(p.displayTitle)
+                            let path = model.path(of: p.id).map(\.displayTitle).joined(separator: " › ")
+                            if !path.isEmpty { Text(path).font(.caption).foregroundStyle(.tertiary) }
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .homeBlock()
     }
 
     private var recentBlock: some View {
@@ -315,12 +355,12 @@ extension HomeItem {
 
 /// Los bloques que puede tener Inicio.
 enum HomeBlocks {
-    static let all = ["notas", "hoy", "prensa", "enlaces", "locales", "inversiones", "paginas", "recientes"]
+    static let all = ["notas", "hoy", "prensa", "enlaces", "locales", "inversiones", "favoritos", "paginas", "recientes"]
     static let titles: [String: (String, String)] = [
         "notas": ("Notas rápidas", "note.text"), "hoy": ("Calendario", "calendar"), "prensa": ("Prensa", "newspaper"),
         "enlaces": ("Enlaces web", "link"), "locales": ("Enlaces locales", "folder"),
         "inversiones": ("Inversiones", "chart.line.uptrend.xyaxis"),
-        "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
+        "favoritos": ("Favoritos", "star"), "paginas": ("Tus páginas", "folder"), "recientes": ("Editado hace poco", "clock"),
     ]
     /// Lo que lleva un apartado de la barra lateral cuando se arrastra hacia Inicio.
     static let dragPrefix = "alvidinote-bloque:"
