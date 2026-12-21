@@ -5,8 +5,10 @@ if CommandLine.arguments.dropFirst().first == "mcp" {
     MCPServer.run()
 }
 
-// «AlvidiNote pruebas» pasa las pruebas del editor de texto sin abrir ninguna ventana y sale con 0 si todas van bien.
+// «AlvidiNote pruebas» pasa las pruebas sin abrir ninguna ventana y sale con 0 si todas van bien: las del editor de texto
+// (SelfTest) y las de los datos y el conector (DataTests). Antes de nada se aíslan: nunca tocan tus datos ni tus ajustes.
 if CommandLine.arguments.dropFirst().first == "pruebas" {
+    DataTests.isolate()
     SelfTest.run()
 }
 

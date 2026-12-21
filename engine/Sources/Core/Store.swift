@@ -445,11 +445,19 @@ final class Store {
     }
 
     func serialize(_ page: Page) -> String {
-        let body = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = Store.body(page.content)
         if let broken = page.brokenHeader { return "---\n\(broken)\n---\n\n\(body)\n" }
         let data = (try? Store.encoder.encode(page.meta)) ?? Data("{}".utf8)
         let header = String(decoding: data, as: UTF8.self)
         return "---\n\(header)\n---\n\n\(body)\n"
+    }
+
+    /// El texto tal como se guarda: sin líneas vacías al principio ni espacios al final, pero con la sangría de su primera
+    /// línea, que es parte del texto (un bloque de código sangrado, una lista que empieza más adentro).
+    static func body(_ content: String) -> String {
+        guard let first = content.firstIndex(where: { !$0.isWhitespace }), let last = content.lastIndex(where: { !$0.isWhitespace }) else { return "" }
+        let lineStart = content[..<first].lastIndex(where: { $0.isNewline }).map { content.index(after: $0) } ?? content.startIndex
+        return String(content[lineStart...last])
     }
 
     private func write(_ page: Page) throws {

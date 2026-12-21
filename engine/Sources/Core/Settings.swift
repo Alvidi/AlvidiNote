@@ -6,7 +6,9 @@ enum AppSettings {
     static let dataFolderName = "AlvidiNote Datos"
 
     static var file: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        // Las pruebas automáticas («AlvidiNote pruebas») usan su propio archivo: así nunca leen ni tocan los ajustes de verdad.
+        if let custom = getenv("ALVIDINOTE_AJUSTES"), custom.pointee != 0 { return URL(fileURLWithPath: String(cString: custom)) }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AlvidiNote", isDirectory: true)
             .appendingPathComponent("ajustes.json")
     }

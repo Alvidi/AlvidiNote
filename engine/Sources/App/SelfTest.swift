@@ -284,6 +284,8 @@ enum SelfTest {
 
         if let picture { try? FileManager.default.removeItem(at: picture) }
         print(failed == 0 ? "\nTodas las pruebas del editor pasan (\(passed))." : "\nFallan \(failed) de \(passed + failed) pruebas del editor.")
-        exit(failed == 0 ? 0 : 1)
+        // Después, las de los datos y el conector (DataTests.swift), con su propio recuento.
+        let dataOK = DataTests.run()
+        exit(failed == 0 && dataOK ? 0 : 1)
     }
 }
