@@ -37,6 +37,7 @@ struct BlockChrome<Content: View>: View {
     @ViewBuilder var content: () -> Content
     @State private var hover = false
     @Environment(\.blockDrag) private var drag
+    @Environment(\.blockPickTap) private var pickTap
 
     private func showMenu() {
         var items: [PopMenu.Item?] = []
@@ -131,7 +132,8 @@ struct BlockChrome<Content: View>: View {
                 .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(PageBlocks.space))
                     .onChanged { if let dragId { drag?.changed(dragId, $0) } }
                     .onEnded { _ in if let dragId { drag?.ended(dragId) } })
-                .onTapGesture { showMenu() }
+                // Con ⇧ o ⌘ (o si ya está elegido junto a otros) el clic es para elegir varios bloques a la vez.
+                .onTapGesture { if let dragId, let pickTap, pickTap(dragId) { return }; showMenu() }
                 .padding(.top, handleDrop)
             content()
                 .overlay(alignment: .trailing) {

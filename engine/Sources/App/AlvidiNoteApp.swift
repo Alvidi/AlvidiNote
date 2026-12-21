@@ -93,6 +93,10 @@ struct AlvidiNoteApp: App {
                 }
         }
         .defaultSize(width: 1180, height: 760)
+        // Sin título en la barra de la ventana, dicho a SwiftUI y no solo a la ventana: si no, SwiftUI lo vuelve a
+        // enseñar en cada cambio de pantalla, WindowChrome lo oculta otra vez y la barra entera se recoloca dos
+        // veces. Eran unas décimas de segundo perdidas al abrir cada página.
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             UndoCommands()
             CommandGroup(replacing: .newItem) {
@@ -111,6 +115,11 @@ struct AlvidiNoteApp: App {
                 Button("Buscar en el cuaderno…") { model.showSearch = true }
                     .keyboardShortcut("k")
                     .disabled(model.needsSetup || Solo.current != nil)
+                // Solo en la copia de pruebas: escribe y cambia de página sola y apunta los tiempos en su diario.
+                if TestMode.on {
+                    Button("Medir fluidez (copia de pruebas)") { Bench.run(model) }
+                    Button("Probar elegir varios bloques (copia de pruebas)") { Bench.pickTest(model) }
+                }
             }
             CommandGroup(before: .sidebar) {
                 Button("Mostrar u ocultar la barra lateral") {

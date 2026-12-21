@@ -7,12 +7,26 @@ import AppKit
 final class PageDoc: ObservableObject {
     @Published var page: Page?
     @Published var title = ""
-    @Published var content = ""
+    /// El texto de la página. No avisa solo: al escribir cambia en cada tecla y eso no debe repintar la página entera.
+    /// Quien lo cambia de verdad (recargar, deshacer, mover un bloque) avisa con `replaceContent` o `setContent`.
+    var content: String {
+        // Lo escrito y aún sin pasar al texto de la página se pasa ahora, la primera vez que alguien lo pide.
+        if let pending = unsynced { unsynced = nil; storedContent = pending() }
+        return storedContent
+    }
+    private var storedContent = ""
+    /// Cómo sacar el texto entero de la página con lo último que se ha escrito (se calcula solo cuando hace falta).
+    private var unsynced: (() -> String)?
     @Published var rows: [PageMeta] = []
     @Published var children: [PageMeta] = []
     @Published var parentDb: Page?
     @Published var reloadToken = 0
-    @Published var status = ""
+    /// «Guardando…» / «Guardado». Va aparte: al cambiar solo se repinta ese letrero, no la página.
+    let saving = SaveStatus()
+    var status: String {
+        get { saving.text }
+        set { if saving.text != newValue { saving.text = newValue } }
+    }
     @Published var missing = false
 
     private(set) var store: Store?
@@ -45,7 +59,7 @@ final class PageDoc: ObservableObject {
         if force || (p.meta.updated != known && !pending) {
             page = p
             title = p.meta.title
-            if content != p.content { content = p.content; reloadToken += 1 }
+            if content != p.content { replaceContent(p.content); reloadToken += 1 }
             known = p.meta.updated
         } else {
             page?.meta.props = p.meta.props
@@ -130,10 +144,17 @@ final class PageDoc: ObservableObject {
         if canRedo { canRedo = false }
     }
 
+    /// Pone otro texto en la página (recargado, restaurado, cambiado por un bloque) y avisa para repintarla.
+    private func replaceContent(_ text: String) {
+        objectWillChange.send()
+        unsynced = nil
+        storedContent = text
+    }
+
     private func restore(_ text: String) {
         contentWork?.cancel()
         contentWork = nil
-        content = text
+        replaceContent(text)
         reloadToken += 1
         save { $0.content = text }
         lastStep = .distantPast
@@ -155,12 +176,38 @@ final class PageDoc: ObservableObject {
 
     func setContent(_ c: String) {
         remember(before: c)
-        content = c
+        replaceContent(c)
+        saveContentSoon()
+    }
+
+    /// Se ha escrito dentro de un texto de la página. Su editor ya enseña lo nuevo, así que la página no se repinta ni se
+    /// rehace su texto entero en cada tecla: se apunta cómo sacarlo (`current`) y se saca al guardar o cuando alguien lo pide.
+    /// Hay que llamarlo ANTES de cambiar la lista de bloques: así `content` todavía es lo de antes de la tecla (para deshacer).
+    func typing(lineBreak: Bool, current: @escaping () -> String) {
+        // Lo que se teclea seguido cuenta como un solo paso de deshacer, igual que en `remember`.
+        if Date().timeIntervalSince(lastStep) > 1.2 || lineBreak {
+            undoStack.append(content)
+            if undoStack.count > 120 { undoStack.removeFirst(undoStack.count - 120) }
+        }
+        lastStep = Date()
+        if !redoStack.isEmpty { redoStack = [] }
+        if !canUndo { canUndo = !undoStack.isEmpty }
+        if canRedo { canRedo = false }
+        unsynced = current
+        saveContentSoon()
+    }
+
+    /// Pasa ya al texto de la página lo último escrito (antes de un cambio de bloques, para que deshacer guarde lo de antes).
+    func settle() { _ = content }
+
+    /// Guarda el texto 0,6 s después del último cambio, con lo que haya entonces.
+    private func saveContentSoon() {
         contentWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 self.contentWork = nil
+                let c = self.content
                 self.save { $0.content = c }
             }
         }
@@ -277,7 +324,10 @@ struct PageScreen: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var doc: PageDoc
     @State private var showHistory = false
-    @State private var fullWidth: CGFloat = 900
+    @State private var fullWidth: CGFloat
+    /// El ancho que tenía la última página abierta. La siguiente nace ya con él: así sus textos no se colocan dos veces
+    /// (una con un ancho supuesto y otra con el de verdad) cada vez que se cambia de página.
+    private static var lastWidth: CGFloat?
     @State private var showIcons = false
     @FocusState private var titleFocused: Bool
 
@@ -285,6 +335,7 @@ struct PageScreen: View {
     init(id: String, store: Store?) {
         self.id = id
         _doc = StateObject(wrappedValue: PageDoc.preloaded(store, id))
+        _fullWidth = State(initialValue: Self.lastWidth ?? LayoutMetrics.shared.detailWidth)
     }
 
     var body: some View {
@@ -399,7 +450,10 @@ struct PageScreen: View {
             .padding(.bottom, 120)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(GeometryReader { geo in
-                Color.clear.onChange(of: geo.size.width, initial: true) { _, w in fullWidth = w }
+                Color.clear.onChange(of: geo.size.width, initial: true) { _, w in
+                    Self.lastWidth = w
+                    if abs(fullWidth - w) > 0.5 { fullWidth = w }
+                }
             })
         }
         // ⌘Z y ⇧⌘Z hacen lo mismo que las flechas de la barra (mover un bloque, quitarlo, crear algo…).
@@ -407,7 +461,7 @@ struct PageScreen: View {
         .navigationTitle(page.meta.displayTitle)
         .navigationSubtitle(model.path(of: id).map(\.displayTitle).joined(separator: " › "))
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { Text(doc.status).font(.caption).foregroundStyle(.secondary) }
+            ToolbarItem(placement: .primaryAction) { SaveStatusLabel(status: doc.saving) }
             ToolbarItem(placement: .primaryAction) {
                 // Lo último pudo ser crear algo dentro (un tablero, una subpágina): eso también se deshace.
                 let made = model.lastCreated.flatMap { $0.parent == id ? $0 : nil }
@@ -434,6 +488,8 @@ struct PageScreen: View {
                         Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
                         if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
                             Button("Convertir en base de datos") {
+                                // Lo escrito justo antes puede no haber repintado este menú: se mira otra vez al pulsar.
+                                guard doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                                 doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }
                                 model.refresh()
                             }
@@ -746,6 +802,17 @@ private struct EmojiCell: View {
     }
 }
 
+/// El letrero «Guardando…» / «Guardado» de la barra de arriba, aparte de la página para que al cambiar no la repinte.
+@MainActor
+final class SaveStatus: ObservableObject {
+    @Published var text = ""
+}
+
+struct SaveStatusLabel: View {
+    @ObservedObject var status: SaveStatus
+    var body: some View { Text(status.text).font(.caption).foregroundStyle(.secondary) }
+}
+
 /// Cronómetro de cuánto tarda una página en verse desde que se pide. Apunta en el diario solo números
 /// (milisegundos y tamaño), nunca lo que hay escrito, y solo cuando la espera se nota.
 enum PageTiming {
@@ -760,7 +827,8 @@ enum PageTiming {
         // Dos vueltas del bucle principal: la primera coloca, la segunda ya ha pintado.
         DispatchQueue.main.async { DispatchQueue.main.async {
             let total = Int((CACurrentMediaTime() - begun) * 1000)
-            guard total >= 60 else { return }
+            // En la copia de pruebas se apunta siempre, para poder medir también lo que ya va rápido.
+            guard total >= 60 || TestMode.on else { return }
             Journal.log("Página: tarda \(total) ms en verse (leer \(Int(read * 1000)) ms, montar \(Int((built - begun - read) * 1000)) ms, pintar \(Int((CACurrentMediaTime() - built) * 1000)) ms; \(blocks) párrafos, \(rows) filas)")
         } }
     }

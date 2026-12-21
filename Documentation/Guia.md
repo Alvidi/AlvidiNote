@@ -69,6 +69,17 @@ Un cubo es una caja con título donde agrupas bloques: páginas, enlaces, tabler
 - **Arriba del todo**: suelta una subpágina justo debajo de la última página de la barra lateral.
 - **«Mover a…»** (en el menú de cualquier página o base de datos): eliges el destino en una lista con buscador. **«Duplicar»** hace una copia con todo lo que lleva dentro.
 
+### Elegir varios a la vez
+
+Como en Notion, se pueden coger varias líneas y bloques juntos (texto, tablas, subpáginas, código…) para moverlos, copiarlos o quitarlos de una vez.
+
+- **Elegir**: con **⇧** pulsado, haz clic en la flechita verde de otra línea o de otro bloque: queda elegido todo lo que hay en medio. Con **⌘**, se añade o se quita uno suelto. Escribiendo, **Esc** elige la línea donde está el cursor (o las que tengas seleccionadas).
+- Lo elegido se ve con un fondo verde suave. **⇧↑ / ⇧↓** eligen una más o una menos; **↑ / ↓** pasan a la de arriba o la de abajo.
+- **Qué hacer con ello**: arrastra la flechita de cualquiera de ellos y se mueve todo junto. Pulsa la flechita para su menú: subir, bajar, duplicar, copiar, cortar, convertir las líneas en título o lista, color y eliminar. También con teclas: **Borrar** las quita, **⌘C / ⌘X** copian o cortan, **⌘D** duplica y **⇧⌘↑ / ⇧⌘↓** suben o bajan.
+- **Pegar**: lo copiado se pega en cualquier página (⌘V) y las tablas, subpáginas y bases de datos aparecen ya montadas. Una tabla en Markdown copiada de otro sitio también.
+- **Esc** o un clic en otro sitio dejan de elegir; **Intro** vuelve a escribir en la primera línea elegida.
+- Quitar una subpágina o una base de datos de la página no la borra: sigue existiendo y sale abajo, entre las no enlazadas. Al duplicar, las subpáginas y bases de datos no se copian (se duplican una a una con su menú).
+
 ### Deshacer
 
 Las flechas de la barra superior, o **⌘Z** y **⇧⌘Z**, deshacen y rehacen lo último de la página: texto, bloques movidos o quitados, cosas recién creadas. Además, cada página guarda un **historial** de versiones (el reloj de la barra superior).
@@ -210,6 +221,8 @@ Escribiendo en una página, con las mismas teclas que Notion:
 | Casilla · lista · lista numerada | ⌥⌘4 · ⌥⌘5 · ⌥⌘6 |
 | Marcar o desmarcar la casilla de la línea | ⌘Intro |
 | Subir o bajar la línea | ⇧⌘↑ · ⇧⌘↓ |
+| Elegir la línea como bloque (para elegir varios) | Esc |
+| Con varios elegidos: quitar · copiar · cortar · duplicar | Borrar · ⌘C · ⌘X · ⌘D |
 
 ## Agentes de IA
 

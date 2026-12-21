@@ -253,6 +253,8 @@ final class TableGridView: NSView, NSTextViewDelegate {
     static let marginX: CGFloat = 22
     private static let marginY: CGFloat = 20
     private static let bar: CGFloat = 18
+    /// Dónde queda la rejilla dentro de la vista: así, al elegir la tabla junto a otros bloques, se marca la rejilla.
+    static var gridMargin: EdgeInsets { EdgeInsets(top: marginY, leading: marginX, bottom: 1 + bar + 4, trailing: 0) }
     /// En un calendario en blanco, a la izquierda va una franja con «Semana 1», «Semana 2»…
     static let weekLabel: CGFloat = 84
     private var ox: CGFloat { Self.marginX + (week ? Self.weekLabel : 0) }

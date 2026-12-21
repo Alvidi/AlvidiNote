@@ -49,7 +49,9 @@ private struct RowFrames: PreferenceKey {
 struct Sidebar: View {
     @EnvironmentObject var links: LinkStore
     @EnvironmentObject var model: AppModel
-    @State private var frames: [String: CGRect] = [:]
+    /// Dónde está cada fila (para arrastrar). Se guarda sin repintar la barra lateral cada vez que algo se mueve.
+    @State private var frameBox = FrameBox<String>()
+    private var frames: [String: CGRect] { frameBox.frames }
     /// Mientras se arrastra: la página y dónde va el puntero.
     @State private var dragId: String?
     @State private var dragPoint: CGPoint = .zero
@@ -100,7 +102,7 @@ struct Sidebar: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 8)
             .coordinateSpace(name: Self.space)
-            .onPreferenceChange(RowFrames.self) { frames = $0; SidebarTargets.shared.rows = $0.filter { model.byId[$0.key] != nil } }
+            .onPreferenceChange(RowFrames.self) { frameBox.frames = $0; SidebarTargets.shared.rows = $0.filter { model.byId[$0.key] != nil } }
             .background(GeometryReader { geo in
                 Color.clear
                     .onAppear { SidebarTargets.shared.origin = geo.frame(in: .global).origin }

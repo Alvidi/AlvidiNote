@@ -9,8 +9,21 @@ struct PageBlocks: View {
     /// Página bloqueada: se lee y se navega, pero no se edita.
     var locked = false
     @EnvironmentObject var model: AppModel
-    @State private var segments: [Segment] = []
+    /// Los bloques de la página. Viven en una caja aparte: escribir dentro de un texto cambia la caja sin repintar
+    /// la página entera (el editor ya enseña lo escrito); cualquier otro cambio de bloques sí repinta.
+    @StateObject private var box = SegmentList()
+    private var segments: [Segment] {
+        get { box.list }
+        nonmutating set {
+            // Lo escrito y aún sin pasar al texto de la página se pasa antes del cambio: así deshacer guarda lo de antes.
+            doc.settle()
+            box.objectWillChange.send()
+            box.list = newValue
+        }
+    }
     @State private var loadedToken = -1
+    /// Varios bloques (líneas y bloques) elegidos a la vez, como en Notion.
+    @StateObject private var pick = BlockPick()
     /// Ancho de la columna de texto. Los bloques empiezan un margen antes (sitio del «+» y la flecha)
     /// y las tablas pueden seguir a la derecha hasta el borde de la ventana.
     @Environment(\.pageColumn) private var column
@@ -20,7 +33,10 @@ struct PageBlocks: View {
     static let space = "bloques"
     private enum Zone { case left, right, above, below, inside }
     private enum Place { case top, row, box }
-    @State private var frames: [UUID: CGRect] = [:]
+    /// Dónde está cada bloque (para arrastrar y soltar). Se guarda sin repintar: solo se consulta al arrastrar, y
+    /// como @State hacía montar la página otra vez cada vez que algo cambiaba de sitio (al abrirla, al escribir).
+    @State private var frameBox = FrameBox<UUID>()
+    private var frames: [UUID: CGRect] { frameBox.frames }
     /// Lo que se arrastra está sobre un texto: caería entre dos de sus líneas (en qué texto y en qué punto).
     @State private var textDrop: (key: UUID, location: Int)?
     @State private var dragId: UUID?
@@ -188,13 +204,31 @@ struct PageBlocks: View {
     }
 
     /// Lo que cada bloque necesita para dejarse llevar: dónde está, la marca de destino y seguir al puntero.
-    private func placed<V: View>(_ id: UUID, _ view: V) -> some View {
+    /// `margin`: el aire que el bloque deja alrededor de lo que se ve (una tabla, para las asas de sus columnas).
+    private func placed<V: View>(_ id: UUID, _ view: V, margin: EdgeInsets = EdgeInsets()) -> some View {
         view
             .background(GeometryReader { geo in
                 Color.clear.preference(key: BlockFrames.self, value: [id: geo.frame(in: .named(Self.space))])
             })
+            .overlay { pickMark(id, margin: margin) }
             .overlay { dropMark(id) }
             .opacity(dragId == id ? 0.35 : 1)
+    }
+
+    /// El fondo verde suave de un bloque elegido junto a otros: igual que el de las líneas de texto elegidas,
+    /// de lado a lado de la columna y empezando donde empieza lo que se ve (no en el asa de la izquierda).
+    @ViewBuilder
+    private func pickMark(_ id: UUID, margin: EdgeInsets = EdgeInsets()) -> some View {
+        if pick.keys.contains(PagePieces.Key(seg: id, line: nil)) {
+            // Las líneas de texto miden lo que su caja menos los márgenes de los lados, sin pasar de la columna.
+            let wide = frameBox.width > 0 ? min(column, frameBox.width - MarkdownTextView.gutter * 2) : column
+            GeometryReader { geo in
+                RoundedRectangle(cornerRadius: 4).fill(Theme.green.opacity(0.16))
+                    .frame(width: wide + 12, height: max(geo.size.height - margin.top - margin.bottom + 12, 12))
+                    .offset(x: 40 + margin.leading - 6, y: margin.top - 6)
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     /// La marca verde que dice dónde caería lo que se lleva en la mano: una raya en un borde, o el cubo entero.
@@ -234,12 +268,15 @@ struct PageBlocks: View {
                         // son el sitio para escribir antes y después.
                         onDeleteEmpty: (segments.first?.id == id || segments.last?.id == id) ? nil : { remove(id) },
                         onDropFiles: { urls in linkFiles(urls, after: id) },
-                        segmentKey: id
+                        segmentKey: id,
+                        onType: { new, reshaped in typed(id, new, reshaped: reshaped) },
+                        onPick: locked ? nil : { pickRequest($0, in: id) },
+                        onPasteBlocks: locked ? nil : { md, range in pasteBlocks(md, into: id, range: range) }
                     )
                     .frame(maxWidth: column + MarkdownTextView.gutter * 2, alignment: .leading)
                     .id(id)
                 case .table(let id, _):
-                    placed(id, chrome(seg, .top))
+                    placed(id, chrome(seg, .top), margin: TableGridView.gridMargin)
                         .padding(.vertical, 6)
                         .padding(.leading, MarkdownTextView.gutter - 40 - TableGridView.marginX)
                         .disabled(locked)
@@ -272,7 +309,7 @@ struct PageBlocks: View {
                         .padding(.vertical, 5)
                         .padding(.leading, MarkdownTextView.gutter - 40)
                         .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
-                case .row(_, let items):
+                case .row(let rowId, let items):
                     // Varios bloques en la misma fila, a partes iguales: cada uno tiene su sitio y no se pisan.
                     HStack(alignment: .top, spacing: 6) {
                         ForEach(items) { item in
@@ -280,6 +317,7 @@ struct PageBlocks: View {
                                 .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     }
+                    .overlay { pickMark(rowId) }
                     .padding(.vertical, 5)
                     .padding(.leading, MarkdownTextView.gutter - 40)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
@@ -299,14 +337,25 @@ struct PageBlocks: View {
         // la ventana (para la etiqueta y para saber si está sobre la barra lateral).
         .background(GeometryReader { geo in
             Color.clear
-                .onAppear { BlockGhost.shared.origin = geo.frame(in: .global).origin }
+                .onAppear { BlockGhost.shared.origin = geo.frame(in: .global).origin; frameBox.width = geo.size.width }
                 .onChange(of: geo.frame(in: .global).origin) { _, now in BlockGhost.shared.origin = now }
+                .onChange(of: geo.size.width) { _, now in frameBox.width = now }
         })
         .coordinateSpace(name: Self.space)
-        .onPreferenceChange(BlockFrames.self) { frames = $0 }
+        .onPreferenceChange(BlockFrames.self) { frameBox.frames = $0 }
         .environment(\.blockDrag, locked ? nil : BlockDrag(changed: dragChanged, moved: dragMoved, ended: dragEnded))
-        .onAppear { reload() }
-        .onChange(of: doc.reloadToken) { reload() }
+        .environment(\.blockPickTap, locked ? nil : { (key: String) -> Bool in pickTap(key) })
+        .onAppear {
+            reload()
+            pick.act = { pickAct($0) }
+            pick.onHandle = { onHandle($0) }
+            BlockPick.latest = pick
+        }
+        .onDisappear { pick.clear() }
+        .onChange(of: doc.reloadToken) {
+            pick.clear()
+            reload()
+        }
     }
 
     // MARK: Arrastrar
@@ -349,6 +398,12 @@ struct PageBlocks: View {
         if dragId != id {
             dragId = id
             (ghost.label, ghost.symbol) = ghostLabel(moving)
+            if let top = topId(id), pick.keys.contains(PagePieces.Key(seg: top, line: nil)), pick.count > 1 {
+                (ghost.label, ghost.symbol) = ("\(pick.count) cosas elegidas", "square.stack")
+            } else if !pick.isEmpty {
+                // Se arrastra otra cosa: lo elegido se suelta.
+                pick.clear()
+            }
             Journal.log("Página: empieza a arrastrar «\(ghost.label)»")
             // Cerca del borde de arriba o de abajo, la página se desplaza sola; lo arrastrado sigue bajo el puntero.
             DragAutoScroll.shared.start { dy in
@@ -628,6 +683,11 @@ struct PageBlocks: View {
 
     private func dragEnded(_ key: String) {
         DragAutoScroll.shared.stop()
+        // Un bloque elegido junto a otros: se mueve todo lo elegido.
+        if let id = UUID(uuidString: key), let top = topId(id), pick.keys.contains(PagePieces.Key(seg: top, line: nil)), pick.count > 1 {
+            endPickedDrag()
+            return
+        }
         if let spot = sideSpot, let id = UUID(uuidString: key) {
             sideSpot = nil
             model.drag.dropTarget = nil
@@ -921,6 +981,23 @@ struct PageBlocks: View {
         doc.setContent(Segments.serialize(segments))
     }
 
+    /// Una tecla dentro de un texto de la página. Si el texto no cambia de alto, solo se apunta: ni se repinta la página
+    /// ni se rehace su texto entero (eso es lo que hacía lenta cada tecla en páginas largas). Si cambia de alto (una
+    /// línea nueva), la página se recoloca como siempre.
+    private func typed(_ id: UUID, _ text: String, reshaped: Bool) {
+        guard let i = box.list.firstIndex(where: { $0.id == id }), case .text(_, let old) = box.list[i], old != text else { return }
+        if reshaped { update(id, .text(id: id, text)); return }
+        let list = box
+        doc.typing(lineBreak: Self.lineCount(old) != Self.lineCount(text)) { Segments.serialize(list.list) }
+        box.list[i] = .text(id: id, text)
+    }
+
+    private static func lineCount(_ s: String) -> Int {
+        var s = s
+        s.makeContiguousUTF8()
+        return s.utf8.withContiguousStorageIfAvailable { bytes in bytes.reduce(1) { $1 == 10 ? $0 + 1 : $0 } } ?? s.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
+    }
+
     private func update(_ id: UUID, _ new: Segment) {
         guard let old = Self.find(id, in: segments), old != new else { return }
         var list = segments
@@ -1106,6 +1183,267 @@ struct PageBlocks: View {
         commit()
         model.refresh()
     }
+}
+
+// MARK: - Varios bloques a la vez
+
+extension PageBlocks {
+    /// Las piezas de la página en orden: cada línea de texto y cada bloque.
+    private var pieceOrder: [PagePieces.Key] { PagePieces.items(segments).map(\.key) }
+
+    /// El bloque de primer nivel que contiene a `id`: el mismo, o la fila o el cubo donde está.
+    private func topId(_ id: UUID) -> UUID? {
+        for seg in segments {
+            if seg.id == id { return id }
+            switch seg {
+            case .row(let rid, let items): if items.contains(where: { $0.id == id }) { return rid }
+            case .box(let bid, _, let items): if items.contains(where: { $0.id == id }) { return bid }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    /// La línea donde está el cursor, si se está escribiendo en un texto de esta página.
+    private func caretKey() -> PagePieces.Key? {
+        guard let tv = NSApp.keyWindow?.firstResponder as? MarkdownTextView, let key = tv.segmentKey,
+              segments.contains(where: { $0.id == key }) else { return nil }
+        return PagePieces.Key(seg: key, line: tv.caretLine)
+    }
+
+    /// Mientras se eligen bloques no hay cursor escribiendo: las teclas van a lo elegido.
+    private func dropCaret() {
+        if NSApp.keyWindow?.firstResponder is MarkdownTextView { NSApp.keyWindow?.makeFirstResponder(nil) }
+    }
+
+    func pickRequest(_ req: PickRequest, in textId: UUID) {
+        switch req {
+        case .extend(let line):
+            pick.extend(to: PagePieces.Key(seg: textId, line: line), order: pieceOrder, from: caretKey())
+            dropCaret()
+        case .toggle(let line):
+            pick.toggle(PagePieces.Key(seg: textId, line: line))
+            dropCaret()
+        case .lines(let range):
+            pick.set(Set(range.map { PagePieces.Key(seg: textId, line: $0) }), anchor: PagePieces.Key(seg: textId, line: range.lowerBound))
+        case .menu:
+            pickMenu()
+        case .moveTo(let key, let boundary):
+            movePicked(toText: key, boundary: boundary)
+        case .release:
+            pick.clear()
+        }
+    }
+
+    /// Un clic en la flecha de un bloque: con ⇧ elige hasta él, con ⌘ lo añade o lo quita; si ya está elegido
+    /// junto a otros, abre el menú de todo lo elegido. Devuelve si lo ha atendido (si no, sale su menú de siempre).
+    func pickTap(_ key: String) -> Bool {
+        guard let id = UUID(uuidString: key), let top = topId(id) else { return false }
+        let k = PagePieces.Key(seg: top, line: nil)
+        let flags = NSEvent.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags == .shift {
+            Journal.log("Página: ⇧+clic en la flecha de un bloque (elegir varios)")
+            pick.extend(to: k, order: pieceOrder, from: caretKey())
+            dropCaret()
+            return true
+        }
+        if flags == .command {
+            Journal.log("Página: ⌘+clic en la flecha de un bloque (elegir varios)")
+            pick.toggle(k)
+            dropCaret()
+            return true
+        }
+        if pick.keys.contains(k), pick.count > 1 {
+            pickMenu()
+            return true
+        }
+        if !pick.isEmpty { pick.clear() }
+        return false
+    }
+
+    /// ¿El clic cae en una flecha (de una línea o de un bloque)? Esos clics no sueltan lo elegido: los atiende la flecha.
+    func onHandle(_ event: NSEvent) -> Bool {
+        guard let window = event.window, let content = window.contentView else { return false }
+        if MarkdownTextView.gutterHit(event) { return true }
+        let inContent = content.convert(event.locationInWindow, from: nil)
+        let global = CGPoint(x: inContent.x, y: content.isFlipped ? inContent.y : content.bounds.height - inContent.y)
+        let origin = BlockGhost.shared.origin
+        let local = CGPoint(x: global.x - origin.x, y: global.y - origin.y)
+        return frames.values.contains { $0.contains(local) && local.x < $0.minX + 44 }
+    }
+
+    func pickAct(_ action: BlockPick.Action) {
+        let keys = pick.keys
+        guard !keys.isEmpty else { return }
+        switch action {
+        case .clear:
+            pick.clear()
+        case .copy:
+            copyPicked()
+        case .cut:
+            copyPicked()
+            deletePicked()
+        case .delete:
+            deletePicked()
+        case .duplicate:
+            let done = PagePieces.duplicate(keys, in: segments)
+            if done.skipped > 0 { Journal.log("Página: al duplicar lo elegido se saltan \(done.skipped) subpáginas o bases de datos (se duplican una a una)") }
+            guard !done.keys.isEmpty else { return }
+            Journal.log("Página: duplica \(keys.count) cosas elegidas")
+            withAnimation(.snappy(duration: 0.22)) { segments = done.segs }
+            commit()
+            pick.set(done.keys, anchor: nil)
+        case .shift(let d):
+            guard let done = PagePieces.shift(keys, by: d, in: segments) else { return }
+            Journal.log("Página: " + (d < 0 ? "sube" : "baja") + " \(keys.count) cosas elegidas")
+            withAnimation(.snappy(duration: 0.18)) { segments = done.segs }
+            commit()
+            pick.set(done.keys, anchor: nil)
+        case .grow(let d):
+            let order = pieceOrder
+            let chosen = order.indices.filter { keys.contains(order[$0]) }
+            guard let lo = chosen.first, let hi = chosen.last else { return }
+            let fixed = pick.anchor.flatMap { order.firstIndex(of: $0) } ?? lo
+            let moving = fixed == lo ? hi : lo
+            let next = max(0, min(order.count - 1, moving + d))
+            pick.set(Set(order[min(fixed, next)...max(fixed, next)]), anchor: order[fixed])
+        case .edit:
+            // Intro: se vuelve a escribir, al final de la primera línea elegida.
+            let first = pieceOrder.first { keys.contains($0) && $0.line != nil }
+            pick.clear()
+            if let first, let line = first.line { MarkdownTextView.focus(segment: first.seg, line: line) }
+        case .step(let d):
+            let order = pieceOrder
+            let chosen = order.indices.filter { keys.contains(order[$0]) }
+            guard let lo = chosen.first, let hi = chosen.last else { return }
+            let next = d < 0 ? max(0, lo - 1) : min(order.count - 1, hi + 1)
+            pick.set([order[next]], anchor: order[next])
+        }
+    }
+
+    private func copyPicked() {
+        let md = PagePieces.markdown(pick.keys, in: segments)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(md, forType: .string)
+        Journal.log("Página: copia \(pick.count) cosas elegidas")
+    }
+
+    private func deletePicked() {
+        let n = pick.count
+        let list = PagePieces.delete(pick.keys, in: segments)
+        pick.clear()
+        withAnimation(.snappy(duration: 0.22)) { segments = list }
+        commit()
+        // Una subpágina o base de datos quitada de aquí sigue existiendo: sale abajo, entre las «no enlazadas».
+        Journal.log("Página: quita \(n) cosas elegidas a la vez")
+    }
+
+    /// Lo elegido va entre dos líneas de un texto (el hueco `boundary`; tantas como líneas: al final).
+    private func movePicked(toText key: UUID, boundary: Int) {
+        guard case .text(_, let t)? = segments.first(where: { $0.id == key }) else { return }
+        let count = t.components(separatedBy: "\n").count
+        let target: PagePieces.Key? = boundary < count
+            ? PagePieces.Key(seg: key, line: max(0, boundary))
+            : PagePieces.after(PagePieces.Key(seg: key, line: count - 1), in: segments)
+        movePicked(before: target)
+    }
+
+    private func movePicked(before target: PagePieces.Key?) {
+        guard let done = PagePieces.move(pick.keys, before: target, in: segments) else { return }
+        Journal.log("Página: mueve \(pick.count) cosas elegidas a la vez")
+        withAnimation(.snappy(duration: 0.22)) { segments = done.segs }
+        commit()
+        pick.set(done.keys, anchor: nil)
+    }
+
+    /// Se suelta un bloque elegido junto a otros: todo lo elegido va ahí.
+    private func endPickedDrag() {
+        let intoText = textDrop
+        clearTextDrop()
+        let toSidebar = sideSpot != nil || sideTarget != nil
+        sideSpot = nil
+        sideTarget = nil
+        model.drag.dropTarget = nil
+        BlockGhost.shared.hint = nil
+        BlockGhost.shared.point = nil
+        let over = target
+        let how = zone
+        withAnimation(.snappy(duration: 0.2)) { dragId = nil; target = nil }
+        if toSidebar {
+            Journal.log("Página: varias cosas elegidas no se llevan a otra página arrastrando (se cortan con ⌘X y se pegan allí)")
+            return
+        }
+        if let intoText, case .text(_, let t)? = segments.first(where: { $0.id == intoText.key }) {
+            let ns = t as NSString
+            let cut = min(max(0, intoText.location), ns.length)
+            let boundary = cut >= ns.length ? t.components(separatedBy: "\n").count : ns.substring(to: cut).components(separatedBy: "\n").count - 1
+            movePicked(toText: intoText.key, boundary: boundary)
+            return
+        }
+        guard let over, let overTop = topId(over) else {
+            Journal.log("Página: suelta lo elegido sin destino (no estaba sobre otro bloque)")
+            return
+        }
+        let k = PagePieces.Key(seg: overTop, line: nil)
+        movePicked(before: how == .above || how == .left ? k : PagePieces.after(k, in: segments))
+    }
+
+    /// El menú de todo lo elegido.
+    private func pickMenu() {
+        let n = pick.count
+        var items: [PopMenu.Item?] = [
+            .init(title: "Subir", symbol: "arrow.up", action: { pickAct(.shift(-1)) }),
+            .init(title: "Bajar", symbol: "arrow.down", action: { pickAct(.shift(1)) }),
+            .init(title: "Duplicar", symbol: "plus.square.on.square", action: { pickAct(.duplicate) }),
+            .init(title: "Copiar", symbol: "doc.on.doc", action: { pickAct(.copy) }),
+            .init(title: "Cortar", symbol: "scissors", action: { pickAct(.cut) }),
+        ]
+        if pick.keys.contains(where: { $0.line != nil }) {
+            let turn = MarkdownTextView.turnInto.map { item in
+                PopMenu.Item(title: item.0, symbol: item.1, action: { changePickedLines { MarkdownTextView.turned($0, into: item.2) } })
+            }
+            items.append(.init(title: "Convertir en", symbol: "arrow.triangle.2.circlepath", action: {}, children: turn))
+            let colors = [PopMenu.Item(title: "Sin color", symbol: "circle.slash", action: { changePickedLines { MarkdownTextView.colored($0, nil) } })]
+                + SimpleTable.palette.map { name, label in
+                    PopMenu.Item(title: label, symbol: "circle.fill", action: { changePickedLines { MarkdownTextView.colored($0, name) } })
+                }
+            items.append(.init(title: "Color", symbol: "paintpalette", action: {}, children: colors))
+        }
+        items.append(nil)
+        items.append(.init(title: n == 1 ? "Eliminar" : "Eliminar las \(n) cosas elegidas", symbol: "trash", action: { pickAct(.delete) }))
+        PopMenu.show(items)
+    }
+
+    /// «Convertir en» o «Color» en todas las líneas elegidas (los bloques elegidos se quedan como están).
+    private func changePickedLines(_ change: (String) -> String) {
+        let done = PagePieces.mapLines(pick.keys, in: segments, change)
+        Journal.log("Página: cambia el tipo o el color de \(pick.keys.filter { $0.line != nil }.count) líneas elegidas")
+        segments = done.segs
+        commit()
+        pick.set(done.keys, anchor: nil)
+    }
+
+    /// Pegar Markdown con bloques dentro de un texto: el texto se parte y los bloques quedan en medio.
+    func pasteBlocks(_ md: String, into textId: UUID, range: NSRange) {
+        guard let list = PagePieces.paste(md, into: textId, range: range, in: segments) else { return }
+        pick.clear()
+        withAnimation(.snappy(duration: 0.22)) { segments = list }
+        commit()
+    }
+}
+
+/// Dónde está cada cosa en pantalla, guardado sin que la vista se repinte al cambiar.
+final class FrameBox<Key: Hashable> {
+    var frames: [Key: CGRect] = [:]
+    /// El ancho de todo el conjunto (para que el fondo de un bloque elegido mida lo mismo que el de una línea).
+    var width: CGFloat = 0
+}
+
+/// La lista de bloques de una página abierta. No avisa sola: quien la cambia decide si la página se repinta.
+@MainActor
+final class SegmentList: ObservableObject {
+    var list: [Segment] = []
 }
 
 /// Un menú que se abre donde está el ratón, para los sitios donde un botón de menú estorbaría (las asas).

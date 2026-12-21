@@ -23,6 +23,13 @@ struct MarkdownEditor: NSViewRepresentable {
     var onDropFiles: (([URL]) -> Void)? = nil
     /// Qué trozo de la página es este texto: así un bloque arrastrado puede soltarse entre dos de sus líneas.
     var segmentKey: UUID? = nil
+    /// Si se da, cada tecla llega aquí en vez de por `text`: (el texto, si ha cambiado de alto). Quien lo monta puede así
+    /// no repintar nada mientras el texto no cambie de alto.
+    var onType: ((String, Bool) -> Void)? = nil
+    /// Elegir varias líneas (y bloques) a la vez: lo que se pide desde las flechas de las líneas o con Esc.
+    var onPick: ((PickRequest) -> Void)? = nil
+    /// Pegar Markdown que lleva bloques (una tabla, una subpágina…): (lo pegado, dónde). Quien lo monta los coloca.
+    var onPasteBlocks: ((String, NSRange) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -36,6 +43,8 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.onDeleteEmpty = onDeleteEmpty
         tv.onDropFiles = onDropFiles
         tv.segmentKey = segmentKey
+        tv.onPick = onPick
+        tv.onPasteBlocks = onPasteBlocks
         tv.setMarkdown(text)
         tv.isEditable = editable
         tv.compactWhenEmpty = compactWhenEmpty
@@ -52,6 +61,8 @@ struct MarkdownEditor: NSViewRepresentable {
         tv.onDeleteEmpty = onDeleteEmpty
         tv.onDropFiles = onDropFiles
         tv.segmentKey = segmentKey
+        tv.onPick = onPick
+        tv.onPasteBlocks = onPasteBlocks
         if tv.isEditable != editable { tv.isEditable = editable }
         if tv.compactWhenEmpty != compactWhenEmpty { tv.compactWhenEmpty = compactWhenEmpty; tv.invalidateIntrinsicContentSize() }
         if context.coordinator.lastToken != reloadToken {
@@ -67,7 +78,10 @@ struct MarkdownEditor: NSViewRepresentable {
         var width: CGFloat = MarkdownTextView.knownWidth
         if tv.bounds.width >= floor { width = tv.bounds.width }
         if let asked = proposal.width, asked.isFinite, asked >= floor { width = asked }
-        return CGSize(width: width, height: tv.height(forWidth: width))
+        let size = CGSize(width: width, height: tv.height(forWidth: width))
+        // Lo que se le dice a la página para cada ancho: al escribir se compara con esto para saber si hay que recolocarla.
+        tv.told[Int((width * 2).rounded())] = size.height
+        return size
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -79,12 +93,21 @@ struct MarkdownEditor: NSViewRepresentable {
             TypingTiming.keystroke()
             let begun = CACurrentMediaTime()
             tv.restyle()
-            tv.invalidateIntrinsicContentSize()
+            // ¿Ha cambiado de alto? Solo entonces hay que recolocar lo que hay debajo en la página.
+            var reshaped: Bool
+            let width: CGFloat = tv.bounds.width
+            if width >= 160, let before = tv.told[Int((width * 2).rounded())] {
+                reshaped = abs(tv.height(forWidth: width) - before) > 0.5
+            } else {
+                reshaped = true
+            }
+            if Bench.everyKeyRebuilds { reshaped = true }
+            if reshaped { tv.invalidateIntrinsicContentSize() }
             let styled = CACurrentMediaTime()
             // Una copia propia del texto: comparar y contar sobre ella es mucho más rápido que sobre el del editor.
             var text = tv.string
             text.makeContiguousUTF8()
-            parent.text = text
+            if let onType = parent.onType { onType(text, reshaped) } else { parent.text = text }
             TypingTiming.parts(styling: styled - begun, page: CACurrentMediaTime() - styled)
         }
     }
@@ -100,6 +123,46 @@ final class MarkdownTextView: NSTextView {
     var compactWhenEmpty = false
     var onDeleteEmpty: (() -> Void)?
     var onDropFiles: (([URL]) -> Void)?
+    var onPick: ((PickRequest) -> Void)?
+    var onPasteBlocks: ((String, NSRange) -> Void)?
+    /// Las líneas de este texto que están elegidas como bloques (se pintan con un fondo verde suave).
+    var pickedLines = IndexSet() {
+        didSet { if pickedLines != oldValue { needsDisplay = true } }
+    }
+    /// Lo elegido ahora en la página: un texto que aparece después (al rehacerse la página) se pinta ya con ello.
+    private static var picked: Set<PagePieces.Key> = []
+
+    /// Pinta en cada texto de la página las líneas elegidas.
+    static func showPicked(_ keys: Set<PagePieces.Key>) {
+        picked = keys
+        for view in live.allObjects { view.takePicked() }
+    }
+
+    /// La línea donde está el cursor.
+    var caretLine: Int { lineIndex(at: selectedRange().location) }
+
+    /// Pone el cursor al final de una línea de un texto de la página.
+    static func focus(segment: UUID, line: Int) {
+        guard let view = live.allObjects.first(where: { $0.segmentKey == segment && $0.window != nil }) else { return }
+        view.window?.makeFirstResponder(view)
+        let next = line + 1 < view.lines.count ? view.lineStart(line + 1) - 1 : (view.string as NSString).length
+        view.setSelectedRange(NSRange(location: max(0, next), length: 0))
+    }
+
+    /// ¿El clic cae en la columna del «+» y la flecha de alguna línea de un texto de la página?
+    static func gutterHit(_ event: NSEvent) -> Bool {
+        live.allObjects.contains { view in
+            guard view.window === event.window, view.segmentKey != nil, !view.isHiddenOrHasHiddenAncestor else { return false }
+            let p = view.convert(event.locationInWindow, from: nil)
+            return view.bounds.contains(p) && view.visibleRect.contains(p) && p.x < gutter - 2
+        }
+    }
+
+    private func takePicked() {
+        guard let key = segmentKey else { return }
+        let lines = Self.picked.isEmpty ? IndexSet() : IndexSet(Self.picked.filter { $0.seg == key }.compactMap(\.line))
+        if pickedLines != lines { pickedLines = lines }
+    }
 
     // MARK: Soltar cosas del Finder
 
@@ -234,6 +297,9 @@ final class MarkdownTextView: NSTextView {
     private var checkboxes: [(range: NSRange, checked: Bool)] = []
     private var decor = MarkdownStyler.Decorations()
     private var lastWidth: CGFloat = 0
+    /// El alto que se le ha dicho a la página para cada ancho (en medios puntos). Con el del ancho que tiene ahora se sabe
+    /// si una tecla le cambia el alto y hay que recolocar lo de debajo.
+    var told: [Int: CGFloat] = [:]
     /// El ancho con el que se colocó por última vez un texto cualquiera: sirve de primera apuesta para el siguiente.
     static var knownWidth: CGFloat = 680
     /// Alturas ya medidas con el texto tal como está (por ancho). Abrir una página pregunta varias veces la misma
@@ -740,7 +806,7 @@ final class MarkdownTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { Self.live.add(self) } else { Self.live.remove(self) }
+        if window != nil { Self.live.add(self); takePicked() } else { Self.live.remove(self) }
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
         guard window != nil else { return }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
@@ -755,6 +821,23 @@ final class MarkdownTextView: NSTextView {
     }
 
     private func gutterClick(_ event: NSEvent, at p: NSPoint, line: Int) {
+        // En la flecha: ⇧ elige desde lo ya elegido (o desde el cursor) hasta esta línea; ⌘ la añade o la quita.
+        if p.x >= Self.plusEdge, let onPick {
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if flags == .shift || flags == .command {
+                _ = window?.nextEvent(matching: [.leftMouseUp])
+                Journal.log("Texto: " + (flags == .shift ? "⇧" : "⌘") + "+clic en la flecha de la línea \(line + 1) (elegir varias)")
+                onPick(flags == .shift ? .extend(line) : .toggle(line))
+                return
+            }
+            // Una línea ya elegida: su flecha lleva todo lo elegido (arrastrar) o abre el menú de todo ello (clic).
+            if pickedLines.contains(line) {
+                handleMouseDown(event, line: line, picked: true)
+                return
+            }
+        }
+        // Un clic normal en otra flecha o en el «+» deja de elegir.
+        if !Self.picked.isEmpty { onPick?(.release) }
         // La flecha y el «+» van a la línea que se pulsa, y ahí se quedan.
         if window?.firstResponder !== self || !selectedLines.contains(line) {
             window?.makeFirstResponder(self)
@@ -955,6 +1038,43 @@ final class MarkdownTextView: NSTextView {
                 NSBezierPath(roundedRect: NSRect(x: textContainerInset.width - 5, y: box.minY + textContainerInset.height,
                                                  width: bounds.width - textContainerInset.width * 2 + 10, height: max(box.height - 2, 8)),
                              xRadius: 4, yRadius: 4).fill()
+            }
+        }
+        // Líneas elegidas como bloques (varias a la vez, como en Notion): un fondo verde suave de lado a lado,
+        // centrado en la letra (sin el aire de debajo del párrafo) y del mismo ancho que el de los bloques.
+        if !pickedLines.isEmpty, let lm = layoutManager {
+            let length = (string as NSString).length
+            Theme.greenNS.withAlphaComponent(0.16).setFill()
+            var lastBottom = -CGFloat.infinity
+            for i in pickedLines {
+                let start = lineStart(i)
+                var band: NSRect
+                if start >= length {
+                    band = lm.extraLineFragmentUsedRect
+                    if band.height == 0 { continue }
+                } else {
+                    let end = i + 1 < cachedStarts.count ? cachedStarts[i + 1] - 1 : length
+                    let last = min(max(start, end - 1), length - 1)
+                    let top = lm.lineFragmentUsedRect(forGlyphAt: lm.glyphIndexForCharacter(at: start), effectiveRange: nil)
+                    let bottom = lm.lineFragmentUsedRect(forGlyphAt: lm.glyphIndexForCharacter(at: last), effectiveRange: nil)
+                    band = top.union(bottom)
+                    if let image = imageRect(line: i) {
+                        // De una imagen se ve la imagen (su línea no): el fondo la rodea a ella.
+                        band = NSRect(x: band.minX, y: image.minY - textContainerInset.height, width: band.width, height: image.height)
+                    } else if end < length,
+                              let style = textStorage?.attribute(.paragraphStyle, at: last, effectiveRange: nil) as? NSParagraphStyle {
+                        // Sin el interlineado de debajo (la última línea no lo lleva): todas las bandas igual de altas.
+                        band.size.height = max(band.height - style.lineSpacing, 4)
+                    }
+                }
+                var r = NSRect(x: textContainerInset.width - 6, y: band.minY + textContainerInset.height - 6,
+                               width: bounds.width - textContainerInset.width * 2 + 12, height: band.height + 12)
+                // Dos fondos seguidos nunca se pisan (se vería una raya más clara donde se juntan).
+                if r.minY < lastBottom + 2 { r.size.height -= lastBottom + 2 - r.minY; r.origin.y = lastBottom + 2 }
+                guard r.height > 2 else { continue }
+                lastBottom = r.maxY
+                guard r.intersects(rect) else { continue }
+                NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
             }
         }
         // Bloques de código: una caja, como en Notion
@@ -1265,7 +1385,7 @@ final class MarkdownTextView: NSTextView {
     }
 
     /// Clic en el asa: menú. Arrastrar el asa: mover la línea.
-    private func handleMouseDown(_ event: NSEvent, line: Int, click: (() -> Void)? = nil) {
+    private func handleMouseDown(_ event: NSEvent, line: Int, click: (() -> Void)? = nil, picked: Bool = false) {
         let start = convert(event.locationInWindow, from: nil)
         var dragging = false
         var target: MarkdownTextView?
@@ -1294,7 +1414,17 @@ final class MarkdownTextView: NSTextView {
         target?.dropBoundary = nil
         dropBoundary = nil
         guard dragging else {
+            if picked { onPick?(.menu); return }
             if let click { click() } else { showLineMenu(line, at: start) }
+            return
+        }
+        if picked {
+            // Lo elegido va junto adonde se suelte (dentro de este texto o de otro de la página).
+            guard let target, let boundary, let key = target.segmentKey else {
+                Journal.log("Texto: arrastra lo elegido y lo suelta sin destino válido")
+                return
+            }
+            onPick?(.moveTo(key, boundary))
             return
         }
         guard let target, let boundary, lines.indices.contains(line) else {
@@ -1453,7 +1583,7 @@ final class MarkdownTextView: NSTextView {
         menu.popUp(positioning: nil, at: NSPoint(x: p.x, y: p.y + 6), in: self)
     }
 
-    private static let turnInto: [(String, String, String)] = [
+    static let turnInto: [(String, String, String)] = [
         ("Texto", "text.alignleft", ""), ("Título grande", "textformat.size.larger", "# "),
         ("Título mediano", "textformat.size", "## "), ("Título pequeño", "textformat.size.smaller", "### "),
         ("Lista", "list.bullet", "- "), ("Lista numerada", "list.number", "1. "),
@@ -1477,29 +1607,49 @@ final class MarkdownTextView: NSTextView {
     @objc private func lineColor(_ s: NSMenuItem) {
         var ls = lines
         guard ls.indices.contains(menuLine) else { return }
-        var l = ls[menuLine]
+        ls[menuLine] = Self.colored(ls[menuLine], s.tag >= 0 && s.tag < SimpleTable.palette.count ? SimpleTable.palette[s.tag].0 : nil)
+        replaceAll(ls, caretLine: min(menuLine + 1, ls.count - 1))
+    }
+
+    /// La línea con ese color de fondo (sin color: se le quita).
+    static func colored(_ line: String, _ color: String?) -> String {
+        var l = line
         let ns = l as NSString
         if let m = MarkdownStyler.tint.firstMatch(in: l, range: NSRange(location: 0, length: ns.length)) { l = ns.substring(to: m.range.location) }
-        if s.tag >= 0, s.tag < SimpleTable.palette.count { l += " {\(SimpleTable.palette[s.tag].0)}" }
-        ls[menuLine] = l
-        replaceAll(ls, caretLine: min(menuLine + 1, ls.count - 1))
+        if let color { l += " {\(color)}" }
+        return l
+    }
+
+    /// La línea convertida en otro tipo («# », «- [ ] »…), con su sangría y su texto.
+    static func turned(_ line: String, into prefix: String) -> String {
+        let l = line as NSString
+        let m = blockPrefix.firstMatch(in: line, range: NSRange(location: 0, length: l.length))
+        let indent = m.map { l.substring(with: $0.range(at: 1)) } ?? ""
+        let rest = l.substring(from: m?.range.length ?? 0)
+        return indent + prefix + rest
     }
     @objc private func lineUp(_ s: Any?) { if menuLine > 0 { moveLine(menuLine, toBoundary: menuLine - 1) } }
     @objc private func lineDown(_ s: Any?) { if menuLine < lines.count - 1 { moveLine(menuLine, toBoundary: menuLine + 2) } }
     @objc private func lineTurn(_ s: NSMenuItem) {
         var ls = lines
         guard ls.indices.contains(menuLine) else { return }
-        let l = ls[menuLine] as NSString
-        let m = Self.blockPrefix.firstMatch(in: l as String, range: NSRange(location: 0, length: l.length))
-        let indent = m.map { l.substring(with: $0.range(at: 1)) } ?? ""
-        let rest = l.substring(from: m?.range.length ?? 0)
-        ls[menuLine] = indent + Self.turnInto[s.tag].2 + rest
+        ls[menuLine] = Self.turned(ls[menuLine], into: Self.turnInto[s.tag].2)
         replaceAll(ls, caretLine: menuLine)
     }
 
     // ⌘⇧↑ / ⌘⇧↓ (o ⌥⇧↑ / ⌥⇧↓) mueven la línea actual
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Esc escribiendo: las líneas donde está el cursor quedan elegidas como bloques (como en Notion). Desde ahí,
+        // ⇧↑ / ⇧↓ eligen más, Borrar las quita, ⌘C / ⌘X / ⌘D copian, cortan o duplican, y Esc lo suelta.
+        if event.keyCode == 53, flags.intersection([.command, .shift, .option, .control]).isEmpty, isEditable,
+           let onPick, segmentKey != nil, !hasMarkedText() {
+            let range = selectedLines
+            Journal.log("Texto: Esc elige como bloques las líneas \(range.lowerBound + 1)–\(range.upperBound + 1)")
+            window?.makeFirstResponder(nil)
+            onPick(.lines(range))
+            return
+        }
         if (flags == [.command, .shift] || flags == [.option, .shift]) && (event.keyCode == 126 || event.keyCode == 125) {
             let line = lineIndex(at: selectedRange().location)
             if event.keyCode == 126, line > 0 { moveLine(line, toBoundary: line - 1) }
@@ -1989,6 +2139,12 @@ final class MarkdownTextView: NSTextView {
            let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
            let png = rep.representation(using: .png, properties: [:]), let path = saveImage?(png, "imagen.png") {
             insertText("![imagen](\(path))\n", replacementRange: selectedRange())
+            return
+        }
+        // Markdown con bloques (copiado de varios bloques, o una tabla de otro sitio): se monta ya como bloques.
+        if let onPasteBlocks, let md = pb.string(forType: .string), PagePieces.hasBlocks(md) {
+            Journal.log("Texto: pega Markdown con bloques (\(md.components(separatedBy: "\n").count) líneas)")
+            onPasteBlocks(md, selectedRange())
             return
         }
         pasteAsPlainText(sender)
