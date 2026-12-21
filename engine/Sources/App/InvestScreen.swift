@@ -800,6 +800,8 @@ private struct DetailSheet: View {
 struct HomeMarkets: View {
     @EnvironmentObject var market: MarketStore
     @EnvironmentObject var model: AppModel
+    /// Cuántas tarjetas caben en una fila con el ancho de ahora.
+    @State private var slots = 6
 
     var body: some View {
         if !market.data.watch.isEmpty {
@@ -809,13 +811,30 @@ struct HomeMarkets: View {
                     Spacer()
                     Button("Ver todo") { model.route = .invest }.buttonStyle(.borderless)
                 }
-                AdaptiveGrid(minimum: 190, maximum: 260, spacing: 12) {
-                    ForEach(market.data.watch.prefix(6)) { item in
+                // Una sola fila, como Noticias: cuanto más ancha la ventana, más tarjetas entran; el resto, en «Ver todo».
+                AdaptiveGrid(minimum: Self.card, maximum: 260, spacing: Self.gap) {
+                    ForEach(market.data.watch.prefix(slots)) { item in
                         WatchCard(item: item, onOpen: { model.route = .invest })
                     }
                 }
+                .background(GeometryReader { geo in
+                    Color.clear.onChange(of: geo.size.width, initial: true) { _, width in
+                        let fit = Self.fit(in: width)
+                        if fit != slots { slots = fit }
+                    }
+                })
             }
             .homeBlock()
         }
+    }
+
+    /// Ancho mínimo de una tarjeta y separación entre tarjetas.
+    static let card: CGFloat = 190
+    static let gap: CGFloat = 12
+
+    /// Cuántas tarjetas caben en una fila de este ancho (al menos una).
+    static func fit(in width: CGFloat) -> Int {
+        guard width.isFinite, width > 0 else { return 1 }
+        return max(1, Int((width + gap) / (card + gap)))
     }
 }
