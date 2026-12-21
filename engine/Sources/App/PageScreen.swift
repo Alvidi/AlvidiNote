@@ -481,6 +481,8 @@ struct PageScreen: View {
                 Button { showHistory = true } label: { Label("Historial", systemImage: "clock.arrow.circlepath") }
                     .help("Versiones anteriores de esta página")
             }
+            // La estrella de favoritos (ver Favorites.swift).
+            ToolbarItem(placement: .primaryAction) { FavoriteStar(id: id, title: { model.title(id) }) }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Toggle(isOn: Binding(get: { locked }, set: { setLocked($0) })) {

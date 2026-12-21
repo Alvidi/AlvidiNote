@@ -88,6 +88,8 @@ struct Sidebar: View {
                 NavRow(title: "Notas rápidas", symbol: "note.text", selected: model.route == .notes, block: "notas") { model.route = .notes }
                 NavRow(title: "Prensa", symbol: "newspaper", selected: model.route == .news, block: "prensa") { model.route = .news }
 
+                // Las páginas marcadas con la estrella, arriba (solo si hay alguna). Ver Favorites.swift.
+                FavoritesSection()
                 Text("Páginas").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     .padding(.leading, 10).padding(.top, 14).padding(.bottom, 4)
                 ForEach(model.sidebarChildren(of: nil)) { page in
@@ -340,6 +342,8 @@ struct TreeRow: View {
 
     @ViewBuilder
     private var menu: some View {
+        FavoriteMenuItem(id: page.id, title: page.displayTitle)
+        Divider()
         if !page.isLocked {
             Button("Cambiar el nombre") { newName = page.title; renaming = true }
         }

@@ -1,12 +1,13 @@
 // Cómo tienes organizada la app (el orden de Inicio, qué bloques están encogidos o quitados, los filtros de
-// Prensa, qué calendarios ocultas, qué páginas están desplegadas…) se guarda también dentro de la carpeta de
+// Prensa, qué calendarios ocultas, qué páginas están desplegadas, tus favoritos…) se guarda también dentro de la carpeta de
 // datos, en organizacion.json. Así, al llevarte la carpeta a otro Mac, todo aparece colocado como lo tenías.
 import Foundation
 
 enum PrefsMirror {
     /// Las preferencias que viajan con los datos.
     static let keys = ["inicioOrden", "inicioEncogidos", "inicioQuitados", "prensaFiltro", "prensaVistas",
-                       "calendarioVista", "calendariosOcultos", "expanded", "emojisRecientes", "proyectoEncogidos"]
+                       "calendarioVista", "calendariosOcultos", "expanded", "emojisRecientes", "proyectoEncogidos",
+                       FavoriteList.key]
     private static var folder: URL?
     private static var observer: NSObjectProtocol?
     private static var pending: DispatchWorkItem?

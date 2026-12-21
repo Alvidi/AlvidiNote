@@ -136,7 +136,7 @@ struct Tools {
         let optionColors = Tools.optionColors
         let pid = s("id de la página (o su título exacto)")
         return [
-            tool("outline", "Índice de páginas", "Árbol de páginas con sus ids. Sin `from` empieza desde la raíz.",
+            tool("outline", "Índice de páginas", "Árbol de páginas con sus ids. Sin `from` empieza desde la raíz, y antes van los favoritos del usuario (las páginas que tiene arriba en la barra lateral).",
                  ["from": s("id o título de la página desde la que listar"), "depth": n("niveles (por defecto 3)")], readOnly: true),
             tool("search", "Buscar", "Busca en títulos, contenido y propiedades. Con varias palabras encuentra las páginas que las tienen todas, vayan o no seguidas. Devuelve id, ruta y un fragmento.",
                  ["query": str, "limit": n("máximo de resultados (10)")], required: ["query"], readOnly: true),
@@ -505,7 +505,8 @@ struct Tools {
     }
 
     func outline(from: String?, depth: Int) -> String {
-        let all = store.list().filter { !$0.archived }
+        let everything = store.list()
+        let all = everything.filter { !$0.archived }
         let byParent = Dictionary(grouping: all, by: { $0.parent ?? "" })
         var lines: [String] = []
         func walk(_ id: String?, _ level: Int) {
@@ -519,6 +520,14 @@ struct Tools {
         }
         walk(from, 0)
         if lines.isEmpty { return from == nil ? "El cuaderno está vacío. Crea la primera página con create_page." : "(sin subpáginas)" }
+        // Desde la raíz, primero los favoritos (están en organizacion.json; solo los pone el usuario, desde la app).
+        if from == nil {
+            let favorites = FavoriteList.visible(FavoriteList.read(dataDir: store.root), in: everything)
+            if !favorites.isEmpty {
+                return "Favoritos del usuario (arriba en su barra lateral):\n" + favorites.map { "- \(label($0)) [\($0.id)]" }.joined(separator: "\n")
+                    + "\n\nTodas las páginas:\n" + lines.joined(separator: "\n")
+            }
+        }
         return lines.joined(separator: "\n")
     }
 

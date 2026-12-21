@@ -25,6 +25,7 @@ Una página es un documento. Puede tener otras páginas dentro, sin límite.
 - **Ordenar**: arrastra las páginas en la barra lateral para cambiarlas de sitio o meterlas dentro de otra.
 - **Color**: botón derecho sobre una página en la barra lateral → «Color». Sirve para distinguir proyectos de un vistazo.
 - **Cambiar el nombre** sin abrirla: tres puntos o botón derecho en la barra lateral → «Cambiar el nombre».
+- **Favoritos**: la estrella ☆ de arriba a la derecha de una página (o botón derecho en la barra lateral → «Añadir a favoritos») la pone en «Favoritos», encima de «Páginas». Se ordenan arrastrándolas y se quitan con la misma estrella o con el botón derecho. Es solo un atajo: la página sigue en su sitio.
 - **Opciones**: al pasar el ratón por una página salen tres puntos «···» con lo mismo que el botón derecho. Pasa igual en casi todo: subpáginas, noticias, lo que hay dentro de un cubo.
 - **Bloquear**: menú «···» → «Bloquear página», para leerla sin cambiarla por accidente.
 

@@ -42,6 +42,7 @@ enum DataTests {
         blocks()
         connector(box)
         server(box)
+        favorites(box)
         return finish()
     }
 
@@ -397,6 +398,69 @@ enum DataTests {
         let codeSegs = Segments.parse(code)
         check("Bloques: dentro de un bloque de código no se reconoce nada y no cambia nada",
               Segments.serialize(codeSegs) == code && codeSegs.filter { !$0.isText }.count == 1, shown(Segments.serialize(codeSegs)))
+    }
+
+    // MARK: Favoritos de la barra lateral
+
+    /// Las cuentas de los favoritos (añadir, quitar, cambiar de sitio, cuáles se ven) y lo que el conector cuenta de
+    /// ellos. No pasan por las preferencias de la app: escriben su propio organizacion.json en la carpeta temporal.
+    private static func favorites(_ box: URL) {
+        var list: [String] = []
+        for id in ["a", "b", "c"] { list = FavoriteList.toggled(list, id) }
+        check("Favoritos: se añaden al final, en el orden en que se marcan", list == ["a", "b", "c"], "\(list)")
+        check("Favoritos: marcar otra vez la quita y deja las demás en su sitio", FavoriteList.toggled(list, "b") == ["a", "c"])
+        let moves: [(String, Int, [String])] = [("a", 3, ["b", "c", "a"]), ("c", 0, ["c", "a", "b"]), ("a", 2, ["b", "a", "c"]),
+                                                ("c", 1, ["a", "c", "b"]), ("b", 1, list), ("b", 2, list), ("z", 0, list)]
+        let wrong = moves.filter { FavoriteList.moved(list, $0.0, toGap: $0.1) != $0.2 }.map { "\($0.0)→\($0.1)" }
+        check("Favoritos: arrastrar lleva cada una al hueco donde se suelta (y junto a sí misma no cambia nada)", wrong.isEmpty, wrong.joined(separator: ", "))
+        check("Favoritos: viajan con los datos en organizacion.json", PrefsMirror.keys.contains(FavoriteList.key))
+
+        let root = box.appendingPathComponent("favoritos", isDirectory: true)
+        guard let store = try? Store(root: root) else { check("Favoritos: se abre una carpeta nueva", false); return }
+        let tools = Tools(store: store)
+        func outline() -> String { (try? tools.call("outline", [:])) ?? "" }
+        do {
+            let a = try store.create(title: "Proyecto A").meta.id
+            let b = try store.create(title: "Proyecto B").meta.id
+            let inside = try store.create(title: "Dentro de B", parent: b).meta.id
+            let c = try store.create(title: "Proyecto C").meta.id
+            let plain = outline()
+            check("Favoritos: sin favoritos, el índice del conector es el de siempre", !plain.contains("Favoritos") && plain.contains("Proyecto A"), shown(plain))
+
+            let before = picture(store.pagesDir)
+            let saved: [String: Any] = [FavoriteList.key: [c, "noexiste01", inside, a, c], "expanded": [b]]
+            try JSONSerialization.data(withJSONObject: saved, options: [.prettyPrinted, .sortedKeys])
+                .write(to: root.appendingPathComponent("organizacion.json"))
+            check("Favoritos: se leen de organizacion.json tal cual, en su orden", FavoriteList.read(dataDir: root) == [c, "noexiste01", inside, a, c])
+            let shownIds = FavoriteList.visible(FavoriteList.read(dataDir: root), in: store.list()).map(\.id)
+            check("Favoritos: se ven en su orden, sin las que no existen y sin repetir", shownIds == [c, inside, a], "\(shownIds)")
+
+            let text = outline()
+            let head = text.components(separatedBy: "Todas las páginas:").first ?? ""
+            let order = ["Proyecto C", "Dentro de B", "Proyecto A"].compactMap { head.range(of: $0)?.lowerBound }
+            check("Favoritos: el conector los da arriba del índice, en su orden y con sus ids",
+                  text.hasPrefix("Favoritos del usuario") && order.count == 3 && order == order.sorted() && head.contains("[\(c)]")
+                    && !head.contains("Proyecto B") && text.contains("Todas las páginas:"), shown(text))
+            check("Favoritos: el índice desde una página no los repite", !((try? tools.call("outline", ["from": b])) ?? "").contains("Favoritos"))
+
+            try store.update(b) { $0.meta.archived = true }
+            store.forgetRecent()
+            let afterArchive = FavoriteList.visible(FavoriteList.read(dataDir: root), in: store.list()).map(\.id)
+            check("Favoritos: los de dentro de algo archivado no se ven", afterArchive == [c, a], "\(afterArchive)")
+            try store.update(b) { $0.meta.archived = false }
+            store.forgetRecent()
+            let back = FavoriteList.visible(FavoriteList.read(dataDir: root), in: store.list()).map(\.id)
+            check("Favoritos: al sacarlo del Archivo vuelven a su sitio", back == [c, inside, a], "\(back)")
+
+            try "{ esto no es JSON".write(to: root.appendingPathComponent("organizacion.json"), atomically: true, encoding: .utf8)
+            check("Favoritos: con organizacion.json estropeado no hay ninguno (y el índice sale igual)",
+                  FavoriteList.read(dataDir: root).isEmpty && !outline().contains("Favoritos"))
+            // Archivar y desarchivar B sí cambia su archivo; lo que no puede es cambiar ninguna otra página.
+            let touched = changed(before, picture(store.pagesDir)).filter { $0 != b + ".md" }
+            check("Favoritos: leerlos y dar el índice no tocan ninguna página", touched.isEmpty, touched.joined(separator: ", "))
+        } catch {
+            check("Favoritos: sin errores inesperados", false, error.localizedDescription)
+        }
     }
 
     // MARK: Conector de los asistentes (las herramientas, desde dentro)
