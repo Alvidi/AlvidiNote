@@ -71,6 +71,18 @@ enum SelfTest {
             check("Enlace: el corchete y la dirección se esconden", attr(tv, .mdSpan, 5) != nil && attr(tv, .mdSpan, 12) != nil)
         }
         do {
+            // Enlaces a otras páginas (el menú «@»): Markdown normal, «[Título](id.md)», que lleva a la página y no a una web.
+            let tv = editor("ve a [Mi página](abc12345.md) ya")
+            check("Enlace a página: el corchete y el id se esconden", attr(tv, .mdSpan, 5) != nil && attr(tv, .mdSpan, 15) != nil && attr(tv, .mdSpan, 7) == nil)
+            check("Enlace a página: lleva a esa página", attr(tv, .link, 7).flatMap { PageRef.id(fromLink: $0) } == "abc12345")
+            check("Enlace a página: se encuentra en un texto (y no las imágenes ni las webs)",
+                  PageRef.targets(in: "a [x](abc12345.md) b ![i](../adjuntos/f.png) [w](https://x.es) [y](otra5678.md)") == ["abc12345", "otra5678"])
+            check("Enlace a página: un título con corchetes no rompe el Markdown", PageRef.markdown(title: "a [b]", id: "abc12345") == "[a (b)](abc12345.md)")
+            let renamed = PageRef.retitle("[Viejo](abc12345.md) y [otro texto](abc12345.md)", id: "abc12345", from: "Viejo", to: "Nuevo")
+            check("Enlace a página: al renombrar cambia solo el que llevaba el nombre de antes",
+                  renamed == "[Nuevo](abc12345.md) y [otro texto](abc12345.md)", shown(renamed))
+        }
+        do {
             // Fallo del 10 dic: anulados al principio de la línea, se comían el hueco de la línea de arriba.
             let tv = editor("**Hecho** ya")
             let font = attr(tv, .font, 0) as? NSFont

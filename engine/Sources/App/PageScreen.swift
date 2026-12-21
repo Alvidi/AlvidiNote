@@ -411,6 +411,9 @@ struct PageScreen: View {
                 .disabled(locked)
                 .padding(.bottom, 6)
 
+                // «N páginas enlazan aquí» (solo si alguna la enlaza en su texto).
+                Backlinks(id: id)
+
                 if let db = doc.parentDb {
                     RowProperties(doc: doc, db: db)
                         .padding(.top, 10)

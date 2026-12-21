@@ -27,7 +27,7 @@ AlvidiNote.app/Contents/MacOS/AlvidiNote mcp
 | `about` | Explica qué es cada sección y qué herramienta usar |
 | `outline` | Árbol de páginas con sus ids |
 | `search` | Busca en títulos, contenido y propiedades |
-| `read_page` | Lee una página, o una base de datos como tabla. Las largas, por trozos |
+| `read_page` | Lee una página, o una base de datos como tabla. Las largas, por trozos. Al final dice qué páginas la enlazan («Enlazan aquí») |
 | `create_page` / `update_page` | Crea o edita páginas en Markdown. `update_page` también cambia solo un trozo: un texto por otro (`find` + `replace`) o lo que hay bajo un título (`section`). El icono es un emoji o una imagen del Mac |
 | `edit_table` | Cambia una celda, añade o quita una fila de una tabla escrita en el texto de una página. Las columnas se nombran sin su marca de color; un salto de línea dentro de una celda se escribe `<br>` |
 | `page_history` / `restore_page` | Enseña las copias guardadas de una página y vuelve a una de ellas. Antes de cada cambio de un asistente se guarda copia |
@@ -44,6 +44,8 @@ AlvidiNote.app/Contents/MacOS/AlvidiNote mcp
 | `invest_list` / `invest_search` / `invest_add` / `invest_remove` | Inversiones: qué sigues y en qué carteras |
 
 Donde se pide un id vale también el título exacto de la página.
+
+Para enlazar otra página dentro del texto se escribe `[Título](id.md)`: es lo mismo que pone el menú «@» de la app.
 
 ## Lo que no puede hacer
 

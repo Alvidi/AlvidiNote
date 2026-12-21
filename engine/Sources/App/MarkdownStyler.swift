@@ -399,7 +399,10 @@ enum MarkdownStyler {
         for m in link.matches(in: line, range: local) {
             let target = (line as NSString).substring(with: m.range(at: 2))
             storage.addAttribute(.foregroundColor, value: marker, range: abs(m.range))
-            if let url = URL(string: target), url.scheme != nil {
+            if let page = PageRef.id(fromTarget: target), let url = PageRef.url(page) {
+                // Un enlace a otra página del cuaderno («[Título](id.md)», lo que pone el menú «@»): al pulsarlo se abre.
+                storage.addAttribute(.link, value: url, range: abs(m.range(at: 1)))
+            } else if let url = URL(string: target), url.scheme != nil {
                 storage.addAttribute(.link, value: url, range: abs(m.range(at: 1)))
             } else {
                 storage.addAttribute(.foregroundColor, value: Theme.greenNS, range: abs(m.range(at: 1)))

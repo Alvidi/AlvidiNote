@@ -185,6 +185,8 @@ final class AppModel: ObservableObject {
         var quiet = false
         if onlyStamps, case .page = route { quiet = true }
         if !quiet { objectWillChange.send() }
+        // Enlaces entre páginas: títulos cambiados y archivos que releer («Enlazan aquí»), en segundo plano.
+        PageLinks.shared.pagesChanged(self, old: byId, new: fresh)
         pages = fresh
         reindex()
     }

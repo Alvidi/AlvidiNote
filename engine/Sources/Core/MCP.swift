@@ -3,7 +3,7 @@
 import Foundation
 
 enum MCPServer {
-    static let version = "0.14.2"
+    static let version = "0.15.0"
 
     /// Lo primero que lee un agente al conectarse: corto y directo.
     static let guide = """
@@ -19,6 +19,7 @@ enum MCPServer {
     - ICONOS: un emoji en `icon`, o una imagen del Mac con `icon_image` (ruta completa). Si el original lleva un icono que no es emoji ni imagen (los propios de Notion), pon el emoji que más se parezca.
     - TABLAS en el texto: son tablas Markdown. Para dar color de fondo a una celda, empiézala por el color entre llaves: `{blue} texto` (gray, brown, orange, yellow, green, blue, purple, pink, red). Para un salto de línea dentro de una celda, escribe `<br>`.
     - DESPLEGABLES (un título que esconde su texto; los «toggle» de Notion): una línea `<!-- desplegable: Título -->`, debajo el texto en Markdown y, para cerrar, `<!-- /desplegable -->`. DESTACADOS (los «callout»): `<!-- destacado: 💡 | blue -->`, el texto, y `<!-- /destacado -->` (icono y color: gray, brown, orange, yellow, green, blue, purple, pink, red).
+    - ENLACES A OTRAS PÁGINAS dentro del texto (las menciones «@» de Notion): `[Título](ID.md)`, con el título y el id de la página (el id es el nombre de su archivo). Es lo que pone el usuario al escribir @ en una página. Para enlazar una página desde el texto, escríbelo así. `read_page` dice al final qué páginas enlazan a la que lees («Enlazan aquí»).
     - ETIQUETAS de una base de datos (select): su color se da al crearla, con {name, color}, o después con `set_options`.
     - MAQUETAR una página (lo que el usuario hace con «/»). Cada bloque es una línea propia, con una línea en blanco antes y después:
       · Cubo (una caja con título que agrupa bloques): `<!-- cubo: Título -->`, dentro las líneas de sus bloques y, para cerrar, `<!-- /cubo -->`. Dentro solo van bloques (subpáginas, bases de datos, enlaces), no texto.
@@ -568,6 +569,10 @@ struct Tools {
         let kids = store.children(of: id)
         if !kids.isEmpty {
             out.append("Subpáginas:\n" + kids.map { "- \(label($0)) [\($0.id)]\($0.isDatabase ? " (base de datos)" : "")" }.joined(separator: "\n"))
+        }
+        let fans = store.pagesLinking(to: id)
+        if !fans.isEmpty {
+            out.append("Enlazan aquí (páginas con un enlace a esta en su texto):\n" + fans.map { "- \(label($0)) [\($0.id)]" }.joined(separator: "\n"))
         }
         return out.joined(separator: "\n\n")
     }

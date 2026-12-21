@@ -40,6 +40,15 @@ También puedes **arrastrar una carpeta o un archivo desde el Finder** a la pág
 
 Una subpágina colocada en la página puede llevar **color de fondo**: en su menú (los tres puntos o el botón derecho) → «Color».
 
+### Enlazar otras páginas: «@»
+
+Como en Notion, escribe **@** (o **[[**) en cualquier parte del texto y busca una página por su nombre: sale un menú con las que encajan mientras escribes. **↑ / ↓** para moverte, **Intro** o **Tab** para ponerla, **Esc** para dejar la @ como texto. Sin escribir nada salen las últimas que has tocado. Una @ pegada a una palabra (un correo, por ejemplo) no abre el menú.
+
+- El enlace se ve con el nombre de la página. **Un clic la abre**; con ⌘, en una pestaña nueva.
+- En la página enlazada, debajo del título, sale **«N páginas enlazan aquí»**: púlsalo para ver cuáles y abrirlas. Si ninguna la enlaza, no sale nada.
+- Si cambias el nombre de una página, los enlaces que llevaban el nombre de antes se ponen al día solos.
+- En el archivo es Markdown normal, `[Título](id.md)`: lo entienden los agentes y cualquier visor de Markdown.
+
 ### Desplegables y destacados
 
 - **Desplegable**: un título con flecha que esconde su texto. Sirve para recoger secciones largas.
@@ -216,6 +225,7 @@ Escribiendo en una página, con las mismas teclas que Notion:
 | Negrita · cursiva | ⌘B · ⌘I |
 | Tachado · código | ⇧⌘S · ⌘E |
 | Poner, cambiar o quitar un enlace | ⌘K |
+| Enlazar otra página | @ (o [[) |
 | Texto normal | ⌥⌘0 |
 | Título grande, mediano, pequeño | ⌥⌘1, ⌥⌘2, ⌥⌘3 |
 | Casilla · lista · lista numerada | ⌥⌘4 · ⌥⌘5 · ⌥⌘6 |

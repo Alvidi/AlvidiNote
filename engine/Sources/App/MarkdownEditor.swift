@@ -403,6 +403,7 @@ final class MarkdownTextView: NSTextView {
     override func resignFirstResponder() -> Bool {
         let ok = super.resignFirstResponder()
         if ok, FormatBar.shared.owner === self { FormatBar.shared.hide() }
+        if ok { PagePicker.shared.hide(ifOwner: self) }
         if ok { focused = false; DispatchQueue.main.async { [weak self] in self?.restyle(); Self.live.allObjects.forEach { $0.redrawGutter() } } }
         if ok, compactWhenEmpty { invalidateIntrinsicContentSize() }
         return ok
@@ -590,6 +591,7 @@ final class MarkdownTextView: NSTextView {
         lastCaret = selectedRange().location
         lastSelection = selectedRange()
         updateFormatBar()
+        PagePicker.shared.follow(self)
         redrawGutter()
         guard focused else { return }
         let ns = string as NSString
@@ -794,6 +796,7 @@ final class MarkdownTextView: NSTextView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil, FormatBar.shared.owner === self { FormatBar.shared.hide() }
+        if newWindow == nil { PagePicker.shared.hide(ifOwner: self) }
         if newWindow == nil, let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
     }
 
@@ -1246,6 +1249,7 @@ final class MarkdownTextView: NSTextView {
         cachedLength = -1
         measured.removeAll()
         super.didChangeText()
+        if PagePicker.shared.owner === self { DispatchQueue.main.async { [weak self] in if let self { PagePicker.shared.follow(self) } } }
     }
 
     private var lines: [String] {
@@ -1639,6 +1643,8 @@ final class MarkdownTextView: NSTextView {
 
     // ⌘⇧↑ / ⌘⇧↓ (o ⌥⇧↑ / ⌥⇧↓) mueven la línea actual
     override func keyDown(with event: NSEvent) {
+        // Con el menú «@» abierto, ↑↓, Intro, Tab y Esc son para él.
+        if PagePicker.shared.handleKey(event, in: self) { return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         // Esc escribiendo: las líneas donde está el cursor quedan elegidas como bloques (como en Notion). Desde ahí,
         // ⇧↑ / ⇧↓ eligen más, Borrar las quita, ⌘C / ⌘X / ⌘D copian, cortan o duplican, y Esc lo suelta.
@@ -1662,6 +1668,7 @@ final class MarkdownTextView: NSTextView {
     // MARK: Scroll: el editor no se desplaza solo, lo hace la página
     override func scrollWheel(with event: NSEvent) {
         if FormatBar.shared.owner === self { FormatBar.shared.hide() }
+        PagePicker.shared.hide(ifOwner: self)
         if let sv = enclosingScrollView { sv.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
     }
 
@@ -1735,6 +1742,8 @@ final class MarkdownTextView: NSTextView {
 
     /// Un enlace del texto se abre al lado, como los de «Enlaces web» (con ⌘ pulsado, en el navegador).
     override func clicked(onLink link: Any, at charIndex: Int) {
+        // Un enlace a otra página del cuaderno («[Título](id.md)»): se abre esa página.
+        if let page = PageRef.id(fromLink: link) { PageLinks.shared.open(page); return }
         let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
         if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { LinkStore.openWeb(url) }
         else { super.clicked(onLink: link, at: charIndex) }
@@ -1996,6 +2005,8 @@ final class MarkdownTextView: NSTextView {
             super.insertText(string, replacementRange: replacementRange)
         }
         typing = false
+        // «@» o «[[»: el menú para enlazar una página.
+        PagePicker.shared.typed(string, in: self)
         if (string as? String) == "-" {
             // Tres guiones seguidos en una línea vacía: se convierten en una raya y se sigue escribiendo debajo.
             let (range, line) = currentLine()
