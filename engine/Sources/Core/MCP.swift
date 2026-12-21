@@ -554,6 +554,7 @@ struct Tools {
         }
         if page.meta.isDatabase {
             out.append("Propiedades: " + schemaLine(page.meta))
+            if let saved = DbRules.describe(page.meta.view, schema: page.meta.schema ?? []) { out.append(saved) }
             let c = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if !c.isEmpty { out.append(c) }
             let rows = store.children(of: id)
@@ -887,7 +888,8 @@ struct Tools {
                 }
             }
             let lim = max(1, min(500, int("limit", 50)))
-            var out = "\(label(db.meta)) [\(id)] · \(rows.count) filas\n\n" + (rows.isEmpty ? "(sin filas)" : table(db.meta, rows, limit: lim))
+            let saved = DbRules.describe(db.meta.view, schema: schema).map { $0 + "\n" } ?? ""
+            var out = "\(label(db.meta)) [\(id)] · \(rows.count) filas\n" + saved + "\n" + (rows.isEmpty ? "(sin filas)" : table(db.meta, rows, limit: lim))
             if a["include_content"] as? Bool == true {
                 for r in rows.prefix(lim) {
                     let c = ((try? store.get(r.id).content) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

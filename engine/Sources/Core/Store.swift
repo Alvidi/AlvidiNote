@@ -51,8 +51,13 @@ struct DbView: Codable, Hashable {
     var calendar: String?
     /// La propiedad por la que se agrupa la tabla (una selección): las filas salen por apartados.
     var tableGroup: String?
-    /// Filtros de la tabla: de cada propiedad, la opción que tienen que tener las filas ("" = sin valor).
+    /// (Antiguo) Filtros de la tabla: de cada propiedad, la opción que tienen que tener las filas ("" = sin valor).
+    /// Se sigue leyendo; al cambiar los filtros pasan a `filter`.
     var filters: [String: String]?
+    /// El orden guardado de las filas (DbRules.swift): {"prop": "fecha", "dir": "desc"}.
+    var sort: DbSort?
+    /// Los filtros guardados (DbRules.swift): [{"prop": "estado", "op": "is", "values": ["Hecho"]}, …]. Se cumplen todos.
+    var filter: [DbFilter]?
 }
 
 /// Tabla de gastos: precio × periodicidad, contando solo los activos.

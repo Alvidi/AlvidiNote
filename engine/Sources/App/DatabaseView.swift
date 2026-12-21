@@ -336,8 +336,8 @@ struct DatabaseView: View {
     @State private var dragStart: [String: CGFloat] = [:]
     private let gridLine = Color.primary.opacity(0.09)
     @State private var filter = ""
-    @State private var sortBy: String?
-    @State private var ascending = true
+    /// El filtro cuya cajita está abierta (el id de su propiedad).
+    @State private var openFilter: String?
     @State private var renaming: PropDef?
     /// Tablero: el nombre de la columna que se está creando (nil = no se está creando ninguna).
     @State private var newColumn: String?
@@ -362,29 +362,17 @@ struct DatabaseView: View {
     private var schema: [PropDef] { doc.page?.meta.schema ?? [] }
     private var view: DbView { doc.page?.meta.view ?? DbView(kind: "table") }
 
+    /// El orden y los filtros guardados en la base (DbRules.swift), sin los de propiedades que ya no existen.
+    private var sort: DbSort? { view.sort.flatMap { s in schema.contains { $0.id == s.prop } ? s : nil } }
+    private var rules: [DbFilter] { DbRules.filters(view).filter { f in schema.contains { $0.id == f.prop } } }
+
     private var visibleRows: [PageMeta] {
         var rows = doc.rows.filter { !$0.archived }
         let q = norm(filter.trimmingCharacters(in: .whitespaces))
         if !q.isEmpty {
             rows = rows.filter { norm($0.title + " " + ($0.props?.values.map(\.display).joined(separator: " ") ?? "")).contains(q) }
         }
-        for (prop, wanted) in view.filters ?? [:] where schema.contains(where: { $0.id == prop }) {
-            rows = rows.filter { row in
-                let have = row.props?[prop]?.strings.filter { !$0.isEmpty } ?? []
-                return wanted.isEmpty ? have.isEmpty : have.contains(wanted)
-            }
-        }
-        if let sortBy, let def = schema.first(where: { $0.id == sortBy }) {
-            rows.sort { a, b in
-                let va = def.type == .title ? PropValue.text(a.title) : a.props?[def.id]
-                let vb = def.type == .title ? PropValue.text(b.title) : b.props?[def.id]
-                let r: Bool
-                if case .number(let x)? = va, case .number(let y)? = vb { r = x < y }
-                else { r = (va?.display ?? "").localizedStandardCompare(vb?.display ?? "") == .orderedAscending }
-                return ascending ? r : !r
-            }
-        }
-        return rows
+        return DbRules.apply(rows, view: view, schema: schema)
     }
 
     /// La selección por la que está agrupada la tabla, si la hay.
@@ -399,12 +387,134 @@ struct DatabaseView: View {
         doc.setView(v)
     }
 
-    private func setFilter(_ prop: String, _ value: String?) {
+    /// Guarda el orden: por una propiedad, o ninguno (nil). Se queda al salir y volver, como en Notion.
+    private func setSort(_ prop: String?, descending: Bool = false) {
         var v = view
-        var filters = v.filters ?? [:]
-        filters[prop] = value
-        v.filters = filters.isEmpty ? nil : filters
+        v.sort = prop.map { DbSort(prop: $0, descending: descending) }
         doc.setView(v)
+    }
+
+    /// Pone, cambia o (con nil) quita el filtro de una propiedad. Uno por propiedad, como en Notion.
+    private func setRule(_ prop: String, _ rule: DbFilter?) {
+        var v = view
+        var list = DbRules.filters(v)
+        if let i = list.firstIndex(where: { $0.prop == prop }) {
+            if let rule { list[i] = rule } else { list.remove(at: i) }
+        } else if let rule {
+            list.append(rule)
+        } else {
+            return
+        }
+        if rule == nil, openFilter == prop { openFilter = nil }
+        v.filter = list.isEmpty ? nil : list
+        v.filters = nil
+        doc.setView(v)
+    }
+
+    private func clearFilters() {
+        openFilter = nil
+        var v = view
+        v.filter = nil
+        v.filters = nil
+        doc.setView(v)
+    }
+
+    /// Filtrar por una opción desde la cabecera: se pone o se quita; vale cualquiera de las marcadas.
+    private func toggleOption(_ def: PropDef, _ name: String) {
+        let current = rules.first { $0.prop == def.id }
+        var values = current?.op == FilterOp.is.rawValue ? (current?.values ?? []) : []
+        if let i = values.firstIndex(of: name) { values.remove(at: i) } else { values.append(name) }
+        setRule(def.id, values.isEmpty ? nil : DbFilter(prop: def.id, op: FilterOp.is.rawValue, values: values))
+    }
+
+    /// «Filtrar…»: pone el filtro (si no lo tiene) y abre su cajita para elegir cómo y con qué.
+    private func startFilter(_ def: PropDef) {
+        if !rules.contains(where: { $0.prop == def.id }) { setRule(def.id, DbRules.starter(for: def)) }
+        // Un momento después, cuando el menú ya se ha cerrado y la pastilla del filtro ya está puesta.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { openFilter = def.id }
+    }
+
+    /// Encima de la tabla, solo si hay orden o filtros: qué se está viendo, como en Notion. El orden se cambia en su
+    /// menú; cada filtro se cambia pulsándolo y se quita con su ✕.
+    @ViewBuilder
+    private var filterBar: some View {
+        let active = rules
+        if sort != nil || !active.isEmpty {
+            HStack(spacing: 6) {
+                if let s = sort, let def = schema.first(where: { $0.id == s.prop }) {
+                    let labels = DbRules.sortLabels(def.type)
+                    Menu {
+                        Button("Ordenar " + labels.up + (s.descending ? "" : "  ✓")) { setSort(def.id) }
+                        Button("Ordenar " + labels.down + (s.descending ? "  ✓" : "")) { setSort(def.id, descending: true) }
+                        Divider()
+                        Button("Quitar orden") { setSort(nil) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: s.descending ? "arrow.up" : "arrow.down").font(.caption)
+                            Text(def.name).lineLimit(1)
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.green.opacity(0.12)))
+                    .help("Ordenada por «\(def.name)», " + (s.descending ? labels.down : labels.up))
+                }
+                ForEach(active, id: \.prop) { f in
+                    if let def = schema.first(where: { $0.id == f.prop }) {
+                        FilterChip(def: def, rule: f,
+                                   open: Binding(get: { openFilter == f.prop }, set: { openFilter = $0 ? f.prop : nil }),
+                                   onChange: { setRule(def.id, $0) })
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+        }
+    }
+
+    /// «Filtrar» en el menú de una columna. Selección, etiquetas y casillas llevan sus opciones a mano; lo demás abre la
+    /// cajita del filtro para escribir con qué.
+    @ViewBuilder
+    private func filterMenu(_ def: PropDef) -> some View {
+        let current = rules.first { $0.prop == def.id }
+        switch def.type {
+        case .select, .multiSelect:
+            Menu("Filtrar") {
+                let chosen = current?.op == FilterOp.is.rawValue ? (current?.values ?? []) : []
+                ForEach(def.options ?? [], id: \.name) { option in
+                    Button(option.name + (chosen.contains(option.name) ? "  ✓" : "")) { toggleOption(def, option.name) }
+                }
+                let none = current?.op == FilterOp.empty.rawValue
+                Button("Sin \(def.name.lowercased())" + (none ? "  ✓" : "")) {
+                    setRule(def.id, none ? nil : DbFilter(prop: def.id, op: FilterOp.empty.rawValue))
+                }
+                Divider()
+                Button("Más opciones…") { startFilter(def) }
+                if current != nil {
+                    Button("Quitar este filtro") { setRule(def.id, nil) }
+                }
+            }
+        case .checkbox:
+            Menu("Filtrar") {
+                Button("Marcadas" + (current?.op == FilterOp.checked.rawValue ? "  ✓" : "")) {
+                    setRule(def.id, DbFilter(prop: def.id, op: FilterOp.checked.rawValue))
+                }
+                Button("Sin marcar" + (current?.op == FilterOp.unchecked.rawValue ? "  ✓" : "")) {
+                    setRule(def.id, DbFilter(prop: def.id, op: FilterOp.unchecked.rawValue))
+                }
+                if current != nil {
+                    Divider()
+                    Button("Quitar este filtro") { setRule(def.id, nil) }
+                }
+            }
+        default:
+            Button(current == nil ? "Filtrar…" : "Cambiar el filtro…") { startFilter(def) }
+            if current != nil {
+                Button("Quitar el filtro") { setRule(def.id, nil) }
+            }
+        }
     }
 
     /// Las filas repartidas por apartados, en el orden de las opciones; al final, las que no tienen ninguna.
@@ -503,6 +613,8 @@ struct DatabaseView: View {
             }
             .padding(.bottom, 4)
             .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
+
+            filterBar
 
             if showsBoard {
                 board
@@ -643,9 +755,9 @@ struct DatabaseView: View {
                 HStack(spacing: 4) {
                     Text("Recuento").foregroundStyle(.tertiary)
                     Text("\(rows.count)").foregroundStyle(.secondary)
-                    if !(view.filters ?? [:]).isEmpty {
+                    if !rules.isEmpty {
                         Text("· con filtro").foregroundStyle(Theme.green)
-                        Button("Quitar filtros") { var v = view; v.filters = nil; doc.setView(v) }.buttonStyle(.borderless)
+                        Button("Quitar filtros") { clearFilters() }.buttonStyle(.borderless)
                     }
                 }
                 .font(.caption)
@@ -664,26 +776,19 @@ struct DatabaseView: View {
     private func header(_ def: PropDef) -> some View {
         Menu {
             Button("Renombrar…") { newName = def.name; renaming = def }
-            Button("Ordenar A → Z") { sortBy = def.id; ascending = true }
-            Button("Ordenar Z → A") { sortBy = def.id; ascending = false }
-            if sortBy == def.id { Button("Quitar orden") { sortBy = nil } }
+            Divider()
+            let labels = DbRules.sortLabels(def.type)
+            let sorted = sort?.prop == def.id ? sort : nil
+            Button("Ordenar " + labels.up + (sorted?.descending == false ? "  ✓" : "")) { setSort(def.id) }
+            Button("Ordenar " + labels.down + (sorted?.descending == true ? "  ✓" : "")) { setSort(def.id, descending: true) }
+            if sorted != nil { Button("Quitar orden") { setSort(nil) } }
+            filterMenu(def)
             if def.type == .select || def.type == .multiSelect {
                 Divider()
                 if view.tableGroup == def.id {
                     Button("Quitar la agrupación") { setTableGroup(nil) }
                 } else {
                     Button("Agrupar por «\(def.name)»") { setTableGroup(def.id) }
-                }
-                Menu("Filtrar") {
-                    let current = view.filters?[def.id]
-                    ForEach(def.options ?? [], id: \.name) { option in
-                        Button(option.name + (current == option.name ? "  ✓" : "")) { setFilter(def.id, option.name) }
-                    }
-                    Button("Sin \(def.name.lowercased())" + (current == "" ? "  ✓" : "")) { setFilter(def.id, "") }
-                    if current != nil {
-                        Divider()
-                        Button("Quitar este filtro") { setFilter(def.id, nil) }
-                    }
                 }
             }
             if def.type == .date {
@@ -707,8 +812,8 @@ struct DatabaseView: View {
             HStack(spacing: 5) {
                 Image(systemName: def.type.symbol).foregroundStyle(.tertiary)
                 Text(def.name).lineLimit(1)
-                if sortBy == def.id { Image(systemName: ascending ? "arrow.down" : "arrow.up").foregroundStyle(Theme.green) }
-                if view.filters?[def.id] != nil { Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(Theme.green) }
+                if let s = sort, s.prop == def.id { Image(systemName: s.descending ? "arrow.up" : "arrow.down").foregroundStyle(Theme.green) }
+                if rules.contains(where: { $0.prop == def.id }) { Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(Theme.green) }
                 if view.tableGroup == def.id { Image(systemName: "rectangle.grid.1x2").foregroundStyle(Theme.green) }
             }
             .font(.callout)
@@ -1277,5 +1382,201 @@ struct BoardColumn: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
         .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Filtros guardados
+
+/// Un filtro de una base, encima de la tabla: «Estado: Hecho». Pulsándolo se cambia; con la ✕ se quita.
+struct FilterChip: View {
+    let def: PropDef
+    let rule: DbFilter
+    @Binding var open: Bool
+    let onChange: (DbFilter?) -> Void
+
+    var body: some View {
+        // Uno a medias (aún sin valor) se ve en gris: todavía no quita ninguna fila.
+        let tint = DbRules.isComplete(rule) ? Theme.green : Color.secondary
+        HStack(spacing: 5) {
+            Button { open = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: def.type.symbol).font(.caption)
+                    Text(DbRules.label(rule, def)).lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Cambiar este filtro")
+            Button { onChange(nil) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Quitar este filtro")
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Capsule().fill(tint.opacity(0.12)))
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            FilterEditor(def: def, rule: rule, onChange: onChange, close: { open = false })
+        }
+    }
+}
+
+/// La cajita de un filtro: cómo se compara y con qué. Se aplica al momento; lo escrito, al dejar de teclear.
+struct FilterEditor: View {
+    let def: PropDef
+    let rule: DbFilter
+    let onChange: (DbFilter?) -> Void
+    let close: () -> Void
+    @State private var text = ""
+    @State private var day = Date()
+    @State private var typing: DispatchWorkItem?
+    @State private var removed = false
+
+    private var op: FilterOp { FilterOp(rawValue: rule.op) ?? FilterOp.offered(for: def.type)[0] }
+    private var input: FilterInput { op.input(for: def.type) }
+    private var isToday: Bool { DbRules.prettyDay(rule.value) == "hoy" || (rule.value ?? "").isEmpty }
+
+    /// El filtro con lo que hay escrito ahora mismo.
+    private var current: DbFilter {
+        var f = rule
+        if input == .text || input == .number {
+            f.value = text.trimmingCharacters(in: .whitespaces).isEmpty ? nil : text.trimmingCharacters(in: .whitespaces)
+        }
+        return f
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: def.type.symbol).foregroundStyle(.secondary)
+                Text(def.name).fontWeight(.semibold).lineLimit(1)
+                Spacer(minLength: 8)
+                Picker("", selection: Binding(get: { op }, set: { change(to: $0) })) {
+                    ForEach(FilterOp.offered(for: def.type), id: \.self) { Text($0.label(for: def.type)).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            switch input {
+            case .none:
+                EmptyView()
+            case .text, .number:
+                TextField(input == .number ? "Número" : "Texto", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { commitText(); close() }
+                    .onChange(of: text) { _, _ in typeSoon() }
+            case .day:
+                Picker("", selection: Binding(get: { isToday }, set: { today in
+                    send(today ? "today" : DbRules.dayString(day))
+                })) {
+                    Text("Hoy").tag(true)
+                    Text("Otro día").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if !isToday {
+                    DatePicker("", selection: Binding(get: { day }, set: { day = $0; send(DbRules.dayString($0)) }), displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .labelsHidden()
+                }
+            case .options:
+                options
+            }
+            Button("Quitar filtro", role: .destructive) {
+                removed = true
+                typing?.cancel()
+                onChange(nil)
+                close()
+            }
+            .buttonStyle(.borderless)
+            .font(.callout)
+        }
+        .padding(12)
+        .frame(width: 280)
+        .onAppear {
+            text = rule.value ?? ""
+            day = DbRules.date(rule.value) ?? Date()
+        }
+        .onDisappear {
+            guard !removed else { return }
+            commitText()
+            // Uno que se deja a medias (abierto y cerrado sin elegir nada) no se queda puesto.
+            if !DbRules.isComplete(current) { onChange(nil) }
+        }
+    }
+
+    @ViewBuilder
+    private var options: some View {
+        let all = def.options ?? []
+        if all.isEmpty {
+            Text("Esta propiedad aún no tiene opciones.").font(.callout).foregroundStyle(.secondary)
+        } else if all.count > 8 {
+            ScrollView { optionList(all) }.frame(height: 230)
+        } else {
+            optionList(all)
+        }
+    }
+
+    private func optionList(_ all: [SelectOption]) -> some View {
+        let chosen = rule.values ?? []
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(all, id: \.name) { o in
+                Button { toggle(o.name) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: chosen.contains(o.name) ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(chosen.contains(o.name) ? AnyShapeStyle(Theme.green) : AnyShapeStyle(.secondary))
+                        OptionChip(name: o.name, color: o.color)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func toggle(_ name: String) {
+        var f = rule
+        var list = f.values ?? []
+        if let i = list.firstIndex(of: name) { list.remove(at: i) } else { list.append(name) }
+        f.values = list.isEmpty ? nil : list
+        onChange(f)
+    }
+
+    private func send(_ value: String) {
+        var f = rule
+        f.value = value
+        if f != rule { onChange(f) }
+    }
+
+    /// Cambia la comparación y conserva lo que siga valiendo (el texto escrito, las opciones marcadas, el día).
+    private func change(to new: FilterOp) {
+        typing?.cancel()
+        typing = nil
+        var f = DbFilter(prop: def.id, op: new.rawValue)
+        switch new.input(for: def.type) {
+        case .none: break
+        case .options: f.values = rule.values
+        case .day: f.value = DbRules.day(rule.value) != nil ? rule.value : "today"
+        case .text, .number: f.value = current.value
+        }
+        if f != rule { onChange(f) }
+    }
+
+    private func typeSoon() {
+        typing?.cancel()
+        let work = DispatchWorkItem { commitText() }
+        typing = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func commitText() {
+        typing?.cancel()
+        typing = nil
+        guard input == .text || input == .number else { return }
+        let f = current
+        if f != rule { onChange(f) }
     }
 }

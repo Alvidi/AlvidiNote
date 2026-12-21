@@ -43,6 +43,7 @@ enum DataTests {
         connector(box)
         server(box)
         favorites(box)
+        views(box)
         return finish()
     }
 
@@ -460,6 +461,126 @@ enum DataTests {
             check("Favoritos: leerlos y dar el índice no tocan ninguna página", touched.isEmpty, touched.joined(separator: ", "))
         } catch {
             check("Favoritos: sin errores inesperados", false, error.localizedDescription)
+        }
+    }
+
+    // MARK: Orden y filtros guardados de las bases de datos
+
+    /// El orden y los filtros se guardan en la cabecera de la base, en JSON que se lee a simple vista, y vuelven igual.
+    /// Cada forma de filtrar quita solo lo que debe, las filas sin valor van al final al ordenar y lo guardado por
+    /// versiones anteriores ("filters") se sigue entendiendo.
+    private static func views(_ box: URL) {
+        let root = box.appendingPathComponent("vistas", isDirectory: true)
+        guard let store = try? Store(root: root) else { check("Orden y filtros: se abre una carpeta nueva", false); return }
+        let schema = [PropDef(id: "nombre", name: "Nombre", type: .title),
+                      PropDef(id: "precio", name: "Precio", type: .number),
+                      PropDef(id: "estado", name: "Estado", type: .select, options: [SelectOption(name: "Pendiente", color: "gray"),
+                                                                                     SelectOption(name: "En curso", color: "blue"),
+                                                                                     SelectOption(name: "Hecho", color: "green")]),
+                      PropDef(id: "etiquetas", name: "Etiquetas", type: .multiSelect, options: [SelectOption(name: "casa", color: "red"),
+                                                                                              SelectOption(name: "trabajo", color: "blue")]),
+                      PropDef(id: "fecha", name: "Fecha", type: .date),
+                      PropDef(id: "hecho", name: "Hecho", type: .checkbox),
+                      PropDef(id: "nota", name: "Nota", type: .text)]
+        do {
+            let db = try store.create(title: "Base con vista", database: true, schema: schema)
+            let dbId = db.meta.id
+            let lines: [(String, [String: PropValue])] = [
+                ("Fila 10", ["precio": .number(30), "estado": .text("Hecho"), "etiquetas": .list(["casa"]), "fecha": .text("2026-12-14"),
+                             "hecho": .bool(true), "nota": .text("Llamar a María")]),
+                ("Fila 2", ["precio": .number(5), "estado": .text("Pendiente"), "etiquetas": .list(["trabajo"]), "fecha": .text("2026-12-20"),
+                            "hecho": .bool(false)]),
+                ("Fila 1", ["estado": .text("En curso"), "etiquetas": .list(["casa", "trabajo"]), "fecha": .text("2026-11-30"), "nota": .text("árbol")]),
+                ("Ácaro", ["precio": .number(12.5), "hecho": .bool(true), "nota": .text("")]),
+                ("", ["precio": .number(12.5), "estado": .text("Hecho")]),
+            ]
+            for (title, props) in lines { _ = try store.create(title: title, parent: dbId, props: props) }
+            let rows = store.children(of: dbId)
+            // Miércoles 16 de diciembre de 2026: su semana va del lunes 14 al domingo 20.
+            let today = DbRules.date("2026-12-16") ?? Date()
+            func visible(_ filters: [DbFilter], sort: DbSort? = nil, legacy: [String: String]? = nil) -> [String] {
+                var v = DbView(kind: "table")
+                v.filter = filters.isEmpty ? nil : filters
+                v.filters = legacy
+                v.sort = sort
+                return DbRules.apply(rows, view: v, schema: schema, today: today).map { $0.title.isEmpty ? "(sin título)" : $0.title }
+            }
+            func rule(_ prop: String, _ op: FilterOp, _ value: String? = nil, _ values: [String]? = nil) -> DbFilter {
+                DbFilter(prop: prop, op: op.rawValue, value: value, values: values)
+            }
+            func same(_ got: [String], _ want: [String]) -> Bool { Set(got) == Set(want) && got.count == want.count }
+
+            var got = visible([rule("nota", .contains, "maria")])
+            check("Filtrar texto: «contiene» no distingue mayúsculas ni tildes", got == ["Fila 10"], "\(got)")
+            got = visible([rule("nota", .notContains, "maria")])
+            check("Filtrar texto: «no contiene» deja también las vacías", got.count == 4 && !got.contains("Fila 10"), "\(got)")
+            got = visible([rule("precio", .greater, "10")])
+            check("Filtrar números: mayor que", same(got, ["Fila 10", "Ácaro", "(sin título)"]), "\(got)")
+            got = visible([rule("precio", .equal, "12,5")])
+            check("Filtrar números: igual a, con coma", same(got, ["Ácaro", "(sin título)"]), "\(got)")
+            got = visible([rule("precio", .notEqual, "5")])
+            check("Filtrar números: distinto de (las vacías también lo son)", same(got, ["Fila 10", "Fila 1", "Ácaro", "(sin título)"]), "\(got)")
+            got = visible([rule("estado", .is, nil, ["Hecho", "En curso"])])
+            check("Filtrar selección: es cualquiera de las marcadas", same(got, ["Fila 10", "Fila 1", "(sin título)"]), "\(got)")
+            got = visible([rule("estado", .isNot, nil, ["Hecho"])])
+            check("Filtrar selección: «no es» deja también las vacías", same(got, ["Fila 2", "Fila 1", "Ácaro"]), "\(got)")
+            got = visible([rule("etiquetas", .is, nil, ["casa"])])
+            check("Filtrar etiquetas: las que tienen esa", same(got, ["Fila 10", "Fila 1"]), "\(got)")
+            got = visible([rule("etiquetas", .empty)])
+            check("Filtrar etiquetas: vacías", same(got, ["Ácaro", "(sin título)"]), "\(got)")
+            got = visible([rule("fecha", .thisWeek)])
+            check("Filtrar fechas: esta semana (de lunes a domingo)", same(got, ["Fila 10", "Fila 2"]), "\(got)")
+            got = visible([rule("fecha", .thisMonth)])
+            check("Filtrar fechas: este mes", same(got, ["Fila 10", "Fila 2"]), "\(got)")
+            got = visible([rule("fecha", .before, "today")])
+            check("Filtrar fechas: antes de hoy", same(got, ["Fila 10", "Fila 1"]), "\(got)")
+            got = visible([rule("fecha", .onOrAfter, "today")])
+            check("Filtrar fechas: desde hoy", got == ["Fila 2"], "\(got)")
+            got = visible([rule("fecha", .is, "2026-11-30")])
+            check("Filtrar fechas: un día", got == ["Fila 1"], "\(got)")
+            got = visible([rule("hecho", .checked)])
+            check("Filtrar casillas: marcadas", same(got, ["Fila 10", "Ácaro"]), "\(got)")
+            got = visible([rule("estado", .is, nil, ["Hecho"]), rule("precio", .greater, "20")])
+            check("Varios filtros: tienen que cumplirse todos", got == ["Fila 10"], "\(got)")
+            got = visible([rule("nota", .contains, " "), rule("precio", .greater), rule("borrada", .is, nil, ["x"]), rule("estado", .is)])
+            check("Filtros a medias o de columnas que ya no existen: no quitan nada", got.count == 5, "\(got)")
+            got = visible([], legacy: ["estado": "Hecho"])
+            let empty = visible([], legacy: ["estado": ""])
+            check("Filtros guardados por versiones anteriores: se siguen entendiendo", same(got, ["Fila 10", "(sin título)"]) && empty == ["Ácaro"], "\(got) \(empty)")
+
+            got = visible([], sort: DbSort(prop: "precio", descending: true))
+            check("Ordenar números de mayor a menor: las vacías al final y los empates como estaban",
+                  got == ["Fila 10", "Ácaro", "(sin título)", "Fila 2", "Fila 1"], "\(got)")
+            got = visible([], sort: DbSort(prop: "precio", descending: false))
+            check("Ordenar números de menor a mayor: las vacías también al final", got == ["Fila 2", "Ácaro", "(sin título)", "Fila 10", "Fila 1"], "\(got)")
+            got = visible([], sort: DbSort(prop: "nombre", descending: false))
+            check("Ordenar por nombre: Fila 2 antes que Fila 10, y sin tildes que estorben", got == ["Ácaro", "Fila 1", "Fila 2", "Fila 10", "(sin título)"], "\(got)")
+            got = visible([], sort: DbSort(prop: "estado", descending: false))
+            check("Ordenar una selección: en el orden de sus opciones, no por el abecedario",
+                  got == ["Fila 2", "Fila 1", "Fila 10", "(sin título)", "Ácaro"], "\(got)")
+            got = visible([rule("hecho", .unchecked)], sort: DbSort(prop: "fecha", descending: true))
+            check("Ordenar fechas, con un filtro puesto", got == ["Fila 2", "Fila 1", "(sin título)"], "\(got)")
+
+            // Guardado en la cabecera de la base, legible, y vuelve igual.
+            var view = DbView(kind: "table")
+            view.sort = DbSort(prop: "precio", descending: true)
+            view.filter = [rule("estado", .is, nil, ["Hecho"]), rule("fecha", .onOrAfter, "today")]
+            _ = try store.update(dbId) { $0.meta.view = view }
+            let back = try store.get(dbId)
+            let raw = (try? String(contentsOf: store.pagesDir.appendingPathComponent(dbId + ".md"), encoding: .utf8)) ?? ""
+            check("Orden y filtros: se guardan en la base y vuelven igual al leerla", back.meta.view == view && back.brokenHeader == nil)
+            check("Orden y filtros: en el archivo se leen a simple vista",
+                  raw.contains("\"sort\" : {") && raw.contains("\"dir\" : \"desc\"") && raw.contains("\"op\" : \"is\"") && raw.contains("\"Hecho\""),
+                  shown(String(raw.prefix(900))))
+
+            let tools = Tools(store: store)
+            let read = (try? tools.call("read_page", ["id": dbId])) ?? ""
+            let query = (try? tools.call("query_database", ["id": dbId])) ?? ""
+            let line = "Vista guardada en la app: ordenada por Precio, de mayor a menor · filtros: Estado: Hecho; Fecha desde hoy"
+            check("Conector: dice a los asistentes cómo está ordenada y filtrada la base", read.contains(line) && query.contains(line),
+                  shown(String(read.prefix(500))))
+        } catch {
+            check("Orden y filtros: sin errores inesperados", false, error.localizedDescription)
         }
     }
 

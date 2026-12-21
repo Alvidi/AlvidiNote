@@ -103,7 +103,8 @@ Todo lo que hay dentro de una página se ve en ella. Si algo entra sin colocarse
 ## Bases de datos, tableros y cuentas
 
 - **Base de datos**: una tabla donde cada fila es también una página. Se ve como tabla o como tablero. Una celda se edita pulsándola.
-- **Agrupar y filtrar**: pulsa la cabecera de una columna de selección → «Agrupar por…» o «Filtrar». La tabla sale por apartados, o solo con las filas que cumplen.
+- **Ordenar y filtrar**: pulsa la cabecera de cualquier columna → «Ordenar…» o «Filtrar». Vale para texto, números (mayor que, menor que…), fechas (hoy, esta semana, este mes, antes o después de un día), casillas y selecciones (una o varias opciones, o «no es»). Se guardan en la base de datos: al salir y volver sigue igual, también en el tablero. Encima de la tabla salen en verde; pulsa uno para cambiarlo y su ✕ para quitarlo.
+- **Agrupar**: en una columna de selección, «Agrupar por…» saca la tabla por apartados.
 - **Tablero**: columnas (Por hacer, En curso, Hecho…) con tarjetas que arrastras. «+ Nueva» crea la tarjeta y la deja lista para escribirle el nombre. Al pasar el ratón por una tarjeta salen el lápiz (cambiar el nombre) y los tres puntos. Pulsando el nombre de una columna se cambia (se guarda con Intro o al pulsar fuera); sus tres puntos dan color, la mueven o la quitan. Las columnas se cambian de orden arrastrando su cabecera a un lado.
 - **Tabla o tablero**: el nombre de la vista, arriba a la izquierda, es un menú para pasar de una a otra.
 - **Texto con formato**: la negrita, la cursiva, el tachado, el código y los enlaces se ven ya hechos y sus símbolos no aparecen nunca, ni con el cursor encima. Se ponen con la barrita que sale al seleccionar o con sus atajos, y también escribiendo los símbolos (`**así**`), que desaparecen al cerrarlos. La dirección de un enlace se cambia o se quita con ⌘K o con el botón «Enlace».
