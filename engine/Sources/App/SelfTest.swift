@@ -327,6 +327,11 @@ enum SelfTest {
                 let gone = PagePieces.delete(Set(PagePieces.touched(spots, top: 30, bottom: 200)), in: segs)
                 check("Recuadro y Borrar: quita lo elegido, tabla incluida", Segments.serialize(gone) == "Uno", shown(Segments.serialize(gone)))
             }
+            // Lo que se quita con Borrar se lleva sus subpáginas y bases de datos, también las de dentro de un cubo.
+            let mixed = Segments.parse("Texto\n\n<!-- cubo: Caja -->\n\n<!-- pagina:sub1 -->\n\n<!-- /cubo -->\n\n<!-- base:base1 -->\n\nFin")
+            let blocks = Set(mixed.filter { !$0.isText }.map { K(seg: $0.id, line: nil) })
+            check("Recuadro y Borrar: sabe qué subpáginas y bases de datos lleva lo elegido", Set(PagePieces.pageIds(blocks, in: mixed)) == ["sub1", "base1"],
+                  PagePieces.pageIds(blocks, in: mixed).joined(separator: ", ") + " de \(mixed.count) trozos")
         }
 
         if let picture { try? FileManager.default.removeItem(at: picture) }

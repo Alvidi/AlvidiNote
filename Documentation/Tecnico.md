@@ -30,6 +30,10 @@ AlvidiNote/
 
 Cuando lo probado está bien, `Instalar lo probado.command` lo pasa a tu app. Las mismas pruebas del editor se pasan en GitHub en cada subida.
 
+### Instalar sin cerrar la app
+
+`Instalar lo probado.command --dejar-abierta` hace lo mismo pero sin cerrar nada: pasa las pruebas, guarda la app de antes en `engine/build/apps anteriores` y cambia el programa por debajo. La app que tengas abierta sigue con la versión de antes y, a los pocos segundos, saca abajo una franja amarilla: **«Hay una versión nueva de AlvidiNote» · Reiniciar**. Reiniciar guarda lo pendiente (como ⌘Q) y la vuelve a abrir, ya nueva. Calendario, Prensa e Inversiones aparte se rehacen con la nueva en ese momento y, si están abiertos, sacan su propia franja.
+
 Está escrito en Swift (SwiftUI y AppKit), sin dependencias externas. Necesita macOS 14 o posterior.
 
 ## Dónde se guarda cada cosa
@@ -59,6 +63,7 @@ Todo va en `data`, en archivos que se abren con cualquier editor:
 ```sh
 xcode-select --install     # solo la primera vez
 cd engine && ./build.sh    # o doble clic en «Probar AlvidiNote.command» y luego «Instalar lo probado.command»
+cd engine && ./build.sh && "./Instalar lo probado.command" --dejar-abierta   # compilar e instalar sin cerrar la app
 ```
 
 - `./build.sh --instalar` la copia además a `/Applications`.

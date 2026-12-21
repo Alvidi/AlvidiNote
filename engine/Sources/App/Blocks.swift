@@ -1315,7 +1315,10 @@ extension PageBlocks {
             copyPicked()
             deletePicked()
         case .delete:
+            let inside = PagePieces.pageIds(keys, in: segments)
+            let staying = PagePieces.pageIds(Set(segments.map { PagePieces.Key(seg: $0.id, line: nil) }).subtracting(keys), in: segments)
             deletePicked()
+            archiveGone(inside, staying: staying)
         case .duplicate:
             let done = PagePieces.duplicate(keys, in: segments)
             if done.skipped > 0 { Journal.log("Página: al duplicar lo elegido se saltan \(done.skipped) subpáginas o bases de datos (se duplican una a una)") }
@@ -1366,8 +1369,19 @@ extension PageBlocks {
         pick.clear()
         withAnimation(.snappy(duration: 0.22)) { segments = list }
         commit()
-        // Una subpágina o base de datos quitada de aquí sigue existiendo: sale abajo, entre las «no enlazadas».
         Journal.log("Página: quita \(n) cosas elegidas a la vez")
+    }
+
+    /// Lo quitado con Borrar se va de verdad, como en Notion: las subpáginas y bases de datos de esta página que iban en
+    /// ello pasan al Archivo (de donde se restauran). Si no, como siguen dentro de la página, volverían a salir solas al
+    /// final (y la página, al rehacerse, saltaba arriba del todo). Un enlace a una página de otro sitio solo se quita.
+    private func archiveGone(_ ids: [String], staying: [String]) {
+        let mine = Set(doc.children.map(\.id))
+        var gone: [String] = []
+        for id in ids where mine.contains(id) && !staying.contains(id) && !gone.contains(id) { gone.append(id) }
+        guard !gone.isEmpty else { return }
+        Journal.log("Página: lo quitado llevaba \(gone.count) subpáginas o bases de datos: van al Archivo")
+        for id in gone { model.setArchived(id, true) }
     }
 
     /// Lo elegido va entre dos líneas de un texto (el hueco `boundary`; tantas como líneas: al final).

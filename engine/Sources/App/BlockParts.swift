@@ -93,19 +93,17 @@ struct BlockChrome<Content: View>: View {
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.05 : 0)).padding(-3))
                 // Los tres puntos: el mismo menú que el botón derecho, para quien no lo tenga a mano.
                 .overlay(alignment: .topTrailing) {
+                    // Sin botón del sistema ni letrero de ayuda: ver HoverTap.
                     if hover {
-                        Button { showMenu() } label: {
+                        HoverTap(action: showMenu) {
                             Image(systemName: "ellipsis").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary)
                                 .frame(width: 22, height: 18)
                                 .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                         .padding(2)
-                        .help("Opciones")
                     }
                 }
-                .onHover { hover = $0 }
+                .hoverUnlessScrolling($hover)
                 .contextMenu { menuItems }
         } else {
             full
@@ -114,11 +112,10 @@ struct BlockChrome<Content: View>: View {
 
     private var full: some View {
         HStack(alignment: .top, spacing: 4) {
-            Button { onAdd?() } label: {
+            HoverTap(action: { onAdd?() }) {
                 Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                    .frame(width: 12, height: 24).contentShape(Rectangle())
+                    .frame(width: 12, height: 24)
             }
-            .buttonStyle(.plain)
             .opacity(hover && onAdd != nil ? 1 : 0)
             .allowsHitTesting(onAdd != nil)
             .help("Añadir una línea debajo")
@@ -137,21 +134,19 @@ struct BlockChrome<Content: View>: View {
                 .padding(.top, handleDrop)
             content()
                 .overlay(alignment: .trailing) {
+                    // Sin botón del sistema ni letrero de ayuda: ver HoverTap.
                     if dots, hover {
-                        Button { showMenu() } label: {
+                        HoverTap(action: showMenu) {
                             Image(systemName: "ellipsis").font(.system(size: 12, weight: .bold)).foregroundStyle(.secondary)
                                 .frame(width: 26, height: 22)
                                 .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                         .padding(.trailing, 4)
-                        .help("Opciones")
                     }
                 }
                 .contextMenu { if dots { menuItems } }
         }
-        .onHover { hover = $0 }
+        .hoverUnlessScrolling($hover)
     }
 }
 

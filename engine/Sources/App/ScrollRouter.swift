@@ -182,7 +182,16 @@ final class ScrollRouter {
 
 /// Lámina invisible que responde «soy yo» cuando el sistema pregunta qué hay bajo el puntero.
 /// Si se hace clic mientras está puesta, se quita y deja pasar el clic a lo que había debajo.
+/// Si ahora mismo se está deslizando algo (la lámina de ScrollShield está puesta).
+enum ScrollState {
+    static var scrolling = false
+}
+
 final class ScrollShield: NSView {
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        ScrollState.scrolling = superview != nil
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
     override var acceptsFirstResponder: Bool { false }
     /// Sin esto, la consulta del cursor se reenvía a la vista de debajo y vuelve a costar lo mismo.

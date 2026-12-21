@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         source.setEventHandler { NSApp.terminate(nil) }
         source.resume()
         quitSignal = source
+        // Si mientras está abierta instalan una versión nueva, sale la franja amarilla para reiniciar.
+        AppUpdate.shared.start()
     }
 
     /// Al cerrar: lo que se estaba escribiendo (en el texto, en una celda, en una nota rápida) se guarda ya,
@@ -68,6 +70,8 @@ struct AlvidiNoteApp: App {
                 .environmentObject(news)
                 .tint(Theme.green)
                 .frame(minWidth: Solo.current == nil ? 860 : 620, minHeight: 540)
+                // Versión nueva instalada con la app abierta: franja amarilla con «Reiniciar».
+                .modifier(UpdateBanner())
                 // La copia de pruebas se distingue de un vistazo: una franja naranja abajo del todo.
                 .modifier(TestBanner())
                 .onReceive(model.diskChanged) { linkCalendar() }
@@ -228,6 +232,22 @@ struct SoloRoot: View {
     }
 }
 
+/// Ocupa todo el sitio que le dan y se lo da entero a lo de dentro, sin preguntarle nunca cuánto mide ni dónde quiere
+/// alinearse. Un `.frame(maxWidth: .infinity)` sí lo pregunta (para colocarlo dentro del marco), y con una página
+/// larga eso es medirla entera.
+struct FillSpace: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 720, height: proposal.height ?? 520)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size)) }
+    }
+
+    func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+    func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+}
+
 struct RootView: View {
     @EnvironmentObject var model: AppModel
 
@@ -244,10 +264,10 @@ struct RootView: View {
                     WebPanelHost {
                         VStack(spacing: 0) {
                             if case .page(let id)? = model.route, !model.path(of: id).isEmpty { Breadcrumb(id: id) }
-                            // Con un tamaño «ideal» dicho de antemano, la ventana no tiene que medir la pantalla entera
-                            // (todos sus textos y tablas) solo para saber cuánto le gustaría ocupar: eso se hacía en
-                            // cada cambio de página y en cada fotograma al estirar la ventana.
-                            detail.frame(minWidth: 0, idealWidth: 720, maxWidth: .infinity, minHeight: 0, idealHeight: 520, maxHeight: .infinity)
+                            // La pantalla ocupa todo el sitio sin que nadie le pregunte cuánto mide: la ventana no tiene
+                            // que medir la página entera (todos sus textos y tablas) para saber su tamaño mínimo o dónde
+                            // alinearla. Eso se hacía al abrir cada página y en cada fotograma al deslizar o estirar.
+                            FillSpace { detail }
                         }
                         .background(GeometryReader { geo in
                             Color.clear.onChange(of: geo.size.width, initial: true) { _, w in

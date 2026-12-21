@@ -44,6 +44,7 @@ enum DataTests {
         server(box)
         favorites(box)
         views(box)
+        appUpdate(box)
         return finish()
     }
 
@@ -399,6 +400,41 @@ enum DataTests {
         let codeSegs = Segments.parse(code)
         check("Bloques: dentro de un bloque de código no se reconoce nada y no cambia nada",
               Segments.serialize(codeSegs) == code && codeSegs.filter { !$0.isText }.count == 1, shown(Segments.serialize(codeSegs)))
+    }
+
+    // MARK: Aviso de versión nueva
+
+    /// La franja amarilla de «hay versión nueva» sale cuando el programa del disco cambia y ya está entero, y no antes.
+    /// Se prueba con un archivo de mentira en la carpeta temporal haciendo de programa.
+    private static func appUpdate(_ box: URL) {
+        let exe = box.appendingPathComponent("programa-de-mentira")
+        let next = box.appendingPathComponent("programa-nuevo")
+        try? Data("versión de antes".utf8).write(to: exe)
+        MainActor.assumeIsolated {
+            let update = AppUpdate(executable: exe.path)
+            update.check(); update.check()
+            check("Versión nueva: sin instalar nada no sale el aviso", !update.ready)
+            // Como hace «Instalar lo probado»: se quita el programa y se pone el nuevo (otro archivo, otra fecha).
+            try? fm.removeItem(at: exe)
+            update.check()
+            check("Versión nueva: con el programa a medio cambiar (no está) no sale el aviso", !update.ready)
+            try? Data("versión nueva, que ocupa algo más".utf8).write(to: next)
+            try? fm.moveItem(at: next, to: exe)
+            update.check()
+            check("Versión nueva: recién puesta, aún no avisa (puede estar a medias)", !update.ready)
+            update.check()
+            check("Versión nueva: puesta y entera, sale el aviso para reiniciar", update.ready)
+            // Ya reiniciada, con la nueva: no vuelve a avisar. Otra compilación del mismo tamaño sí (cambia la fecha).
+            let after = AppUpdate(executable: exe.path)
+            after.check(); after.check()
+            check("Versión nueva: después de reiniciar ya no avisa", !after.ready)
+            try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: exe.path)
+            after.check(); after.check()
+            check("Versión nueva: avisa también si la nueva ocupa lo mismo que la de antes", after.ready)
+            let missing = AppUpdate(executable: box.appendingPathComponent("no-existe").path)
+            missing.check(); missing.check()
+            check("Versión nueva: si no se sabe dónde está el programa, nunca avisa", !missing.ready)
+        }
     }
 
     // MARK: Favoritos de la barra lateral

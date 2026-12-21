@@ -560,44 +560,36 @@ struct DatabaseView: View {
 
     /// «Filtrar» en el menú de una columna. Selección, etiquetas y casillas llevan sus opciones a mano; lo demás abre la
     /// cajita del filtro para escribir con qué.
-    @ViewBuilder
-    private func filterMenu(_ def: PropDef) -> some View {
+    private func filterItems(_ def: PropDef) -> [PopMenu.Item?] {
         let current = rules.first { $0.prop == def.id }
         switch def.type {
         case .select, .multiSelect:
-            Menu("Filtrar") {
-                let chosen = current?.op == FilterOp.is.rawValue ? (current?.values ?? []) : []
-                ForEach(def.options ?? [], id: \.name) { option in
-                    Button(option.name + (chosen.contains(option.name) ? "  ✓" : "")) { toggleOption(def, option.name) }
-                }
-                let none = current?.op == FilterOp.empty.rawValue
-                Button("Sin \(def.name.lowercased())" + (none ? "  ✓" : "")) {
-                    setRule(def.id, none ? nil : DbFilter(prop: def.id, op: FilterOp.empty.rawValue))
-                }
-                Divider()
-                Button("Más opciones…") { startFilter(def) }
-                if current != nil {
-                    Button("Quitar este filtro") { setRule(def.id, nil) }
-                }
+            let chosen = current?.op == FilterOp.is.rawValue ? (current?.values ?? []) : []
+            var kids = (def.options ?? []).map { option in
+                PopMenu.Item(title: option.name + (chosen.contains(option.name) ? "  ✓" : ""), symbol: "", action: { toggleOption(def, option.name) })
             }
+            let none = current?.op == FilterOp.empty.rawValue
+            kids.append(.init(title: "Sin \(def.name.lowercased())" + (none ? "  ✓" : ""), symbol: "", action: {
+                setRule(def.id, none ? nil : DbFilter(prop: def.id, op: FilterOp.empty.rawValue))
+            }))
+            kids.append(.init(title: "Más opciones…", symbol: "slider.horizontal.3", action: { startFilter(def) }))
+            if current != nil { kids.append(.init(title: "Quitar este filtro", symbol: "xmark", action: { setRule(def.id, nil) })) }
+            return [.init(title: "Filtrar", symbol: "line.3.horizontal.decrease.circle", action: {}, children: kids)]
         case .checkbox:
-            Menu("Filtrar") {
-                Button("Marcadas" + (current?.op == FilterOp.checked.rawValue ? "  ✓" : "")) {
+            var kids: [PopMenu.Item] = [
+                .init(title: "Marcadas" + (current?.op == FilterOp.checked.rawValue ? "  ✓" : ""), symbol: "checkmark.square", action: {
                     setRule(def.id, DbFilter(prop: def.id, op: FilterOp.checked.rawValue))
-                }
-                Button("Sin marcar" + (current?.op == FilterOp.unchecked.rawValue ? "  ✓" : "")) {
+                }),
+                .init(title: "Sin marcar" + (current?.op == FilterOp.unchecked.rawValue ? "  ✓" : ""), symbol: "square", action: {
                     setRule(def.id, DbFilter(prop: def.id, op: FilterOp.unchecked.rawValue))
-                }
-                if current != nil {
-                    Divider()
-                    Button("Quitar este filtro") { setRule(def.id, nil) }
-                }
-            }
+                }),
+            ]
+            if current != nil { kids.append(.init(title: "Quitar este filtro", symbol: "xmark", action: { setRule(def.id, nil) })) }
+            return [.init(title: "Filtrar", symbol: "line.3.horizontal.decrease.circle", action: {}, children: kids)]
         default:
-            Button(current == nil ? "Filtrar…" : "Cambiar el filtro…") { startFilter(def) }
-            if current != nil {
-                Button("Quitar el filtro") { setRule(def.id, nil) }
-            }
+            var out: [PopMenu.Item?] = [.init(title: current == nil ? "Filtrar…" : "Cambiar el filtro…", symbol: "line.3.horizontal.decrease.circle", action: { startFilter(def) })]
+            if current != nil { out.append(.init(title: "Quitar el filtro", symbol: "xmark", action: { setRule(def.id, nil) })) }
+            return out
         }
     }
 
@@ -776,6 +768,11 @@ struct DatabaseView: View {
         // Filtrar, ordenar y medir se hace una vez por pintado, no una vez por fila.
         let rows = visibleRows
         let widths = Dictionary(uniqueKeysWithValues: schema.map { ($0.id, width($0)) })
+        // Dónde acaba cada columna, para sus rayas.
+        var edges: [CGFloat] = []
+        var x: CGFloat = 0
+        for def in schema { x += widths[def.id] ?? 180; edges.append(x) }
+        if view.budget != nil { x += 120; edges.append(x) }
         return HScroll {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
@@ -795,14 +792,14 @@ struct DatabaseView: View {
                         .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
                         .help("Precio × veces al año. Se calcula solo.")
                     }
-                    Menu {
-                        ForEach(PropType.allCases.filter { $0 != .title }) { t in
-                            Button { addProperty(t) } label: { Label(t.label, systemImage: t.symbol) }
-                        }
-                    } label: { Image(systemName: "plus").foregroundStyle(.secondary) }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .frame(width: 44, height: 34)
+                    // Como las cabeceras: un menú normal de macOS que se crea al pulsar.
+                    HoverTap(action: {
+                        PopMenu.show(PropType.allCases.filter { $0 != .title }.map { t in
+                            PopMenu.Item(title: t.label, symbol: t.symbol, action: { addProperty(t) })
+                        })
+                    }) {
+                        Image(systemName: "plus").foregroundStyle(.secondary).frame(width: 44, height: 34)
+                    }
                     .help("Añadir propiedad")
                 }
                 .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
@@ -817,16 +814,22 @@ struct DatabaseView: View {
                         .padding(.horizontal, 8).padding(.top, 10)
                         .frame(height: 38, alignment: .leading)
                         .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
-                        ForEach(part.rows) { row in
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(part.rows) { row in
+                                DbTableRow(row: row, schema: schema, widths: widths,
+                                           budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
+                            }
+                        }
+                        .overlay { ColumnLines(edges: edges, color: gridLine) }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows) { row in
                             DbTableRow(row: row, schema: schema, widths: widths,
                                        budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
                         }
                     }
-                } else {
-                    ForEach(rows) { row in
-                        DbTableRow(row: row, schema: schema, widths: widths,
-                                   budget: view.budget, doc: doc, onOpen: { model.route = .page(row.id) })
-                    }
+                    .overlay { ColumnLines(edges: edges, color: gridLine) }
                 }
 
                 Button { addRow() } label: {
@@ -857,57 +860,60 @@ struct DatabaseView: View {
         }
     }
 
+    /// La cabecera de una columna. Su menú es un menú normal de macOS que se crea al pulsar: un desplegable del sistema
+    /// por columna (Menu de SwiftUI) metía un control de AppKit por cabecera, y cada uno hace recolocar la ventana
+    /// entera al abrir la tabla.
     private func header(_ def: PropDef) -> some View {
-        Menu {
-            Button("Renombrar…") { newName = def.name; renaming = def }
-            Divider()
-            let labels = DbRules.sortLabels(def.type)
-            let sorted = sort?.prop == def.id ? sort : nil
-            Button("Ordenar " + labels.up + (sorted?.descending == false ? "  ✓" : "")) { setSort(def.id) }
-            Button("Ordenar " + labels.down + (sorted?.descending == true ? "  ✓" : "")) { setSort(def.id, descending: true) }
-            if sorted != nil { Button("Quitar orden") { setSort(nil) } }
-            filterMenu(def)
-            if def.type == .select || def.type == .multiSelect {
-                Divider()
-                if view.tableGroup == def.id {
-                    Button("Quitar la agrupación") { setTableGroup(nil) }
-                } else {
-                    Button("Agrupar por «\(def.name)»") { setTableGroup(def.id) }
-                }
-            }
-            if def.type == .date {
-                Divider()
-                if doc.page?.meta.view?.calendar == def.id {
-                    Button("Quitar del calendario") { connectCalendar(nil) }
-                } else {
-                    Button("Conectar al calendario") { connectCalendar(def.id) }
-                }
-            }
-            if def.type != .title {
-                Menu("Tipo") {
-                    ForEach(PropType.allCases.filter { $0 != .title }) { t in
-                        Button { changeType(def, t) } label: { Label(t.label + (t == def.type ? "  ✓" : ""), systemImage: t.symbol) }
-                    }
-                }
-                Divider()
-                Button("Eliminar propiedad", role: .destructive) { doc.updateSchema(schema.filter { $0.id != def.id }) }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: def.type.symbol).foregroundStyle(.tertiary)
-                Text(def.name).lineLimit(1)
-                if let s = sort, s.prop == def.id { Image(systemName: s.descending ? "arrow.up" : "arrow.down").foregroundStyle(Theme.green) }
-                if rules.contains(where: { $0.prop == def.id }) { Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(Theme.green) }
-                if view.tableGroup == def.id { Image(systemName: "rectangle.grid.1x2").foregroundStyle(Theme.green) }
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+        HStack(spacing: 5) {
+            Image(systemName: def.type.symbol).foregroundStyle(.tertiary)
+            Text(def.name).lineLimit(1)
+            if let s = sort, s.prop == def.id { Image(systemName: s.descending ? "arrow.up" : "arrow.down").foregroundStyle(Theme.green) }
+            if rules.contains(where: { $0.prop == def.id }) { Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(Theme.green) }
+            if view.tableGroup == def.id { Image(systemName: "rectangle.grid.1x2").foregroundStyle(Theme.green) }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { PopMenu.show(headerItems(def)) }
+    }
+
+    private func headerItems(_ def: PropDef) -> [PopMenu.Item?] {
+        var items: [PopMenu.Item?] = []
+        items.append(.init(title: "Renombrar…", symbol: "pencil", action: { newName = def.name; renaming = def }))
+        items.append(nil)
+        let labels = DbRules.sortLabels(def.type)
+        let sorted = sort?.prop == def.id ? sort : nil
+        items.append(.init(title: "Ordenar " + labels.up + (sorted?.descending == false ? "  ✓" : ""), symbol: "arrow.down", action: { setSort(def.id) }))
+        items.append(.init(title: "Ordenar " + labels.down + (sorted?.descending == true ? "  ✓" : ""), symbol: "arrow.up", action: { setSort(def.id, descending: true) }))
+        if sorted != nil { items.append(.init(title: "Quitar orden", symbol: "xmark", action: { setSort(nil) })) }
+        items.append(contentsOf: filterItems(def))
+        if def.type == .select || def.type == .multiSelect {
+            items.append(nil)
+            if view.tableGroup == def.id {
+                items.append(.init(title: "Quitar la agrupación", symbol: "rectangle.grid.1x2", action: { setTableGroup(nil) }))
+            } else {
+                items.append(.init(title: "Agrupar por «\(def.name)»", symbol: "rectangle.grid.1x2", action: { setTableGroup(def.id) }))
+            }
+        }
+        if def.type == .date {
+            items.append(nil)
+            if doc.page?.meta.view?.calendar == def.id {
+                items.append(.init(title: "Quitar del calendario", symbol: "calendar.badge.minus", action: { connectCalendar(nil) }))
+            } else {
+                items.append(.init(title: "Conectar al calendario", symbol: "calendar.badge.plus", action: { connectCalendar(def.id) }))
+            }
+        }
+        if def.type != .title {
+            let types = PropType.allCases.filter { $0 != .title }.map { t in
+                PopMenu.Item(title: t.label + (t == def.type ? "  ✓" : ""), symbol: t.symbol, action: { changeType(def, t) })
+            }
+            items.append(.init(title: "Tipo", symbol: "textformat", action: {}, children: types))
+            items.append(nil)
+            items.append(.init(title: "Eliminar propiedad", symbol: "trash", action: { doc.updateSchema(schema.filter { $0.id != def.id }) }))
+        }
+        return items
     }
 
     private func addProperty(_ t: PropType) {
@@ -1101,17 +1107,19 @@ struct DbTableRow: View {
                             CommitField(initial: row.title, placeholder: "Sin título", bold: true) { t in
                                 doc.setValue(row: row.id, def: def, value: .text(t))
                             }
+                        }
+                        // «Abrir» va por encima del final del nombre, como en Notion: así no mueve nada al salir.
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .trailing) {
                             if hover {
-                                Button(action: onOpen) {
+                                HoverTap(action: onOpen) {
                                     Label("Abrir", systemImage: "arrow.up.left.and.arrow.down.right")
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
                                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(gridLine))
                                 }
-                                .buttonStyle(.plain)
                                 .foregroundStyle(.secondary)
-                                .help("Abrir como página")
                             }
                         }
                     } else if editing == def.id {
@@ -1128,7 +1136,6 @@ struct DbTableRow: View {
                 }
                 .padding(.horizontal, 8)
                 .frame(width: widths[def.id] ?? 180, height: 34, alignment: .leading)
-                .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
             }
             if let budget {
                 let y = Budget.yearly(row, budget)
@@ -1138,28 +1145,44 @@ struct DbTableRow: View {
                     .strikethrough(!Budget.isActive(row, budget))
                     .padding(.horizontal, 8)
                     .frame(width: 120, height: 34, alignment: .trailing)
-                    .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
             }
-            // La papelera solo existe con el ratón encima: un botón del sistema por fila hacía lentas de abrir las tablas largas.
+            // La papelera solo sale con el ratón encima, y sin ser un botón del sistema (ver HoverTap): con uno por fila
+            // las tablas largas tardaban en abrir y se atascaban al deslizar con el puntero encima.
             ZStack {
                 if hover {
-                    Button { doc.archiveRow(row.id) } label: {
-                        Image(systemName: "trash").frame(width: 44, height: 34).contentShape(Rectangle())
+                    HoverTap(action: { doc.archiveRow(row.id) }) {
+                        Image(systemName: "trash").frame(width: 44, height: 34)
                     }
-                    .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .help("Archivar la fila")
                 }
             }
             .frame(width: 44)
         }
         .background(hover ? Color.primary.opacity(0.035) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }
-        .onHover { hover = $0 }
+        .hoverUnlessScrolling($hover)
         .contextMenu {
             Button("Abrir como página", action: onOpen)
             Button("Archivar la fila") { doc.archiveRow(row.id) }
         }
+    }
+}
+
+/// Las rayas verticales de un trozo de tabla, de arriba abajo de una vez. Antes cada celda llevaba la suya: en una
+/// tabla de 60 filas y 14 columnas eran más de 800 vistas que crear al abrirla y que SwiftUI repasa enteras cada vez
+/// que algo de la tabla cambia (al pasar el ratón por una fila, por ejemplo). Así son tantas como columnas.
+struct ColumnLines: View {
+    let edges: [CGFloat]
+    let color: Color
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(edges.enumerated()), id: \.offset) { _, x in
+                Rectangle().fill(color).frame(width: 1).offset(x: x - 1)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .allowsHitTesting(false)
     }
 }
 
@@ -1248,7 +1271,7 @@ struct BoardCardRow<Card: View>: View {
                     .padding(6)
                 }
             }
-            .onHover { hover = $0 }
+            .hoverUnlessScrolling($hover)
             .contextMenu { menu }
     }
 }

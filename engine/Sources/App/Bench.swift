@@ -178,6 +178,49 @@ enum Bench {
                     check("recuadro: la página abierta dice dónde está cada pieza", false)
                 }
             }
+            // Quitar con Borrar una subpágina y una base de datos (21 de diciembre): van al Archivo, no vuelven a salir
+            // solas al final de la página y la página no salta arriba del todo.
+            BlockPick.latest?.act?(.clear)
+            if let host = try? store.create(title: "Quitar bases con lo elegido"),
+               let base = try? store.create(title: "Diario de prueba", parent: host.meta.id, database: true),
+               let sub = try? store.create(title: "Subpágina de prueba", parent: host.meta.id) {
+                let lines = (1...40).map { "Línea \($0)" }.joined(separator: "\n")
+                _ = try? store.update(host.meta.id) { $0.content = lines + "\n\n<!-- pagina:\(sub.meta.id) -->\n\n<!-- base:\(base.meta.id) -->\n\nFinal" }
+                model.refresh()
+                model.route = .page(host.meta.id)
+                await wait(1.5)
+                /// Cuánto se ha bajado en la página (0: arriba del todo).
+                @MainActor func down() -> CGFloat? {
+                    guard let scroll = pageTexts().first?.enclosingScrollView, let page = scroll.documentView else { return nil }
+                    let clip = scroll.contentView.bounds
+                    return page.isFlipped ? clip.minY : page.bounds.height - clip.maxY
+                }
+                if let scroll = pageTexts().first?.enclosingScrollView, let page = scroll.documentView {
+                    let clip = scroll.contentView
+                    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: page.isFlipped ? max(0, page.bounds.height - clip.bounds.height) : 0))
+                    scroll.reflectScrolledClipView(clip)
+                }
+                await wait(0.8)
+                if let latest = BlockPick.latest, let spots = latest.spots?(), let before = down() {
+                    let blocks = spots.filter { $0.key.line == nil }
+                    check("quitar bases: se ven la subpágina y la base de datos", blocks.count == 2, "\(blocks.count)")
+                    latest.set(Set(blocks.map(\.key)), anchor: nil)
+                    Journal.log("Elegir varios: 2 segundos para ver elegidas la subpágina y la base de datos")
+                    await wait(2)
+                    latest.act?(.delete)
+                    await wait(2)
+                    let content = (try? store.get(host.meta.id).content) ?? ""
+                    check("quitar bases: no vuelven a salir solas en la página", !content.contains(base.meta.id) && !content.contains(sub.meta.id),
+                          String(content.suffix(90)))
+                    let archived = (try? store.get(base.meta.id).meta.archived) == true && (try? store.get(sub.meta.id).meta.archived) == true
+                    check("quitar bases: la base de datos y la subpágina van al Archivo", archived)
+                    let after = down() ?? 0
+                    Journal.log("Elegir varios: bajada en la página antes de quitar \(Int(before)) pt, después \(Int(after)) pt")
+                    check("quitar bases: la página no salta arriba del todo", before < 100 || after > 100, "\(Int(before)) → \(Int(after))")
+                } else {
+                    check("quitar bases: se ve la página bajada", false)
+                }
+            }
             Journal.log("Elegir varios: termina")
         }
     }

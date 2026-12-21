@@ -24,6 +24,46 @@ final class FitHostingView: NSHostingView<AnyView> {
         fit = nil
         super.invalidateIntrinsicContentSize()
     }
+
+    /// «¿Qué hay bajo el puntero?» Cada vez que se mueve el ratón (y al salir y entrar en las filas), macOS y SwiftUI lo
+    /// preguntan, y SwiftUI pregunta lo mismo a esta tabla varias veces seguidas: una por cada capa de la página que
+    /// la contiene (el bloque que reacciona al ratón, la página, la ventana…), y cada vez la recorre entera.
+    /// Medido en Unidades: 50–70 ms por movimiento del ratón. La respuesta no cambia mientras no cambie nada, así que
+    /// se guarda hasta la siguiente vuelta del programa o hasta que la tabla cambie.
+    private var lastHit: (point: NSPoint, turn: Int, view: NSView?)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let turn = HitTurn.now
+        if let last = lastHit, last.turn == turn, last.point == point,
+           last.view.map({ $0 === self || $0.isDescendant(of: self) }) ?? true {
+            return last.view
+        }
+        let view = super.hitTest(point)
+        lastHit = (point, turn, view)
+        return view
+    }
+
+    override func layout() { lastHit = nil; super.layout() }
+    override func didAddSubview(_ subview: NSView) { lastHit = nil; super.didAddSubview(subview) }
+    override func willRemoveSubview(_ subview: NSView) { lastHit = nil; super.willRemoveSubview(subview) }
+}
+
+/// Cuenta las vueltas del bucle principal: lo que se guarda «para esta vuelta» caduca en cuanto pasa a la siguiente.
+@MainActor
+enum HitTurn {
+    private static var turn = 0
+    private static var observer: CFRunLoopObserver?
+
+    static var now: Int {
+        if observer == nil {
+            let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, 0) { _, _ in
+                HitTurn.turn &+= 1
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+            observer = obs
+        }
+        return turn
+    }
 }
 
 struct HScroll<Content: View>: NSViewRepresentable {
@@ -74,6 +114,40 @@ struct HScroll<Content: View>: NSViewRepresentable {
         let fit = host?.fit ?? host?.fittingSize ?? CGSize(width: 600, height: 100)
         host?.fit = fit
         return CGSize(width: proposal.width ?? fit.width, height: fit.height + max(scroller, 12))
+    }
+}
+
+// MARK: - Botones que salen al pasar el ratón
+
+/// Un botón pequeño que solo sale con el ratón encima (abrir una fila, archivarla, las opciones de un bloque). No es un
+/// botón del sistema a propósito: cada botón del sistema que aparece obliga a toda la ventana a recolocarse y a rehacer
+/// el orden del tabulador, y al deslizar una tabla o una página larga con el puntero encima aparecían y desaparecían
+/// varios por fotograma. Este es solo dibujo y un toque.
+struct HoverTap<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+
+    var body: some View {
+        label()
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+    }
+}
+
+extension View {
+    /// Como `.onHover`, pero mientras la página se desliza no se enciende nada nuevo bajo el puntero (lo que sale sí se
+    /// apaga). Cada fila o bloque que se encendía obligaba a SwiftUI a repasar la tabla entera (medido: unos 25 ms en
+    /// una tabla de 60 filas), y al deslizar con el puntero encima pasaban varias filas por debajo en cada fotograma.
+    /// En cuanto se mueve el ratón vuelve a encenderse lo que hay debajo.
+    func hoverUnlessScrolling(_ hover: Binding<Bool>) -> some View {
+        onContinuousHover { phase in
+            switch phase {
+            case .active:
+                if !hover.wrappedValue && !ScrollState.scrolling { hover.wrappedValue = true }
+            case .ended:
+                if hover.wrappedValue { hover.wrappedValue = false }
+            }
+        }
     }
 }
 

@@ -87,6 +87,21 @@ enum PagePieces {
         build(items(segs).filter { !keys.contains($0.key) }.map(\.piece), from: segs).segs
     }
 
+    /// Las subpáginas y bases de datos (sus nombres de archivo) que lleva lo elegido, también dentro de filas y cubos.
+    static func pageIds(_ keys: Set<Key>, in segs: [Segment]) -> [String] {
+        var out: [String] = []
+        func collect(_ seg: Segment) {
+            switch seg {
+            case .database(_, let db): out.append(db)
+            case .pageLink(_, let page): out.append(String(page.split(separator: " ").first ?? ""))
+            case .row(_, let list), .box(_, _, let list): list.forEach(collect)
+            default: break
+            }
+        }
+        for seg in segs where keys.contains(Key(seg: seg.id, line: nil)) { collect(seg) }
+        return out
+    }
+
     /// Lleva lo elegido justo antes de la pieza `before` (sin ella: al final de la página). Devuelve la página y
     /// dónde han quedado las piezas movidas.
     static func move(_ keys: Set<Key>, before target: Key?, in segs: [Segment]) -> (segs: [Segment], keys: Set<Key>)? {

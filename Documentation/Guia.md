@@ -90,7 +90,7 @@ Como en Notion, se pueden coger varias líneas y bloques juntos (texto, tablas, 
 - **Pegar**: lo copiado se pega en cualquier página (⌘V) y las tablas, subpáginas y bases de datos aparecen ya montadas. Una tabla en Markdown copiada de otro sitio también.
 - Con texto seleccionado, el clic derecho también tiene **«Eliminar»**.
 - **Esc** o un clic dejan de elegir; **Intro** vuelve a escribir en la primera línea elegida.
-- Quitar una subpágina o una base de datos de la página no la borra: sigue existiendo y sale abajo, entre las no enlazadas. Al duplicar, las subpáginas y bases de datos no se copian (se duplican una a una con su menú).
+- Si entre lo que quitas va una subpágina o una base de datos de esta página, se va con ello al **Archivo**, como en Notion (desde ahí se restaura). Al duplicar, las subpáginas y bases de datos no se copian (se duplican una a una con su menú).
 
 ### Deshacer
 
@@ -204,7 +204,11 @@ Si quieres tener solo el Calendario, la Prensa o las Inversiones a mano, con su 
 2. Elige «Crear el programa». Aparece `Calendario` (o `Prensa`, o `Inversiones`) junto a AlvidiNote y se abre.
 3. Para dejarlo fijo en el Dock: botón derecho sobre su icono → Opciones → Mantener en el Dock.
 
-No es otro programa distinto: es el mismo AlvidiNote enseñando solo esa parte, sin la barra lateral. Usa la misma carpeta de datos y los mismos calendarios, así que lo que cambies en uno se ve en el otro. Cuando AlvidiNote se actualiza, esos programas se ponen al día solos la siguiente vez que lo abres.
+No es otro programa distinto: es el mismo AlvidiNote enseñando solo esa parte, sin la barra lateral. Usa la misma carpeta de datos y los mismos calendarios, así que lo que cambies en uno se ve en el otro. Cuando AlvidiNote se actualiza, esos programas se ponen al día solos, y si están abiertos sacan la misma franja amarilla para reiniciar.
+
+## Versión nueva
+
+Cuando se instala una versión nueva con AlvidiNote abierta, la app no se cierra: sigue con la versión de antes y sale abajo una **franja amarilla**, «Hay una versión nueva de AlvidiNote», con el botón **Reiniciar**. Al pulsarlo se guarda lo que tengas escrito, la app se cierra y se vuelve a abrir ya nueva. Si no lo pulsas, la nueva sale la próxima vez que la abras.
 
 Para quitarlo, el mismo botón → «Quitar el programa». Va a la Papelera y tus datos no se tocan.
 
