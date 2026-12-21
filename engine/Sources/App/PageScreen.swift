@@ -28,6 +28,8 @@ final class PageDoc: ObservableObject {
         set { if saving.text != newValue { saving.text = newValue } }
     }
     @Published var missing = false
+    /// Las versiones anteriores, abiertas desde el botón de la barra de arriba.
+    @Published var showHistory = false
 
     private(set) var store: Store?
     private(set) var id = ""
@@ -323,7 +325,8 @@ struct PageScreen: View {
     let id: String
     @EnvironmentObject var model: AppModel
     @StateObject private var doc: PageDoc
-    @State private var showHistory = false
+    /// Los botones de la barra de arriba (viven fuera de la página, ver `PageHost`).
+    var bar: PageBar?
     @State private var fullWidth: CGFloat
     /// El ancho que tenía la última página abierta. La siguiente nace ya con él: así sus textos no se colocan dos veces
     /// (una con un ancho supuesto y otra con el de verdad) cada vez que se cambia de página.
@@ -332,8 +335,9 @@ struct PageScreen: View {
     @FocusState private var titleFocused: Bool
 
     /// La página se carga al crear la vista: al cambiar de página no hay pantallazo vacío.
-    init(id: String, store: Store?) {
+    init(id: String, store: Store?, bar: PageBar? = nil) {
         self.id = id
+        self.bar = bar
         _doc = StateObject(wrappedValue: PageDoc.preloaded(store, id))
         _fullWidth = State(initialValue: Self.lastWidth ?? LayoutMetrics.shared.detailWidth)
     }
@@ -349,10 +353,11 @@ struct PageScreen: View {
             }
         }
         .onAppear { if doc.page == nil, let s = model.store { doc.load(s, id) } }
+        .onAppear { bar?.show(doc, id: id, model: model); WindowTitle.set(doc.page?.meta.displayTitle) }
         .onAppear { PageTiming.shown(blocks: doc.content.components(separatedBy: "\n\n").count, rows: doc.rows.count) }
         .onDisappear { doc.flush() }
         .onReceive(model.diskChanged) { doc.reloadFromDisk() }
-        .sheet(isPresented: $showHistory) {
+        .sheet(isPresented: $doc.showHistory) {
             HistorySheet(pageId: id) { if let s = model.store { doc.load(s, id) }; model.refresh() }
                 .environmentObject(model)
         }
@@ -461,78 +466,16 @@ struct PageScreen: View {
         }
         // ⌘Z y ⇧⌘Z hacen lo mismo que las flechas de la barra (mover un bloque, quitarlo, crear algo…).
         .focusedSceneValue(\.pageUndo, locked || page.meta.isWhiteboard ? nil : PageUndo(undo: undoStep, redo: { doc.redo() }))
-        .navigationTitle(page.meta.displayTitle)
-        .navigationSubtitle(model.path(of: id).map(\.displayTitle).joined(separator: " › "))
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) { SaveStatusLabel(status: doc.saving) }
-            ToolbarItem(placement: .primaryAction) {
-                // Lo último pudo ser crear algo dentro (un tablero, una subpágina): eso también se deshace.
-                let made = model.lastCreated.flatMap { $0.parent == id ? $0 : nil }
-                Button { undoStep() } label: { Label("Deshacer", systemImage: "arrow.uturn.backward") }
-                    .help("Deshacer el último cambio de esta página")
-                    .disabled((!doc.canUndo && made == nil) || locked)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { doc.redo() } label: { Label("Rehacer", systemImage: "arrow.uturn.forward") }
-                    .help("Volver a hacer lo deshecho")
-                    .disabled(!doc.canRedo || locked)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { showHistory = true } label: { Label("Historial", systemImage: "clock.arrow.circlepath") }
-                    .help("Versiones anteriores de esta página")
-            }
-            // La estrella de favoritos (ver Favorites.swift).
-            ToolbarItem(placement: .primaryAction) { FavoriteStar(id: id, title: { model.title(id) }) }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Toggle(isOn: Binding(get: { locked }, set: { setLocked($0) })) {
-                        Label("Bloquear página", systemImage: "lock")
-                    }
-                    Divider()
-                    if !isDb && !locked {
-                        Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
-                        if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
-                            Button("Convertir en base de datos") {
-                                // Lo escrito justo antes puede no haber repintado este menú: se mira otra vez al pulsar.
-                                guard doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                                doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }
-                                model.refresh()
-                            }
-                        }
-                        Divider()
-                    }
-                    if !locked, !page.meta.archived {
-                        Button("Mover a…") { doc.flush(); model.moving = MoveRequest(id: id) }
-                        Button("Duplicar") { doc.flush(); if let copy = model.duplicate(id) { model.route = .page(copy) } }
-                    }
-                    Button("Mostrar en el Finder") {
-                        if let url = model.store?.pagesDir.appendingPathComponent(id + ".md") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                    }
-                    Divider()
-                    if page.meta.archived {
-                        Button("Restaurar del Archivo") { model.setArchived(id, false); doc.reloadFromDisk() }
-                    } else if !locked {
-                        Button("Archivar") { doc.flush(); model.setArchived(id, true) }
-                    }
-                } label: { Label("Más", systemImage: "ellipsis.circle") }
-            }
-        }
+        // Sin .navigationTitle: la barra no enseña el título, y cambiarlo en cada página hacía que SwiftUI rehiciera
+        // la barra de la ventana entera. El nombre de la ventana (menú Ventana, Mission Control) se pone aparte, al
+        // terminar de abrir (`WindowTitle`).
         .onAppear { if doc.title.isEmpty && doc.content.isEmpty && !isDb { titleFocused = true } }
     }
 
-    /// Bloquea o desbloquea la página (se guarda en la propia página).
-    /// Deshace lo último: si fue crear algo dentro de la página (una subpágina, un tablero), lo retira; si no, el
-    /// último cambio del texto o de los bloques.
-    private func undoStep() {
-        if TableGridView.beingEdited?.undoInCell(redo: false) == true { return }
-        if let made = model.lastCreated, made.parent == id, made.at > doc.lastChange { model.undoLastCreation() } else { doc.undo() }
-    }
+    /// Deshace lo último (ver `PageActions.undo`).
+    private func undoStep() { PageActions.undo(doc, id: id, model: model) }
 
-    private func setLocked(_ value: Bool) {
-        doc.flush()
-        doc.update { $0.meta.locked = value ? true : nil }
-        model.refresh()
-    }
+    private func setLocked(_ value: Bool) { PageActions.setLocked(value, doc: doc, model: model) }
 
     private func archivedBanner(_ page: Page) -> some View {
         HStack {
@@ -591,6 +534,176 @@ struct PageScreen: View {
                 uploadIcon()
             })
         }
+    }
+}
+
+// MARK: - La barra de arriba de las páginas
+
+/// La página que está delante, para los botones de la barra de arriba. Esos botones viven fuera de cada página: al
+/// pasar de una página a otra se quedan donde están y solo cambian de página. Antes se quitaban y se volvían a crear
+/// en cada cambio, y la ventana recolocaba su barra entera: era una buena parte de lo que tardaba en abrir una página.
+final class PageBar: ObservableObject {
+    @Published private(set) var doc: PageDoc?
+    private(set) var id = ""
+    private(set) weak var model: AppModel?
+
+    func show(_ doc: PageDoc, id: String, model: AppModel) {
+        self.id = id
+        self.model = model
+        if self.doc !== doc { self.doc = doc }
+    }
+}
+
+/// Una página con su barra de arriba. La página se crea nueva para cada una (`.id`); la barra se queda.
+struct PageHost: View {
+    let id: String
+    let store: Store?
+    /// Sin observarla: esta vista no tiene que repintarse cuando cambia de página la barra, solo sus botones.
+    @State private var bar = PageBar()
+
+    var body: some View {
+        PageScreen(id: id, store: store, bar: bar).id(id)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { PageBarItem(bar: bar, kind: .status) }
+                ToolbarItem(placement: .primaryAction) { PageBarItem(bar: bar, kind: .undo) }
+                ToolbarItem(placement: .primaryAction) { PageBarItem(bar: bar, kind: .redo) }
+                ToolbarItem(placement: .primaryAction) { PageBarItem(bar: bar, kind: .history) }
+                ToolbarItem(placement: .primaryAction) { FavoriteBarItem(bar: bar) }
+                ToolbarItem(placement: .primaryAction) { PageBarItem(bar: bar, kind: .more) }
+            }
+    }
+}
+
+private struct PageBarItem: View {
+    enum Kind { case status, undo, redo, history, more }
+    @ObservedObject var bar: PageBar
+    let kind: Kind
+
+    var body: some View {
+        if let doc = bar.doc, let model = bar.model {
+            PageBarButton(doc: doc, model: model, id: bar.id, kind: kind)
+        } else {
+            // Un instante, mientras la primera página aún no ha salido: los mismos botones, quietos.
+            switch kind {
+            case .status: Text("").font(.caption)
+            case .undo: Button {} label: { Label("Deshacer", systemImage: "arrow.uturn.backward") }.disabled(true)
+            case .redo: Button {} label: { Label("Rehacer", systemImage: "arrow.uturn.forward") }.disabled(true)
+            case .history: Button {} label: { Label("Historial", systemImage: "clock.arrow.circlepath") }.disabled(true)
+            case .more: Menu {} label: { Label("Más", systemImage: "ellipsis.circle") }.disabled(true)
+            }
+        }
+    }
+}
+
+/// La estrella de favoritos de la barra: sigue a la página que está delante (ver Favorites.swift).
+private struct FavoriteBarItem: View {
+    @ObservedObject var bar: PageBar
+
+    var body: some View {
+        FavoriteStar(id: bar.doc == nil ? "" : bar.id, title: { bar.model?.title(bar.id) ?? bar.id })
+    }
+}
+
+private struct PageBarButton: View {
+    @ObservedObject var doc: PageDoc
+    /// Sin observar: solo «Deshacer» necesita saber lo último creado, y lo mira él (`UndoBarButton`).
+    let model: AppModel
+    let id: String
+    let kind: PageBarItem.Kind
+
+    var body: some View {
+        let locked = doc.page?.meta.isLocked ?? false
+        let isDb = doc.page?.meta.isDatabase ?? false
+        switch kind {
+        case .status:
+            SaveStatusLabel(status: doc.saving)
+        case .undo:
+            UndoBarButton(doc: doc, id: id, locked: locked)
+        case .redo:
+            Button { doc.redo() } label: { Label("Rehacer", systemImage: "arrow.uturn.forward") }
+                .help("Volver a hacer lo deshecho")
+                .disabled(!doc.canRedo || locked)
+        case .history:
+            Button { doc.showHistory = true } label: { Label("Historial", systemImage: "clock.arrow.circlepath") }
+                .help("Versiones anteriores de esta página")
+        case .more:
+            Menu {
+                Toggle(isOn: Binding(get: { locked }, set: { PageActions.setLocked($0, doc: doc, model: model) })) {
+                    Label("Bloquear página", systemImage: "lock")
+                }
+                Divider()
+                if !isDb && !locked {
+                    Button("Nueva subpágina") { doc.flush(); model.createPage(parent: id) }
+                    if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && doc.children.isEmpty && doc.parentDb == nil {
+                        Button("Convertir en base de datos") {
+                            // Lo escrito justo antes puede no haber repintado este menú: se mira otra vez al pulsar.
+                            guard doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            doc.update { $0.meta.type = "database"; $0.meta.schema = defaultSchema(); $0.meta.view = DbView(kind: "table") }
+                            model.refresh()
+                        }
+                    }
+                    Divider()
+                }
+                if !locked, !(doc.page?.meta.archived ?? false) {
+                    Button("Mover a…") { doc.flush(); model.moving = MoveRequest(id: id) }
+                    Button("Duplicar") { doc.flush(); if let copy = model.duplicate(id) { model.route = .page(copy) } }
+                }
+                Button("Mostrar en el Finder") {
+                    if let url = model.store?.pagesDir.appendingPathComponent(id + ".md") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+                Divider()
+                if doc.page?.meta.archived ?? false {
+                    Button("Restaurar del Archivo") { model.setArchived(id, false); doc.reloadFromDisk() }
+                } else if !locked {
+                    Button("Archivar") { doc.flush(); model.setArchived(id, true) }
+                }
+            } label: { Label("Más", systemImage: "ellipsis.circle") }
+        }
+    }
+}
+
+/// «Deshacer» de la barra. Lo último pudo ser crear algo dentro (un tablero, una subpágina): eso también se deshace.
+private struct UndoBarButton: View {
+    @ObservedObject var doc: PageDoc
+    @EnvironmentObject var model: AppModel
+    let id: String
+    let locked: Bool
+
+    var body: some View {
+        let made = model.lastCreated.flatMap { $0.parent == id ? $0 : nil }
+        Button { PageActions.undo(doc, id: id, model: model) } label: { Label("Deshacer", systemImage: "arrow.uturn.backward") }
+            .help("Deshacer el último cambio de esta página")
+            .disabled((!doc.canUndo && made == nil) || locked)
+    }
+}
+
+/// El nombre de la ventana con la página abierta, puesto directamente y un momento después de que se vea.
+enum WindowTitle {
+    static func set(_ title: String?) {
+        guard let title else { return }
+        DispatchQueue.main.async {
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.toolbar != nil })
+            else { return }
+            if window.title != title { window.title = title }
+        }
+    }
+}
+
+/// Lo que hacen a la vez la página y su barra de arriba.
+@MainActor
+enum PageActions {
+    /// Deshace lo último: si fue crear algo dentro de la página (una subpágina, un tablero), lo retira; si no, el
+    /// último cambio del texto o de los bloques.
+    static func undo(_ doc: PageDoc, id: String, model: AppModel) {
+        if TableGridView.beingEdited?.undoInCell(redo: false) == true { return }
+        if let made = model.lastCreated, made.parent == id, made.at > doc.lastChange { model.undoLastCreation() } else { doc.undo() }
+    }
+
+    /// Bloquea o desbloquea la página (se guarda en la propia página).
+    static func setLocked(_ value: Bool, doc: PageDoc, model: AppModel) {
+        doc.flush()
+        doc.update { $0.meta.locked = value ? true : nil }
+        model.refresh()
     }
 }
 
@@ -821,7 +934,7 @@ struct SaveStatusLabel: View {
 /// Cronómetro de cuánto tarda una página en verse desde que se pide. Apunta en el diario solo números
 /// (milisegundos y tamaño), nunca lo que hay escrito, y solo cuando la espera se nota.
 enum PageTiming {
-    static var started: CFTimeInterval = 0
+    static var started: CFTimeInterval = 0 { didSet { if started > 0 { Turns.begin(started) } } }
     static var reading: CFTimeInterval = 0
 
     static func shown(blocks: Int, rows: Int) {
@@ -832,10 +945,47 @@ enum PageTiming {
         // Dos vueltas del bucle principal: la primera coloca, la segunda ya ha pintado.
         DispatchQueue.main.async { DispatchQueue.main.async {
             let total = Int((CACurrentMediaTime() - begun) * 1000)
+            let turns = Turns.end()
             // En la copia de pruebas se apunta siempre, para poder medir también lo que ya va rápido.
             guard total >= 60 || TestMode.on else { return }
-            Journal.log("Página: tarda \(total) ms en verse (leer \(Int(read * 1000)) ms, montar \(Int((built - begun - read) * 1000)) ms, pintar \(Int((CACurrentMediaTime() - built) * 1000)) ms; \(blocks) párrafos, \(rows) filas)")
+            Journal.log("Página: tarda \(total) ms en verse (leer \(Int(read * 1000)) ms, montar \(Int((built - begun - read) * 1000)) ms, pintar \(Int((CACurrentMediaTime() - built) * 1000)) ms; \(blocks) párrafos, \(rows) filas)" + turns)
         } }
+    }
+
+    /// Solo en la copia de pruebas: cuánto trabaja el programa en cada vuelta del bucle principal mientras se abre una
+    /// página, y cuánto espera entre vuelta y vuelta. Así se ve si el tiempo es una vuelta larga o varias pasadas.
+    enum Turns {
+        private static var observer: CFRunLoopObserver?
+        private static var on = false
+        private static var mark: CFTimeInterval = 0
+        private static var parts: [String] = []
+
+        static func begin(_ at: CFTimeInterval) {
+            guard TestMode.on else { return }
+            if observer == nil {
+                let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.afterWaiting.rawValue
+                // Lo último antes de dormir (después de colocar y pintar) y lo primero al despertar.
+                let obs = CFRunLoopObserverCreateWithHandler(nil, activities, true, CFIndex.max) { _, activity in
+                    guard on else { return }
+                    let now = CACurrentMediaTime()
+                    let ms = Int((now - mark) * 1000)
+                    if activity == .beforeWaiting { parts.append("\(ms)") } else if ms > 0 { parts.append("(\(ms))") }
+                    mark = now
+                }
+                CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+                observer = obs
+            }
+            on = true
+            mark = at
+            parts = []
+        }
+
+        /// « · vueltas 40 (2) 75 …»: trabajo de cada vuelta y, entre paréntesis, la espera hasta la siguiente.
+        static func end() -> String {
+            guard on else { return "" }
+            on = false
+            return parts.isEmpty ? "" : " · vueltas " + parts.joined(separator: " ")
+        }
     }
 }
 

@@ -357,7 +357,7 @@ final class Store {
     private var cache: [String: (mtime: Date, meta: PageMeta)] = [:] { didSet { recent = nil } }
     /// La última lista, válida un cuarto de segundo: abrir una página la pide varias veces seguidas, y cada vez
     /// suponía mirar la fecha de todos los archivos. Cualquier cambio hecho desde aquí la invalida al momento.
-    private var recent: (at: TimeInterval, list: [PageMeta])?
+    private var recent: (at: TimeInterval, list: [PageMeta], folder: Date?)?
     /// Texto de cada página ya limpio para buscar. Se rehace solo cuando el archivo cambia.
     private var searchCache: [String: (mtime: Date, flat: String, normalized: String)] = [:]
     private let fm = FileManager.default
@@ -478,6 +478,12 @@ final class Store {
     func list() -> [PageMeta] {
         let now: TimeInterval = ProcessInfo.processInfo.systemUptime
         if let recent, now - recent.at < 0.25 { return recent.list }
+        // Si la carpeta de páginas no ha cambiado (nada creado, borrado ni guardado: esta app y el conector guardan
+        // cambiando el archivo entero, y eso cambia la fecha de la carpeta), la última lista sigue valiendo un rato.
+        // Mirar la fecha de cada página al abrir cada página era lo que más tardaba en «leer». Lo que otro programa
+        // reescriba encima del mismo archivo se ve como mucho medio minuto después (o al instante con `forgetRecent`).
+        let folder = (try? fm.attributesOfItem(atPath: pagesDir.path))?[.modificationDate] as? Date
+        if let recent, let folder, recent.folder == folder, now - recent.at < 30 { return recent.list }
         var out: [PageMeta] = []
         var seen = Set<String>()
         // Las fechas se piden todas de una vez al leer la carpeta: preguntarlas archivo por archivo era lo lento.
@@ -496,7 +502,7 @@ final class Store {
         }
         for id in cache.keys where !seen.contains(id) { cache[id] = nil; searchCache[id] = nil }
         let sorted = out.sorted { $0.order != $1.order ? $0.order < $1.order : $0.created < $1.created }
-        recent = (ProcessInfo.processInfo.systemUptime, sorted)
+        recent = (ProcessInfo.processInfo.systemUptime, sorted, folder)
         return sorted
     }
 

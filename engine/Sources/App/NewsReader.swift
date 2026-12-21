@@ -41,7 +41,8 @@ struct NewsReaderHost: ViewModifier {
                 .onChange(of: geo.size.width) { _, now in if store.reading != nil { total = now } }
                 .onChange(of: store.reading?.id) { _, _ in total = geo.size.width }
         })
-        .onChange(of: model.route) { _, _ in store.reading = nil }
+        // Solo si hay algo abierto: poner «nada» encima de «nada» avisaba igual a todo lo que mira la Prensa, en cada cambio de página.
+        .onChange(of: model.route) { _, _ in if store.reading != nil { store.reading = nil } }
     }
 }
 

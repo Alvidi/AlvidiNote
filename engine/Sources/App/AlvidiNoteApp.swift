@@ -256,14 +256,10 @@ struct RootView: View {
                         })
                     }
                         .toolbar {
-                            ToolbarItemGroup(placement: .navigation) {
-                                Button { model.goBack() } label: { Image(systemName: "chevron.left") }
-                                    .disabled(!model.canGoBack)
-                                    .help("Atrás (⌘[)")
-                                Button { model.goForward() } label: { Image(systemName: "chevron.right") }
-                                    .disabled(!model.canGoForward)
-                                    .help("Adelante (⌘])")
-                            }
+                            // Las flechas van en una vista aparte, sin nada que cambie aquí: así, al cambiar de página,
+                            // la barra de la ventana no se rehace entera (solo se repintan las flechas y las pestañas).
+                            ToolbarItem(placement: .navigation) { BackForward(forward: false) }
+                            ToolbarItem(placement: .navigation) { BackForward(forward: true) }
                             // Las pestañas van en la propia barra de la ventana, en una sola fila (como en Notion).
                             ToolbarItem(placement: .navigation) { TabBar() }
                             // Empuja el menú ··· de cada pantalla al borde derecho.
@@ -297,10 +293,29 @@ struct RootView: View {
                     case .notes: StickiesScreen()
                     case .news: NewsScreen()
                     case .settings: OptionsScreen()
-                    case .page(let id): PageScreen(id: id, store: model.store).id(id)
+                    // La barra de arriba de la página se queda al cambiar de página (ver PageHost).
+                    case .page(let id): PageHost(id: id, store: model.store)
                     }
         }
         .modifier(NewsReaderHost())
+    }
+}
+
+/// La flecha de atrás o la de adelante, en la barra de la ventana.
+private struct BackForward: View {
+    let forward: Bool
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if forward {
+            Button { model.goForward() } label: { Image(systemName: "chevron.right") }
+                .disabled(!model.canGoForward)
+                .help("Adelante (⌘])")
+        } else {
+            Button { model.goBack() } label: { Image(systemName: "chevron.left") }
+                .disabled(!model.canGoBack)
+                .help("Atrás (⌘[)")
+        }
     }
 }
 

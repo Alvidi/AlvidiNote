@@ -22,6 +22,10 @@ struct PageBlocks: View {
         }
     }
     @State private var loadedToken = -1
+    /// Al abrir una página larga se montan primero los bloques de arriba, que son los que se ven, y el resto en la
+    /// vuelta siguiente del programa: la página sale antes y lo de abajo llega un instante después, sin notarse.
+    @State private var shown = PageBlocks.firstBatch
+    static let firstBatch = 8
     /// Varios bloques (líneas y bloques) elegidos a la vez, como en Notion.
     @StateObject private var pick = BlockPick()
     /// Ancho de la columna de texto. Los bloques empiezan un margen antes (sitio del «+» y la flecha)
@@ -252,7 +256,7 @@ struct PageBlocks: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(segments) { seg in
+            ForEach(shown >= segments.count ? segments : Array(segments.prefix(shown))) { seg in
                 switch seg {
                 case .text(let id, let t):
                     MarkdownEditor(
@@ -322,6 +326,10 @@ struct PageBlocks: View {
                     .padding(.leading, MarkdownTextView.gutter - 40)
                     .frame(maxWidth: column + MarkdownTextView.gutter, alignment: .leading)
                 }
+            }
+            if shown < segments.count {
+                Color.clear.frame(height: 1)
+                    .onAppear { DispatchQueue.main.async { shown = Int.max } }
             }
         }
         // Carpetas, archivos o programas arrastrados desde el Finder se quedan como enlaces: dentro del cubo

@@ -9,6 +9,10 @@ struct PropertyEditor: View {
     var compact = false
     /// En tablas de gastos, la casilla «Activo» se ve como un botón Activo / Inactivo.
     var activeToggle = false
+    /// En una celda de tabla, el editor se crea al pulsar la celda: sale ya abierto (la lista, el calendario o el
+    /// campo para escribir) y avisa con `onDone` al cerrarse, para volver a la celda ligera (`CellPreview`).
+    var startOpen = false
+    var onDone: (() -> Void)? = nil
     let onChange: (PropValue?) -> Void
     /// Para cambiar las etiquetas mismas (color, nombre, quitar una): opciones nuevas, renombrada (de, a) y quitada.
     var onOptions: (([SelectOption], (String, String)?, String?) -> Void)? = nil
@@ -41,7 +45,7 @@ struct PropertyEditor: View {
             }
             .buttonStyle(.plain)
         case .date:
-            DateCell(value: value, onChange: onChange)
+            DateCell(value: value, onChange: onChange, startOpen: startOpen, onDone: onDone)
         case .select, .multiSelect:
             Button { showOptions = true } label: {
                 HStack(spacing: 4) {
@@ -58,6 +62,8 @@ struct PropertyEditor: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onAppear { if startOpen { DispatchQueue.main.async { showOptions = true } } }
+            .onChange(of: showOptions) { _, open in if !open { onDone?() } }
             .popover(isPresented: $showOptions, arrowEdge: .bottom) {
                 OptionPicker(def: def, selected: value?.strings ?? [], onOptions: onOptions) { names in
                     if def.type == .select {
@@ -69,14 +75,14 @@ struct PropertyEditor: View {
                 }
             }
         case .number:
-            CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "Vacío") { t in
+            CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "Vacío", startEditing: startOpen, onDone: onDone) { t in
                 let n = Double(t.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
                 onChange(n.map { .number($0) })
             }
             .monospacedDigit()
         case .url:
             HStack(spacing: 4) {
-                CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "https://") { t in onChange(t.isEmpty ? nil : .text(t)) }
+                CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "https://", startEditing: startOpen, onDone: onDone) { t in onChange(t.isEmpty ? nil : .text(t)) }
                 if let s = value?.display, let url = URL(string: s), url.scheme != nil {
                     Button { LinkStore.openWeb(url) } label: { Image(systemName: "arrow.up.right.square") }
                         .buttonStyle(.borderless)
@@ -84,7 +90,66 @@ struct PropertyEditor: View {
                 }
             }
         default:
-            CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "Vacío") { t in onChange(t.isEmpty ? nil : .text(t)) }
+            CommitField(initial: value?.display ?? "", placeholder: compact ? "" : "Vacío", startEditing: startOpen, onDone: onDone) { t in onChange(t.isEmpty ? nil : .text(t)) }
+        }
+    }
+}
+
+/// Lo que se ve en una celda de tabla mientras no se edita: solo texto y etiquetas, sin botones, campos ni ventanitas.
+/// Una tabla larga tiene cientos de celdas y cada control pesaba al abrirla. El editor de verdad (`PropertyEditor`)
+/// se crea al pulsar la celda, ya abierto.
+struct CellPreview: View {
+    let def: PropDef
+    let value: PropValue?
+    var activeToggle = false
+
+    var body: some View {
+        switch def.type {
+        case .checkbox where activeToggle:
+            let on = value?.isTrue ?? false
+            OptionChip(name: on ? "Activo" : "Inactivo", color: on ? "green" : "gray")
+                .help(on ? "Cuenta en el total. Pulsa para desactivarlo." : "No cuenta en el total. Pulsa para activarlo.")
+        case .checkbox:
+            let on = value?.isTrue ?? false
+            Image(systemName: on ? "checkmark.square.fill" : "square")
+                .font(.system(size: 15))
+                .foregroundStyle(on ? AnyShapeStyle(Theme.green) : AnyShapeStyle(.secondary))
+                .frame(width: 22, height: 22)
+        case .date:
+            Group {
+                if let date = value.flatMap({ DateCell.fmt.date(from: $0.display) }) { Text(DateCell.pretty.string(from: date)) }
+                else { Text("Vacío").foregroundStyle(.tertiary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .select, .multiSelect:
+            HStack(spacing: 4) {
+                let names = value?.strings ?? []
+                if names.isEmpty {
+                    Text("Vacío").foregroundStyle(.tertiary)
+                } else {
+                    ForEach(names, id: \.self) { n in
+                        OptionChip(name: n, color: def.options?.first { $0.name == n }?.color ?? "gray")
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        case .url:
+            HStack(spacing: 4) {
+                Text(value?.display ?? " ").lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let s = value?.display, let url = URL(string: s), url.scheme != nil {
+                    Button { LinkStore.openWeb(url) } label: { Image(systemName: "arrow.up.right.square") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.green)
+                        .help("Abrir enlace")
+                }
+            }
+        case .number:
+            Text(value?.display ?? " ").lineLimit(1).monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        default:
+            Text(value?.display ?? " ").lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -97,12 +162,22 @@ struct CommitField: View {
     let initial: String
     var placeholder = ""
     var bold = false
+    /// Empieza ya escribiendo (una celda de tabla recién pulsada) y avisa con `onDone` al terminar.
+    var startEditing = false
+    var onDone: (() -> Void)? = nil
     let onCommit: (String) -> Void
     @State private var text = ""
     @State private var editing = false
     @FocusState private var focused: Bool
 
     var body: some View {
+        field
+            .onAppear { if startEditing && !editing { text = initial; editing = true } }
+            .onChange(of: editing) { _, now in if !now { onDone?() } }
+    }
+
+    @ViewBuilder
+    private var field: some View {
         if editing {
             // El tamaño lo da un texto invisible con lo escrito: así el campo no baila al teclear cuando va
             // ajustado a su contenido (el título de un cubo).
@@ -149,15 +224,17 @@ struct CommitField: View {
 struct DateCell: View {
     let value: PropValue?
     let onChange: (PropValue?) -> Void
+    var startOpen = false
+    var onDone: (() -> Void)? = nil
     @State private var open = false
     @State private var picked = Date()
-    private static let fmt: DateFormatter = {
+    static let fmt: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")
         return f
     }()
-    private static let pretty: DateFormatter = {
+    static let pretty: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "es_ES")
         f.dateFormat = "d MMM yyyy"
@@ -177,6 +254,13 @@ struct DateCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onAppear {
+            if startOpen {
+                picked = value.flatMap { Self.fmt.date(from: $0.display) } ?? Date()
+                DispatchQueue.main.async { open = true }
+            }
+        }
+        .onChange(of: open) { _, now in if !now { onDone?() } }
         .popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 DatePicker("", selection: $picked, displayedComponents: .date)
@@ -994,7 +1078,18 @@ struct DbTableRow: View {
     @ObservedObject var doc: PageDoc
     let onOpen: () -> Void
     @State private var hover = false
+    /// La celda que se está editando (su propiedad). Las demás se ven ligeras, con `CellPreview`.
+    @State private var editing: String?
     private let gridLine = Color.primary.opacity(0.09)
+
+    /// Pulsar una celda: las casillas cambian al momento; lo demás abre su editor en esa celda.
+    private func tap(_ def: PropDef) {
+        if def.type == .checkbox {
+            doc.setValue(row: row.id, def: def, value: .bool(!(row.props?[def.id]?.isTrue ?? false)))
+        } else {
+            editing = def.id
+        }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1019,11 +1114,16 @@ struct DbTableRow: View {
                                 .help("Abrir como página")
                             }
                         }
-                    } else {
-                        PropertyEditor(def: def, value: row.props?[def.id], compact: true, activeToggle: budget?.active == def.id) { v in
+                    } else if editing == def.id {
+                        PropertyEditor(def: def, value: row.props?[def.id], compact: true, activeToggle: budget?.active == def.id,
+                                       startOpen: true, onDone: { editing = nil }) { v in
                             doc.setValue(row: row.id, def: def, value: v)
                         }
                         .optionsEditor { options, rename, removed in doc.editOptions(def: def, options: options, rename: rename, removed: removed) }
+                    } else {
+                        CellPreview(def: def, value: row.props?[def.id], activeToggle: budget?.active == def.id)
+                            .contentShape(Rectangle())
+                            .onTapGesture { tap(def) }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -1040,12 +1140,18 @@ struct DbTableRow: View {
                     .frame(width: 120, height: 34, alignment: .trailing)
                     .overlay(alignment: .trailing) { Rectangle().fill(gridLine).frame(width: 1) }
             }
-            Button { doc.archiveRow(row.id) } label: { Image(systemName: "trash") }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .frame(width: 44)
-                .opacity(hover ? 1 : 0)
-                .help("Archivar la fila")
+            // La papelera solo existe con el ratón encima: un botón del sistema por fila hacía lentas de abrir las tablas largas.
+            ZStack {
+                if hover {
+                    Button { doc.archiveRow(row.id) } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 34).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Archivar la fila")
+                }
+            }
+            .frame(width: 44)
         }
         .background(hover ? Color.primary.opacity(0.035) : Color.clear)
         .overlay(alignment: .bottom) { Rectangle().fill(gridLine).frame(height: 1) }

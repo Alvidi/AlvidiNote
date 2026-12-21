@@ -149,6 +149,8 @@ final class AppModel: ObservableObject {
         if let dir = AppSettings.dataDir { open(dir) }
         // Para pruebas y capturas: «-abrir <id>» abre directamente esa página.
         if let id = UserDefaults.standard.string(forKey: "abrir"), !id.isEmpty { route = .page(id) }
+        // Solo en la copia de medir: abre sola unas páginas y apunta cuánto tarda cada una (ver MedirAbrir.swift).
+        OpenBench.startIfAsked(self)
     }
 
     var needsSetup: Bool { store == nil }

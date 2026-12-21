@@ -40,7 +40,9 @@ struct HScroll<Content: View>: NSViewRepresentable {
         sv.drawsBackground = false
         sv.verticalScrollElasticity = .none
         sv.horizontalScrollElasticity = .automatic
-        let host = FitHostingView(rootView: AnyView(content().environmentObject(model)))
+        let host = FitHostingView(rootView: Self.wrap(content(), model))
+        // Solo su tamaño «ideal»: el mínimo y el máximo obligaban a medir la tabla entera dos veces más al abrirla.
+        host.sizingOptions = [.intrinsicContentSize]
         host.translatesAutoresizingMaskIntoConstraints = false
         sv.documentView = host
         let clip = sv.contentView
@@ -54,10 +56,15 @@ struct HScroll<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ sv: PassScrollView, context: Context) {
         if let host = sv.documentView as? FitHostingView {
-            host.rootView = AnyView(content().environmentObject(model))
+            host.rootView = Self.wrap(content(), model)
             host.fit = nil
         }
         if sv.scrollerStyle != .legacy { sv.scrollerStyle = .legacy }
+    }
+
+    /// Pegado a la izquierda: si la tabla es más estrecha que la página no se queda centrada.
+    private static func wrap(_ content: Content, _ model: AppModel) -> AnyView {
+        AnyView(content.frame(maxWidth: .infinity, alignment: .leading).environmentObject(model))
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView sv: PassScrollView, context: Context) -> CGSize? {
